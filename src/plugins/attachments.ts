@@ -87,6 +87,16 @@ export function decided(attachments: Attachments, ids: readonly string[], caller
   return (caller.agentId ? said(attachments.agents[caller.agentId], ids) : null) ?? (caller.projectId ? said(attachments.projects[caller.projectId], ids) : null) ?? said(attachments.global, ids)
 }
 
+/** Like `decided`, and says which scope held the answer. */
+export function decidedAt(attachments: Attachments, ids: readonly string[], caller: AttachScope = {}): { value: boolean; scope: 'agent' | 'project' | 'global' } | null {
+  const agent = caller.agentId ? said(attachments.agents[caller.agentId], ids) : null
+  if (agent !== null) return { value: agent, scope: 'agent' }
+  const project = caller.projectId ? said(attachments.projects[caller.projectId], ids) : null
+  if (project !== null) return { value: project, scope: 'project' }
+  const global = said(attachments.global, ids)
+  return global === null ? null : { value: global, scope: 'global' }
+}
+
 export function attached(attachments: Attachments, ids: readonly string[], caller: AttachScope, fallback: boolean): boolean {
   return decided(attachments, ids, caller) ?? fallback
 }

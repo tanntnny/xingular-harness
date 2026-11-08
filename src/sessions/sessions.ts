@@ -26,11 +26,13 @@ import { materialise, type VariantChoice, type Materialised } from '../variant/m
 import { snapshotWorkingTree } from '../worktrees/snapshot'
 import type { VariantTrust } from '../variant/trust'
 import { ASK_USER } from '../tools/askUser'
+import { REQUEST_CAPABILITY, type CapabilityRequestPort } from '../tools/requestCapability'
+import type { CapabilityRequests } from '../plugins/capabilityRequests'
 import { defaultSkillPaths } from '../tools/defaultSkills'
 import { TODO_WRITE } from '../tools/todo'
 import { checkpointOf } from './checkpoint'
 import { launchSwitchOff, sessionCheckModel } from './completionCheck'
-import { GOAL_TOOLS, GoalController, GoalError, continuationPrompt, goalTools, provenanceText, type GoalLimits, type GoalState } from './goal'
+import { GOAL_CUSTOM_TYPE, GOAL_TOOLS, GoalController, GoalError, continuationPrompt, goalTools, provenanceText, type GoalLimits, type GoalState } from './goal'
 import { GOAL_EXTENSION, goalLoop, goalNotice } from './goalLoop'
 import { SESSION_NAME, deriveSessionName, sessionNameTool } from '../tools/sessionName'
 import { DEFAULT_TOOL_NAMES } from '../tools/definitions'
@@ -55,6 +57,7 @@ import { PLAN_INSTRUCTIONS, PLAN_RESEARCH_SUBAGENT_INSTRUCTIONS, planModeTools, 
 import { CONTINUATION_SECTION_ID, continuationOf, continuationSection, type Continuation } from './continuation'
 import { deliveredSnapshot } from '../prompt/compile'
 import { profileSection } from '../agents/profiles'
+import type { WorkSliceSettingsStore } from './workSliceSettings'
 
 /** The fields of a run record the caller decides; the harness fills in the rest. */
 export type RunFields = Pick<RunRecord, 'id' | 'sessionId'> & Partial<Pick<RunRecord, 'mode' | 'harness' | 'sessionType' | 'projectId' | 'agentId' | 'trigger' | 'goal' | 'attachmentCount' | 'resumedFromRunId' | 'parentRunId' | 'relation' | 'worktreeId' | 'handoffId' | 'profile' | 'title'>>
@@ -192,7 +195,7 @@ function continueInput(root: string, input: SessionRunInput): Continuation {
   const continuation = continuationOf(root, input.continueFrom!, input.sessionDir)
   if (!continuation.resumable || !continuation.resume) throw new HarnessError('continuation_unavailable', `Run ${input.continueFrom} cannot be continued (${continuation.reason ?? 'history_missing'}).`)
   const mismatch = (what: string): HarnessError => new HarnessError('continuation_mismatch', `A continuation keeps the earlier run's ${what}.`)
-  if (continuation.capabilities?.tools.includes(ASK_USER)
+  if ((continuation.capabilities?.tools.includes(ASK_USER) || continuation.capabilities?.tools.includes(REQUEST_CAPABILITY))
     && (input.automatic || ['probe', 'improver', 'reflection'].includes(input.run.trigger ?? ''))) {
     throw mismatch('attended question capability')
   }
@@ -229,6 +232,8 @@ export interface SessionsOptions {
   plugins?: Plugins
   /** Resolves the caller's capability set from the harness's stores. */
   resolveCapabilities?: (caller: CallerContext, tools: readonly string[], cwd: string) => Promise<CapabilitySet>
+  /** What `request_capability` reads and writes. Without it that tool is never offered. */
+  capabilityRequests?: CapabilityRequests
   /** Whether the run's explicit Full Permission switch is enabled (remembered tool grants do not count). */
   fullPermission?: (run: RunRecord) => boolean | Promise<boolean>
   factory?: SessionFactory
@@ -240,6 +245,8 @@ export interface SessionsOptions {
     acquire(id: string, holder: string): Promise<unknown>
     release(id: string, holder: string): Promise<void>
   } | null
+  /** Shared defaults applied to new replies that do not specify a per-run value. */
+  workSliceSettings?: WorkSliceSettingsStore
   /** How long an idle live session stays open (ADR-0083). */
   liveIdleMs?: number
 }
@@ -258,6 +265,12 @@ export class Sessions {
   readonly live: LiveSessions
   /** The last live run's input per session, which a follow-up repeats with its own text. */
   private readonly liveInputs = new Map<string, SessionRunInput>()
+  /** A follow-up queued after `request_capability` switched something on: the text and the run that asked. */
+  private readonly capabilityFollowUps = new Map<string, { text: string; runId: string }>()
+  /** Runs the Harness started itself after such a switch; they may not queue another, so it cannot loop. */
+  private readonly capabilityFollowUpRuns = new Set<string>()
+  /** Compaction events carried into an automatic continuation run, keyed by its generated run id. */
+  private readonly continuationCompactions = new Map<string, number>()
 
   constructor(private readonly options: SessionsOptions) {
     this.factory = options.factory ?? piSessionFactory
@@ -270,7 +283,19 @@ export class Sessions {
           return null
         }
       },
-      followUp: async (sessionId, _lastRunId, text) => { await this.runFollowUp(sessionId, text) },
+      followUp: async (sessionId, lastRunId, text) => {
+        const pending = this.capabilityFollowUps.get(sessionId)
+        if (pending && pending.text === text) {
+          this.capabilityFollowUps.delete(sessionId)
+          // Only a reply that finished goes on by itself. If the person stopped it, or another run came first, the message is dropped.
+          let completed = false
+          try { completed = pending.runId === lastRunId && loadRun(this.env.root, lastRunId).status === 'completed' } catch { /* the run is gone */ }
+          if (!completed) return
+          await this.runFollowUp(sessionId, text, (runId) => this.capabilityFollowUpRuns.add(runId))
+          return
+        }
+        await this.runFollowUp(sessionId, text)
+      },
       log: (message) => log(message)
     })
   }
@@ -295,7 +320,7 @@ export class Sessions {
   /** Closes a live session now, or as soon as its active run settles. */
   closeLive(sessionId: string): { closed: boolean; afterRun: string | null } {
     const result = this.live.close(sessionId)
-    if (!result.afterRun) this.liveInputs.delete(sessionId)
+    if (!result.afterRun) { this.liveInputs.delete(sessionId); this.capabilityFollowUps.delete(sessionId) }
     return result
   }
 
@@ -303,9 +328,11 @@ export class Sessions {
   close(): void {
     this.live.closeAll()
     this.liveInputs.clear()
+    this.capabilityFollowUps.clear()
+    this.capabilityFollowUpRuns.clear()
   }
 
-  private async runFollowUp(sessionId: string, text: string): Promise<string> {
+  private async runFollowUp(sessionId: string, text: string, started?: (runId: string) => void): Promise<string> {
     const template = this.liveInputs.get(sessionId)
     if (!template) throw new HarnessError('not_found', 'This session has no live run to follow.')
     const status = this.live.status(sessionId)
@@ -317,6 +344,7 @@ export class Sessions {
       resume: status?.sessionFile ? { sessionFile: status.sessionFile, nativeSessionId: status.nativeSessionId } : template.resume ?? null,
       live: true
     }
+    started?.(next.run.id)
     next.initialBashCommand = undefined
     next.initialBashContext = undefined
     next.images = undefined
@@ -326,6 +354,30 @@ export class Sessions {
     next.workSlice = template.workSlice
     const { runId } = await this.run(next)
     return runId
+  }
+
+  /** `request_capability` for one run: the Harness's answers, plus one follow-up when this reply ends. */
+  private capabilityPort(input: SessionRunInput, runId: string, caller: CallerContext): CapabilityRequestPort {
+    const requests = this.options.capabilityRequests!
+    return {
+      descriptors: requests.descriptors(),
+      state: (id) => requests.state(id, caller),
+      enable: (id) => requests.enable(id),
+      decline: (id) => requests.decline(id),
+      continueAfterReply: (title) => {
+        const sessionId = input.run.sessionId
+        // Only a live session can be continued by the Harness, and a run the Harness started may not chain another.
+        if (!input.live || this.capabilityFollowUpRuns.has(runId) || this.capabilityFollowUps.has(sessionId)) return false
+        const text = `Continue my previous request; ${title} is now enabled.`
+        try {
+          if (!('queued' in this.live.queue(sessionId, text))) return false
+        } catch {
+          return false
+        }
+        this.capabilityFollowUps.set(sessionId, { text, runId })
+        return true
+      }
+    }
   }
 
   private get env(): HarnessEnv {
@@ -504,18 +556,18 @@ export class Sessions {
   }
 
   /**
-   * Starts the next slice when a reply stopped at its work-slice boundary (PROP-0041). Never for
-   * unattended, plan, subagent, command or worktree runs, after a blocked or fruitless slice, or
-   * past the policy's slice cap. The earlier record is never reopened; this is a new run with the
-   * same pins, exactly as an application-asked continuation.
+   * Starts the next slice after a work-slice budget boundary (PROP-0041), never after the
+   * compaction guard's handoff. It also skips unattended, plan, subagent, command and worktree runs,
+   * blocked or fruitless slices, and the policy's slice cap. The earlier record is never reopened;
+   * this is a new run with the same pins, exactly as an application-asked continuation.
    */
-  private async continueSlice(input: { root: string; runId: string; source: SessionRunInput; policy: SlicePolicy }): Promise<void> {
-    const { root, runId, source, policy } = input
+  private async continueSlice(input: { root: string; runId: string; source: SessionRunInput; policy: SlicePolicy; compactions: number }): Promise<void> {
+    const { root, runId, source, policy, compactions } = input
     if (!policy.enabled || !policy.continue || policy.maxSlices <= 0) return
     if (source.automatic || source.plan || source.command || source.run.relation || source.run.worktreeId) return
     if ((source.depth ?? 0) > 0) return
     const record = loadRun(root, runId)
-    if (record.terminalReason !== 'slice_complete') return
+    if (record.terminalReason !== 'slice_complete' || record.terminalCode !== 'slice_budget') return
     const events = readEvents(root, runId)
     const checkpoint = checkpointOf(events)
     if (checkpoint?.blocked) return
@@ -531,14 +583,19 @@ export class Sessions {
       ...source,
       run: { ...source.run, id: randomUUID(), resumedFromRunId: null, parentRunId: null, relation: null },
       continueFrom: runId,
-      text: CONTINUE_TEXT
+      text: CONTINUE_TEXT,
+      workSlice: { ...policy }
     }
     next.initialBashCommand = undefined
     next.initialBashContext = undefined
     next.images = undefined
     next.resume = null
     next.command = undefined
-    await this.run(next).catch((error) => log(`the next work slice did not start: ${error instanceof Error ? error.message : String(error)}`))
+    this.continuationCompactions.set(next.run.id, compactions)
+    await this.run(next).catch((error) => {
+      this.continuationCompactions.delete(next.run.id)
+      log(`the next work slice did not start: ${error instanceof Error ? error.message : String(error)}`)
+    })
   }
 
   private async start(input: SessionRunInput): Promise<{ runId: string; nativeSessionId: string | null }> {
@@ -583,7 +640,8 @@ export class Sessions {
     }
     let slicePolicy: SlicePolicy
     try {
-      slicePolicy = parseWorkSlice(input.workSlice)
+      const maxCompactions = this.options.workSliceSettings?.read().maxCompactions
+      slicePolicy = parseWorkSlice(input.workSlice, maxCompactions === undefined ? undefined : { maxCompactions })
     } catch (error) {
       if (error instanceof WorkSliceError) throw invalid(error.message)
       throw error
@@ -616,23 +674,31 @@ export class Sessions {
     const goalWanted = Boolean(input.goal) && harnessToolsEnabled && !input.plan && !input.command && !input.automatic && !input.run.relation && (input.depth ?? 0) === 0
     if (input.goal && !goalWanted) throw invalid('A goal is available only for a person\'s own top-level run with the harness tools, not a plan, command, unattended or child run.')
     const canAskUser = pinnedAskUser || (interactivePlan && harnessToolsEnabled)
+    // A person's own top-level reply, with someone there to answer (the same bar as a live session). Probes
+    // keep the harness tools on, so the tools switch alone is not enough.
+    // A plan run lists it like any other run, so the system prompt stays one prefix; the plan gate refuses the call.
+    const canRequestCapability = harnessToolsEnabled && !!this.options.capabilityRequests && !input.automatic
+      && !input.run.relation && (input.depth ?? 0) === 0 && (input.run.trigger == null || input.run.trigger === 'user')
+      && this.options.capabilityRequests.descriptors().length > 0
     const requestedTools = [...new Set([
-      ...input.tools.allow.filter((name) => name !== SPAWN_SUBAGENT && name !== WAIT_SUBAGENTS && (name !== ASK_USER || canAskUser)),
-      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...DEFAULT_TOOL_NAMES] : []),
+      ...input.tools.allow.filter((name) => name !== SPAWN_SUBAGENT && name !== WAIT_SUBAGENTS && (name !== ASK_USER || canAskUser) && (name !== REQUEST_CAPABILITY || canRequestCapability)),
+      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...DEFAULT_TOOL_NAMES] : []),
       ...(goalWanted ? GOAL_TOOLS : []),
       ...(broker?.toolNames ?? []),
       ...(canSpawn ? [SPAWN_SUBAGENT, WAIT_SUBAGENTS] : [])
     ])]
     const available = this.options.resolveCapabilities
       ? await this.options.resolveCapabilities(caller, requestedTools, input.cwd)
-      : { version: 1 as const, tools: requestedTools, connectors: [], contributions: [] }
+      : { version: 1 as const, tools: requestedTools, connectors: [], contributions: [], unfiltered: true }
     const requested = input.capabilities ? parseCapabilitySet(input.capabilities) : available
     const allowedTools = available.tools.filter((tool) => requested.tools.includes(tool))
     const capabilities: CapabilitySet = {
       version: 1,
       tools: input.plan && input.planTools === 'active' ? planModeTools(allowedTools, [], [ASK_USER]) : allowedTools,
       connectors: available.connectors.filter((id) => requested.connectors.includes(id)),
-      contributions: available.contributions.filter((id) => requested.contributions.includes(id))
+      contributions: available.contributions.filter((id) => requested.contributions.includes(id)),
+      // An explicit request narrows: it stays unfiltered only when it is unfiltered too.
+      ...(available.unfiltered === true && (!input.capabilities || requested.unfiltered === true) ? { unfiltered: true } : {})
     }
     freezeRun(root, runId, caller, capabilities)
 
@@ -764,29 +830,38 @@ export class Sessions {
     const harnessStateTools = harnessToolsEnabled && depth === 0 && capabilities.tools.includes(TODO_WRITE)
     const planResearchChild = input.plan === true && input.run.relation === 'subagent'
     const sliceEnabled = slicePolicy.enabled && (harnessStateTools || planResearchChild)
+    const carriedCompactions = this.continuationCompactions.get(runId)
+    this.continuationCompactions.delete(runId)
     const sliceState = createSliceState(slicePolicy, sliceOf(root, runId))
+    if (carriedCompactions !== undefined) sliceState.compactions = carriedCompactions
     // The stop gate stays gone (ADR-0075): a reply the model ends settles as it ends, and the todo
     // list is progress, not a gate. The goal loop below is the only layer that continues a reply.
     // The completion check judges the goal's claim, not "Continue from where you stopped."
     // The goal: a continuation slice picks up the previous run's goal where it stopped.
     let goalController: GoalController | null = null
     if (goalWanted && input.goal) {
-      goalController = new GoalController({ onChange: (state) => updateRun(root, runId, (record) => { record.goalMode = state }) })
+      const controller = new GoalController({ onChange: (state) => updateRun(root, runId, (record) => { record.goalMode = state }) })
+      goalController = controller
       const inherited = previousRun?.goalMode
       try {
         if (inherited && inherited.status === 'active') {
-          goalController.restore(inherited)
-          updateRun(root, runId, (record) => { record.goalMode = inherited })
+          controller.restore(inherited)
+          // The person may have edited the objective while the previous reply ran: the edit wins, or
+          // the message this run shows and the goal it pursues would disagree.
+          if (input.goal.objective && input.goal.objective !== inherited.objective) controller.edit(input.goal.objective)
+          updateRun(root, runId, (record) => { record.goalMode = controller.get() })
         }
-        else goalController.set(input.goal.objective, { rounds: input.goal.rounds, hours: input.goal.hours })
+        else controller.set(input.goal.objective, { rounds: input.goal.rounds, hours: input.goal.hours })
       } catch (error) {
         if (error instanceof GoalError) throw invalid(error.message)
         throw error
       }
     }
     const goalState: GoalState | null = goalController?.get() ?? null
-    // The goal's first message: who set it, then the continuation prompt, as Codex starts a goal.
-    const goalStart = goalState ? `${provenanceText('set', goalState)}\n\n${continuationPrompt(goalState)}` : null
+    // The goal's instructions are the harness's, not the person's: they ride as a hidden note and the
+    // person's own message stays the only visible text (ADR-0089). Who set the goal comes with them.
+    const goalNote = goalState ? `${provenanceText('set', goalState)}\n\n${continuationPrompt(goalState)}` : null
+    const hiddenNotes = goalNote && !input.command ? [{ customType: GOAL_CUSTOM_TYPE, content: goalNote }, ...(input.hiddenNotes ?? [])] : input.hiddenNotes
     const run = this.options.runs.start(input.run.sessionId, runId)
     if (run.finished) return { runId, nativeSessionId: null }
     if (variant?.untrustedPlugins.length) {
@@ -806,6 +881,8 @@ export class Sessions {
       }
     })
     try {
+      // `skill_load` finds the skills Pi was given, not only the variant's and the shipped ones.
+      const skillPaths = harnessToolsEnabled && allow.includes('skill_load') && loadPlugins ? (await loadPlugins()).skillPaths : []
       const tools: ToolSpec[] = [
         ...(harnessToolsEnabled && allow.includes(GET_CAPABILITIES) ? [getCapabilitiesTool(() => ({
           capabilities,
@@ -817,12 +894,14 @@ export class Sessions {
           caller,
           variantDir: variant?.dir ?? null,
           builtinContributions: capabilities.contributions,
+          skillPaths,
           run,
           runId,
           allowedTools: allow,
           harnessTools: harnessToolsEnabled,
           subagents: this.options.subagents,
           sessionName: naming,
+          capabilityRequests: canRequestCapability ? this.capabilityPort(input, runId, caller) : null,
           ...(broker ? { connectionTools: () => broker.tools(session, { readOnly: typeof input.connections === 'object' && input.connections.readOnly === true }) } : {})
         }),
         ...(goalController && allow.includes(GOAL_TOOLS[0]) ? goalTools(() => goalController) : [])
@@ -871,7 +950,7 @@ export class Sessions {
         ...(input.newHistory ? { newHistory: true } : {}),
         model: input.model ?? null,
         effort: input.effort ?? null,
-        text: goalStart ?? input.text,
+        text: input.text,
         images: input.images,
         requiresImageInput: input.requiresImageInput,
         preamble: input.preamble ?? null,
@@ -885,7 +964,7 @@ export class Sessions {
           this.options.subagents.extension(runId),
           { name: 'image-pruning', factory: imagePruning() },
           { name: COMPACTION_CHECKPOINT_EXTENSION, factory: compactionCheckpoint({ initialTodo: continuation?.todo, planInstructions: checkpointPlanInstructions }) },
-          ...(sliceEnabled ? [{ name: WORK_SLICE_EXTENSION, factory: workSliceGuard({ policy: slicePolicy, state: sliceState, onRefuse: (event, reason) => { if (typeof event.toolCallId === 'string') run.emit('tool.refused', { toolCallId: event.toolCallId, name: event.toolName, code: 'work_slice', reason: reason.slice(0, 2000) }) } }) }] : []),
+          ...(sliceEnabled ? [{ name: WORK_SLICE_EXTENSION, factory: workSliceGuard({ policy: slicePolicy, state: sliceState, preserveCompactionsOnStart: carriedCompactions !== undefined, onRefuse: (event, reason) => { if (typeof event.toolCallId === 'string') run.emit('tool.refused', { toolCallId: event.toolCallId, name: event.toolName, code: 'work_slice', reason: reason.slice(0, 2000) }) } }) }] : []),
           // A goal continues a reply the model ended (ADR-0072).
           ...(goalController ? [{ name: GOAL_EXTENSION, factory: goalLoop({
             controller: goalController,
@@ -902,7 +981,7 @@ export class Sessions {
         ...(goalController ? { goal: goalHandle } : {}),
         // A command sends no request of its own, so the context update waits for the next turn.
         update: input.command ? null : update,
-        ...(input.hiddenNotes?.length && !input.command ? { hiddenNotes: input.hiddenNotes } : {}),
+        ...(hiddenNotes?.length && !input.command ? { hiddenNotes } : {}),
         ...(input.command ? { command: input.command } : {})
       }
       const factoryInput: Parameters<SessionFactory>[0] = {
@@ -999,7 +1078,7 @@ export class Sessions {
         this.liveInputs.set(held, structuredClone(input))
         params.release = (close) => this.live.release(held, runId, close)
       }
-      void runTurn(run, pi, params).then(() => (sliceEnabled && !input.command ? this.continueSlice({ root, runId, source: input, policy: slicePolicy }) : undefined))
+      void runTurn(run, pi, params).then(() => (sliceEnabled && !input.command ? this.continueSlice({ root, runId, source: input, policy: slicePolicy, compactions: sliceState.compactions }) : undefined))
       return { runId, nativeSessionId: pi.sessionId }
     } catch (error) {
       if (pi) {

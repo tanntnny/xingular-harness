@@ -12,10 +12,12 @@ import { registrationHash } from './runtime'
 import { contributionId, describeFound, FOUND_KINDS, packageManifest, pluginIdOf } from './identity'
 import type { HookStatus } from './hooks'
 import { loads, switchable, trustedBy, type Loading, type Registered, type Trusted } from './plugins'
-import type { Contribution, ContributionKind, Plugin, PluginDescriptor, PluginSource } from './types'
+import type { Availability, Contribution, ContributionKind, Plugin, PluginDescriptor, PluginSource } from './types'
 
 export interface CatalogueInput {
   root: string
+  /** Whether an optional plugin could work now; absent, every one is ready. */
+  availability?: (id: string) => Availability
   /** The harness's own parts, then the application's. */
   descriptors: readonly PluginDescriptor[]
   /** Ids of the descriptors the application supplied. */
@@ -53,7 +55,7 @@ const contribution = (plugin: string, kind: ContributionKind, name: string, rest
   ...rest
 })
 
-function fromDescriptor(descriptor: PluginDescriptor, source: PluginSource, attachments: Attachments | null = null, caller: AttachScope = {}): Plugin {
+function fromDescriptor(descriptor: PluginDescriptor, source: PluginSource, attachments: Attachments | null = null, caller: AttachScope = {}, availability?: (id: string) => Availability): Plugin {
   const switchable = descriptor.switchable && attachments ? descriptor.switchable : null
   const on = switchable ? attached(attachments!, [descriptor.id], caller, switchable.on) : true
   return {
@@ -74,11 +76,13 @@ function fromDescriptor(descriptor: PluginDescriptor, source: PluginSource, atta
     connectorTemplates: descriptor.connectorTemplates ?? [],
     attachment: switchable ? describe(attachments!, descriptor.id, switchable.on) : null,
     surfaces: descriptor.surfaces ?? null,
+    optional: descriptor.optional ? { ...descriptor.optional, availability: availability?.(descriptor.id) ?? { state: 'ready' } } : null,
     contributions: [
       ...(descriptor.code ?? []).map((code) => contribution(descriptor.id, 'code', code.name, { description: code.description, state: on ? 'on' : 'off' })),
       ...(descriptor.skills ?? []).map((skill) => contribution(descriptor.id, 'skill', skill.name, { description: skill.description, path: skill.path, state: on ? 'on' : 'off' })),
       ...(descriptor.connections ?? []).map((connection) => contribution(descriptor.id, 'connection', connection.name, { description: connection.description, state: on ? 'on' : 'off' })),
       ...(descriptor.sections ?? []).map((section) => contribution(descriptor.id, 'instruction', section.name, { description: section.description ?? '' })),
+      ...(descriptor.commands ?? []).map((command) => contribution(descriptor.id, 'command', command.name, { description: command.description, state: on ? 'on' : 'off' })),
       ...(descriptor.tools ?? []).map((tool) => contribution(descriptor.id, 'tool', tool.name, { description: tool.description ?? '', ...(switchable ? { state: on ? 'on' as const : 'off' as const } : {}) }))
     ]
   }
@@ -137,6 +141,7 @@ function foundContribution(plugin: string, item: Found, trusted: Trusted, input:
   const on = item.kind === 'hook' ? attached(input.attachments, [plugin], {}, true) : !attachment || attached(input.attachments, [id, plugin], input.caller, true)
   const state = !item.enabled || !on ? 'off' : loads(item, trusted) ? 'on' : 'untrusted'
   const rest = { state, attachment, scope: attachment ? scopeWords(attachment, projects) : null } as const
+  if (item.kind === 'diagnostic') return contribution(plugin, kind, name, { ...rest, description: item.diagnostic ?? '', problem: item.diagnostic ?? null, path: item.path })
   if (item.path.startsWith(BUILTIN_PREFIX)) return contribution(plugin, kind, name, { ...rest, description: 'Built into the pi command. Xingular sessions do not load it, in the terminal or in a host, so both offer the same tools.' })
   if (item.kind === 'extension') {
     const observed = input.registered[item.path]
@@ -158,7 +163,7 @@ const empty = (id: string, title: string, description: string, source: PluginSou
 
 export function catalogue(input: CatalogueInput): Plugin[] {
   const plugins = new Map<string, Plugin>()
-  for (const descriptor of input.descriptors) plugins.set(descriptor.id, fromDescriptor(descriptor, descriptor.id === 'pi' ? 'pi' : input.application.has(descriptor.id) ? 'application' : 'builtin', input.attachments, input.caller))
+  for (const descriptor of input.descriptors) plugins.set(descriptor.id, fromDescriptor(descriptor, descriptor.id === 'pi' ? 'pi' : input.application.has(descriptor.id) ? 'application' : 'builtin', input.attachments, input.caller, input.availability))
 
 
   const apps = plugins.get('connected-apps')

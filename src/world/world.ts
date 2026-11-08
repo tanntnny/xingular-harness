@@ -16,7 +16,7 @@ import type { WebRequest } from '../web/safeRequest'
 import { SEARCH_PROVIDERS } from '../web/search'
 import { invalid } from '../core/errors'
 import { readBrowserConfig, writeBrowserConfig, type BrowserConfig } from '../browser/config'
-import { createBrowserEngine, type BrowserEngine, type BrowserPartOptions } from '../browser/index'
+import { BROWSER_PLUGIN, createBrowserEngine, type BrowserEngine, type BrowserPartOptions } from '../browser/index'
 
 /** What a world tool knows about the session calling it. */
 export interface WorldContext {
@@ -40,6 +40,8 @@ export interface WorldOptions {
   request?: WebRequest
   /** Replaces the browser's launcher and address check in tests. */
   browser?: Omit<BrowserPartOptions, 'stateDir'> | false
+  /** A host that supplies its own computer tools turns the generic desktop control off. */
+  desktop?: false
   /** Enables the loopback extension bridge even when the host supplies its own isolated browser. */
   browserExtension?: { port?: number }
 }
@@ -67,7 +69,7 @@ export class World {
       ...(disabled ? {} : options.browser),
       extensionPort: options.browserExtension?.port
     })
-    this.parts.push(...BUILTIN_PLUGIN_REGISTRY.worldParts({ options, setting: (pluginId, key) => this.setting(pluginId, key), browserEngine: disabled ? null : this.browserEngine }))
+    this.parts.push(...BUILTIN_PLUGIN_REGISTRY.worldParts({ options, setting: (pluginId, key) => this.setting(pluginId, key), browserEngine: disabled ? null : this.browserEngine }).filter((part) => !(options.desktop === false && part.plugin.id === 'desktop')))
   }
 
   add(part: WorldPart): void {
@@ -90,14 +92,24 @@ export class World {
     return this.parts.flatMap((part) => part.tools(context).filter((tool) => on(part.plugin.id, tool.name)))
   }
 
+  /**
+   * Whether the run's frozen capability set lets a world tool through. An empty resolved set means
+   * nothing is switched on and nothing passes (INV-CAP-1); only a set marked `unfiltered`, from a
+   * host that resolves no contributions, passes everything.
+   */
+  private allowed(session: ToolSession): (pluginId: string, tool: string) => boolean {
+    if (session.capabilities.unfiltered === true) return () => true
+    const contributions = new Set(session.capabilities.contributions)
+    return (pluginId, tool) => contributions.has(contributionId(pluginId, 'tool', tool))
+  }
+
   /** The provider an SDK session asks: only tools whose plugin is on for the caller. */
   provider(): ToolProvider {
     const provider: ToolProvider = (session) => {
       const record = findRun(this.options.root(), session.run.runId)
-      const contributions = new Set(session.capabilities.contributions)
       return this.tools(
         { run: session.run, caller: session.caller, attended: !UNATTENDED.has(record?.trigger ?? ''), subagent: session.depth > 0 || record?.relation === 'subagent', sessionKey: session.run.sessionId, cwd: session.cwd },
-        (pluginId, tool) => !contributions.size || contributions.has(contributionId(pluginId, 'tool', tool))
+        this.allowed(session)
       )
     }
     provider.diagnostics = async context => (await Promise.all(this.parts.map(part => part.diagnostics?.(context) ?? []))).flat()
@@ -152,6 +164,7 @@ export class World {
   browserToolsForSession(session: ToolSession): ToolSpec[] {
     if (!this.browserEngine) return []
     const record = findRun(this.options.root(), session.run.runId)
+    const allowed = this.allowed(session)
     return this.browserEngine.toolsForSession(session, {
       run: session.run,
       caller: session.caller,
@@ -159,7 +172,7 @@ export class World {
       subagent: session.depth > 0 || record?.relation === 'subagent',
       sessionKey: session.run.sessionId,
       cwd: session.cwd
-    })
+    }).filter((tool) => allowed(BROWSER_PLUGIN.id, tool.name))
   }
 
   async release(sessionKey: string): Promise<void> {

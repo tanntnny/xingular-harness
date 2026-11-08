@@ -23,7 +23,61 @@ API. Chrome host grants can cover every port on a host, so the extension separat
 User-configured CDP attachment is explicit; diagnostics never attach to it. Doctor browser probes
 instead use disposable headless profiles and an offline synthetic page. Their input runs only after
 live-check confirmation, and their resources are released on completion, timeout or cancellation.
-Computer interaction needs a host-provided isolated surface; without one it is blocked.
+Desktop control is Harness-native (the `desktop` plugin below, ADR-0095). The `computer_*` host
+contract after it applies only to a host that still supplies its own computer tools; without one,
+those are blocked.
+
+## Desktop control (ADR-0095)
+
+`desktop` is a built-in plugin that ships off (`optional`, risk `sensitive`; page 06). It drives the
+`agent-desktop` program from the pinned npm package, which reads other applications through the
+operating system's accessibility tree and acts on elements by ref. Only the checked release runs:
+`desktop/binary.ts` takes the native file and the macOS helper from the installed package and refuses
+them unless their SHA-256 digests match those pinned for version 1.2.0. Installing the package runs no
+script and nothing is downloaded; macOS is the only verified platform. The tools are `desktop_apps`,
+`_windows`, `_snapshot`, `_find`, `_screenshot`, `_wait`, `_click`, `_type`, `_set_value`, `_select`, `_toggle`,
+`_scroll` and `_press` (`desktop/contracts.ts`).
+
+- **Apps.** A person approves each app, by bundle id, the first time a reply uses it (Allow once,
+  Always allow, Deny; a question card, so Full Permission cannot answer it). Always is kept on this
+  device in `desktop.json`, which only a person writes. Terminals, System Settings, the keychain, the
+  password manager and script editors can never be approved: through them a click would run commands
+  outside the workspace and shell boundaries or change what the machine allows. An app with no bundle
+  id cannot be approved. The program is always given the bundle id, never the name the model typed.
+- **Presence.** Every call needs an attended, top-level run; unattended, probe and child runs get
+  nothing. No tool is `readOnly` or plan-mode safe, because reading another app's window is not a
+  read-only act. The part checks its own switch, so a host that applies no contribution filter still
+  offers nothing until a person turns the plugin on.
+- **Actions.** Sending, buying, deleting, account and access changes, and the Return key, go through
+  `askForAction`: a fresh human decision that no standing approval answers (`world/actions.ts`).
+  Typing or setting a value in a password-like field is refused. Typed text travels on standard input,
+  never in the process list, and is not echoed back. A ref is remembered with its app, role and name
+  when a snapshot is taken, so an action knows what it touches before it runs; the program refuses a
+  stale ref itself. An app with several windows (many own a system window too) answers an ambiguous
+  target; `desktop_windows` lists the ids and `windowId` scopes the next call.
+- **The child.** `desktop/runner.ts` runs it with no shell, a scrubbed environment, its own process
+  group (killed whole on timeout or interrupt), a state folder under the Harness state directory with
+  mode 700, and a cap on its output. `--headed`, `--force`, sessions, traces, debug files and the
+  cursor overlay are never passed, so input is the headless accessibility action and quit shortcuts
+  stay protected. The program's own advice on retrying is relayed: only "safe" means safe.
+- **Results** are untrusted (the `desktop_` prefix). Passwords' values are not shown. Screenshots
+  need macOS Screen Recording, are taken to a private temporary file and removed, and (like browser
+  screenshots) are kept in the session's history.
+- **Readiness.** `desktopAvailability` reads the package and the last permission check; it starts
+  nothing. The doctor check runs `status`, which never prompts. Accessibility is granted to the
+  application that launches the Harness, which for the long-lived terminal daemon may differ from the
+  terminal in use; the guidance names "the app that launches the Harness". `desktop.status`,
+  `desktop.config`, `desktop.approve` and `desktop.revoke` are person acts, not model tools.
+
+A host that supplies its own computer tools creates the Harness with `desktop: false` (like
+`browser: false`): the plugin then leaves the plugin list, the world parts and the list the agent may
+request. `xagent desktop` and `/desktop:` show readiness and manage the approved apps; the live run on a
+real app is an opt-in test (`XINGULAR_DESKTOP_LIVE=1 npx vitest run src/desktop/live.test.ts`).
+
+Single-window confinement is not claimed. The program can scope a snapshot or screenshot to one
+window with `--window-id`, but approval is per app, not per window, and the Harness does not prove
+what else is on screen. The earlier approved-window contract below stays for hosts that supply their
+own tools.
 
 ## Approved-window screenshot contract
 
@@ -37,24 +91,15 @@ The contract itself does not prove that a host implements these requirements. In
 existing macOS host capture has not yet adopted this contract and captures a display; it must not
 be represented as approved-window-only capture. The standalone terminal has no capture backend.
 
-`computer/contracts.ts` and `computer/control.ts` define an unregistered, session-bound adapter for
-future approved-window interaction. Its opaque target and screenshot IDs, bounded inputs, stale
-capture checks and concurrency guard do not authorize a call. A provider must enforce the gate and
-human approval independently, and its backend must enforce target identity, window isolation,
-sensitive-field refusal and run liveness at the point of effect. No terminal computer tools are
-registered through this adapter. `computer/boundary.ts` adds an unregistered, run-bound transaction
-that asks for a fresh human decision for each action and revalidates after approval; it is not a
-replacement for the normal gate or for point-of-effect enforcement in the backend. The terminal
-socket has a one-shot client operation that does not replay a request after a lost reply. Neither is
-wired to computer tools. `computer/terminalCapture.ts` adds an unregistered read-only bridge with
-person-controlled selection, per-capture approval and revocation; its host must still enforce
-window isolation at capture time. `computer/volatileImages.ts` is an unregistered experiment that
-sanitizes computer screenshot results before Pi session persistence and restores their images to an
-in-memory request projection; it is not connected to a runtime and cannot protect host logs or
-provider retention. `native/computer/` contains disabled capture and picker prototypes: isolation
-and continuous approval are not established. Terminal integration and native input delivery need a
-verified authorization boundary before they can be exposed; an implementation that cannot enforce
-window confinement must refuse rather than post global input.
+The coordinate-based interaction adapter, the per-action approval transaction and the terminal
+capture bridge that once sat beside it were never registered and are retired (ADR-0095): desktop
+control now has its own ref-based tools and per-app approval. `computer/screenshot.ts` stays as the
+public, opt-in adapter for a host that still supplies its own `computer_screenshot`, and is
+deprecated in favour of `desktop_screenshot`. `computer/volatileImages.ts` is an unregistered
+experiment that sanitizes computer screenshot results before Pi session persistence and restores
+their images to an in-memory request projection; it is not connected to a runtime and cannot protect
+host logs or provider retention. `native/computer/` contains disabled capture and picker
+prototypes: isolation and continuous approval are not established.
 
 
 ## Shared browser contract and host backend limits (PROP-0040, ADR-0082)

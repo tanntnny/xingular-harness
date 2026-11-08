@@ -64,8 +64,10 @@ callable result for one run.
   state's `accounts/_shared/pi/skills`, a package's `skills` or a foreign manifest's declared paths,
   or the pinned variant's `skills`. A model may write the first two; `~/.agents` is outside the
   workspace, so a write there needs the person's approval. Variant, library, Marketplace and package
-  installs change committed state and are person acts (`/skills`, `/components`, `/marketplace`
-  (alias `/hub`), `/plugins`). A variant holds `SKILL.md` and flat `scripts/` files only. `plugins.install` takes a
+  installs change committed state and are person acts. `/skills` manages reusable skill and rule
+  resources, `/variant:` inspects versions, `/plugins` manages plugin state, and `/marketplace`
+  (`/hub` alias) manages catalog and marketplace receipts. A variant holds `SKILL.md` and flat
+  `scripts/` files only. `plugins.install` takes a
   package address: a GitHub or GitLab `tree`/`blob` page address is refused with the repository
   address and these routes. The install guidance lives in the release-owned `plugin-authoring`
   skill, not the always-on prompt ([STUDY-0005](../study/STUDY-0005-skill-installation-guidance.md)).
@@ -108,7 +110,25 @@ callable result for one run.
   `wiki.page.saved`, `history.run.ended`. A hook has 30 seconds; its errors are kept in
   `plugin-hooks.json`. `ctx.call(connection, tool, args)` reaches only a connected app that is on
   for everyone, and only a tool marked to run without asking.
-- **Capability set** (`CapabilitySet`): `{ version: 1, tools, connectors, contributions }`.
+- **Optional plugins.** A built-in plugin that ships dormant may carry
+  `PluginDescriptor.optional`: `useWhen` (one line, release-owned), `risk`, `requires` (other plugin
+  ids, no cycles) and `enable` (`attach`, the plugin switch, or `setup`, a person-only step). It is
+  data only; whether it could work now is `BuiltinPluginModule.availability`, which spawns nothing
+  and asks nothing. `BuiltinPluginRegistry` validates the block when it is built
+  (`plugins/optional.ts`). `optionalManifest` depends only on what the release ships, never on what a
+  person switched on, so text built from it may sit in the stable prefix (`INV-PRM-2`). The block
+  grants nothing: enabling still adds no tool approval or code trust (`INV-CAP-3`). `rea`,
+  `lessons` and `desktop` (page 13) carry the block today. `Plugin.optional` in `plugins.list` adds the live `availability`;
+  the terminal shows it as a row badge and a sentence in the description. The agent reaches these
+  plugins through `request_capability` (page 07), owned by the required `capability-requests` plugin.
+- **Contribution switches are strict.** `CapabilitySet.contributions` lists what is switched on, so an
+  empty list means nothing is on and nothing gated by a contribution is callable, world tools
+  included (`World.provider`, `World.browserToolsForSession`). A host that resolves no contributions
+  at all (an embedder without a capability resolver) says so with `unfiltered: true`; two sets stay
+  unfiltered under `toolIntersection` only when both are, and an explicit request narrows an
+  unfiltered set. The marker is recorded in `capabilities.json`; a record from before it is read as
+  unfiltered when it has no contributions, as it behaved then.
+- **Capability set** (`CapabilitySet`): `{ version: 1, tools, connectors, contributions, unfiltered? }`.
   `capabilities.resolve` returns the set available to a caller; `capabilities.intersect` /
   `toolIntersection` narrows it for a child. The required `ask-user` plugin remains attached, but its
   `ask_user` tool is included only for an attended plan run or a continuation pinned with that
@@ -203,9 +223,58 @@ metadata or availability:
 
 The broad `/harness` browser joins saved plugin/contribution metadata with actual session skills and
 tool registration. A saved on/off state does not prove a resource loaded; origins and owners
-distinguish same-name resources. `/plugins` is a focused local manager with Plugins, Trust and
-Packages tabs. It uses the existing plugin services for switching, trust, settings, package install,
-update and removal. `/marketplace` (alias `/hub`) is a distinct catalog surface; it does not load
-code or add a second loader. Marketplace-owned package removal through `plugins.remove` delegates to
-Hub so the exact receipt and its resources stay consistent. No second discovery or enablement
-mechanism is introduced (PROP-0013, PROP-0047).
+distinguish same-name resources. `/plugins` presents Discovery, Installed and Marketplaces in one
+page; trust and proposal review are reached from Installed. `/marketplace` (alias `/hub`) opens the
+same manager. The existing plugin services handle switching, trust, settings, package installation,
+update and removal. Marketplace-owned package removal through `plugins.remove` delegates to Hub so
+the exact receipt and its resources stay consistent.
+
+Claude Code marketplace sources may be imported from a local directory or manifest, a GitHub
+repository, or a public `raw.githubusercontent.com` manifest. The manifest is untrusted data and
+import runs no code. Marketplace entries are cached per device and survive failed refreshes;
+removing a marketplace does not uninstall its receipts. Currently exact-version npm entries on the
+default registry and GitHub entries pinned to a full commit can be installed. A relative repository-root
+entry can also be installed when its GitHub marketplace itself is pinned to a full commit; other source types are
+listed with a warning and refused. Relative local plugin paths are explicitly deferred: copying from an arbitrary mutable directory cannot guarantee an immutable, symlink-safe snapshot against concurrent replacement with portable path-based Node operations. The source is listed with a warning and installation fails closed without writing a package or receipt. Safe support needs descriptor-relative traversal or an equivalent native snapshot backend, followed by content-bound review and receipt-owned cleanup. Receipts retain the original marketplace and plugin source alongside
+the managed package source. Marketplace source changes share the Hub installation locks. A Claude
+listing's internal catalog version includes a digest of its entry, so changed metadata or source
+cannot be installed through an earlier selection with the same advertised version. Component paths
+declared only in the marketplace entry are reported as inactive; they are not passed to the loader.
+Claude plugin compatibility is partial. The loader discovers default and declared skill folders,
+file-backed command paths as prompt templates, and default or declared agent Markdown files as
+package profiles, including nested agent directories up to eight levels and 50 files. Claude command
+and agent declarations replace their default directories; skills are additive. Agent names use Harness
+profile names rather than Claude-qualified names; collisions are reported. Inline or named command maps are not supported. Paths are constrained to the package and observed symlinks are skipped, but path-based checks and later reads do not prevent concurrent replacement (D-39). Existing attachment, trust and gate rules
+apply; text uses Harness and Pi semantics, not all Claude frontmatter, substitutions or permissions.
+Simple Claude HTTP or SSE MCP definitions with a credential-free HTTPS URL are offered as inert setup
+recipes in terminal `/mcp` and App MCP management; they are never connected or configured by discovery.
+Definitions with headers, environment, commands, URL parameters or other fields remain inactive. The plugin listing
+reports unsupported hooks, other MCP forms, LSP, settings and other detected components as an inactive
+compatibility diagnostic; none is executed or configured by discovery. Installation
+still arrives switched off and code is untrusted. (PROP-0013, PROP-0047, ADR-0092.)
+
+### Claude Code input compatibility
+
+Claude package and marketplace formats are compatibility inputs, not an alternate runtime. A
+marketplace preview can classify only fields present in the marketplace entry; package-manifest
+warnings appear after package discovery. This table describes the Harness loader, not support by
+Claude Code itself.
+
+| Area | Supported | Inactive or ignored | Refused or omitted |
+|---|---|---|---|
+| Plugin metadata | `name`, `description` and `version` may fall back to `plugin.json`, `.claude-plugin/plugin.json` or `.codex-plugin/plugin.json` when `package.json` has no name; Claude `commands`, `agents` and `skills` path declarations are read. | Unknown Claude metadata is ignored; `defaultEnabled` does not override Harness attachments. Marketplace-only component paths are reported but are not loader paths. | Invalid or unsafe relative declarations are omitted and diagnosed. |
+| Commands | File-backed Markdown in default or declared command folders becomes a Pi prompt template; discovery reads top-level Markdown files only, up to 50. | Inline/named command maps and Claude-specific command substitutions are not interpreted. | Invalid or unsafe paths are omitted. |
+| Agents | Markdown profiles with `name` and `description`; a bounded subset of tool fields is translated into Harness profile fields. | Claude-qualified naming, `plugins`, `variant` and unsupported profile metadata do not carry over; collisions are reported. | Profiles with `disallowedTools`, whose restrictions the Harness cannot enforce faithfully, are rejected. |
+| Skills | Default and declared folders contribute text skills; foreign declared folders are bounded to two directory levels and 100 skills. | Claude-specific frontmatter, substitutions and permission behavior are not guaranteed; Harness and Pi rules apply. | Invalid paths and symlinked resources observed during discovery are skipped. |
+| Hooks | None from Claude hook declarations. A separate `harness.hooks` declaration is governed by Harness trust and attachment rules. | Claude `hooks` metadata and `hooks/hooks.json` remain inactive. | Claude hook commands are never executed. |
+| LSP | None. | `lspServers` and `.lsp.json` are diagnosed and remain inactive. | LSP servers are not launched. |
+| Settings and other components | No Claude plugin settings, output styles, workflows, channels, themes, monitors, evaluations or dependencies are loaded. | Detected declarations are reported as compatibility warnings; `defaultEnabled` is ignored. | No component code or setup command is run from these fields. |
+| MCP servers | A `type: http` or `type: sse` server with an HTTPS URL can become an inert setup recipe when it has no credentials, query, fragment, non-default port or interpolation. | Discovery never saves, connects or grants approval; recipes require explicit review and save in terminal `/mcp` or App MCP management as disabled configurations. | Definitions with headers, environment, commands or other fields are omitted. |
+| Marketplace sources | Exact-version npm on the default registry and GitHub sources pinned to a full commit; a repository-root relative plugin only when its marketplace is pinned to the matching commit. | Unsupported entries remain inspectable with a warning. | Arbitrary local relative paths, command/archive sources, custom registries, floating npm and unpinned GitHub sources are refused. |
+
+Manifest files are size-bounded and opened without following a final-component symlink; parent
+directory symlinks are rejected when checked. The path-based check/open and resource check/use
+sequences are not descriptor-relative, so they do not close a same-user concurrent replacement race
+(D-39). The local marketplace manifest reader has the same limitation; Hub receipt operations and
+crash recovery have the separate limits in D-38. These reads treat manifest and marketplace contents
+as data and do not execute them.

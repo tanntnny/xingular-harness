@@ -13,7 +13,9 @@ import type { CallerContext } from '../core/caller'
 import type { Launch } from '../prompt/compile'
 import { materialise, type VariantChoice } from '../variant/materialise'
 import * as attachments from './attachments'
+import { BUILTIN_PLUGIN_REGISTRY } from './builtin'
 import { catalogue } from './catalogue'
+import { availabilityOf } from './optional'
 import { inventory } from './inventory'
 import type { Loading } from './plugins'
 import type { Inventory, Plugin } from './types'
@@ -51,6 +53,7 @@ export async function loadingFor(harness: Harness, scope: PluginScope): Promise<
 export async function list(harness: Harness, scope: PluginScope = {}): Promise<Plugin[]> {
   const plugins = catalogue({
     root: harness.env.root,
+    availability: (id) => availabilityOf(BUILTIN_PLUGIN_REGISTRY.modules, id, { root: harness.env.root, stateDir: harness.stateDir }),
     descriptors: harness.descriptors,
     application: harness.applicationPlugins,
     connections: harness.apps.connections.list(),

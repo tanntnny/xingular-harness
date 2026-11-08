@@ -85,14 +85,16 @@ describe('built-in plugin registry', () => {
 
   it('keeps first-class Harness pages out of plugin command metadata', () => {
     const routes = BUILTIN_PLUGIN_REGISTRY.commands().map(command => `${command.prefix}:${command.name}`)
-    expect(routes).toEqual(['annotate:open', 'annotate:notes', 'annotate:submit', 'annotate:clear', 'usage:analysis', 'usage:limit', 'usage:accounts'])
+    expect(routes).toEqual(['variant:manage', 'variant:refine', 'annotate:open', 'annotate:notes', 'annotate:submit', 'annotate:clear', 'desktop:manage', 'usage:analysis', 'usage:limit', 'usage:accounts'])
     expect(BUILTIN_PLUGIN_REGISTRY.defaultCommand('annotate')?.name).toBe('open')
+    expect(BUILTIN_PLUGIN_REGISTRY.defaultCommand('desktop')?.name).toBe('manage')
+    expect(BUILTIN_PLUGIN_REGISTRY.command('desktop', 'manage')).toBeUndefined()
     // The root command has no route of its own, so /annotate: is not listed twice.
     expect(BUILTIN_PLUGIN_REGISTRY.command('annotate', 'open')).toBeUndefined()
     expect(BUILTIN_PLUGIN_REGISTRY.commandsNamed('open')).toEqual([])
     expect(BUILTIN_PLUGIN_REGISTRY.defaultCommand('usage')?.name).toBe('analysis')
     expect(BUILTIN_PLUGIN_REGISTRY.descriptors().map(plugin => plugin.id)).toEqual(expect.arrayContaining([
-      'web', 'browser', 'annotations', 'history', 'subagents', 'connected-apps', 'hub', 'refinement', 'doctor', 'worktrees'
+      'web', 'browser', 'annotations', 'history', 'subagents', 'connected-apps', 'hub', 'variant-management', 'doctor', 'worktrees'
     ]))
     expect(BUILTIN_PLUGIN_REGISTRY.modules.find(module => module.descriptor.id === 'subagents')?.tools).toBeTypeOf('function')
     expect(BUILTIN_PLUGIN_REGISTRY.modules.find(module => module.descriptor.id === 'connected-apps')?.tools).toBeTypeOf('function')

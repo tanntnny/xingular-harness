@@ -5,9 +5,11 @@ import type { BrowserEngine } from '../browser/index'
 import type { CallerContext } from '../core/caller'
 import type { DispatchEnv } from '../tools/dispatch'
 import type { ToolSpec } from '../tools/types'
+import type { CapabilityRequestPort } from '../tools/requestCapability'
 import type { Subagents } from '../sessions/subagentService'
 import type { ActiveRun } from '../sessions/registry'
-import type { PluginDescriptor } from './types'
+import type { Availability, PluginDescriptor } from './types'
+import { validateOptional } from './optional'
 
 export interface BuiltinPluginCommand {
   pluginId: string
@@ -30,6 +32,8 @@ export interface BuiltinToolContext {
   caller: CallerContext
   variantDir: string | null
   builtinContributions?: readonly string[]
+  /** `SKILL.md` paths this run's plugins loaded, for `skill_load`. */
+  skillPaths?: readonly string[]
   run: ActiveRun
   runId: string
   allowedTools: readonly string[]
@@ -37,6 +41,8 @@ export interface BuiltinToolContext {
   subagents: Subagents
   sessionName: ToolSpec
   connectionTools?: () => ToolSpec[]
+  /** Present only in an attended top-level run that may ask for a capability that is off. */
+  capabilityRequests?: CapabilityRequestPort | null
 }
 
 export interface BuiltinPluginModule {
@@ -51,6 +57,13 @@ export interface BuiltinPluginModule {
   commands?: readonly Omit<BuiltinPluginCommand, 'pluginId' | 'prefix' | 'legacyBare'>[]
   createWorldPart?: (context: BuiltinWorldContext) => WorldPart | null
   serverMethods?: (harness: Harness) => Record<string, Handler>
+  /** Whether an optional plugin could work now. Cheap and side-effect free: it spawns nothing and asks nothing. */
+  availability?: (context: BuiltinAvailabilityContext) => Availability
+}
+
+export interface BuiltinAvailabilityContext {
+  root: string
+  stateDir: string
 }
 
 export interface BuiltinPluginRegistry {
@@ -92,6 +105,11 @@ export function createBuiltinPluginRegistry(modules: readonly BuiltinPluginModul
     for (const command of module.commands ?? []) {
       if (command.rootOnly && command.name !== module.defaultCommand) throw new Error(`Root-only command ${prefix}:${command.name} must be the default command of built-in plugin ${id}.`)
     }
+  }
+
+  validateOptional(modules.map(module => module.descriptor))
+  for (const module of modules) {
+    if (module.availability && !module.descriptor.optional) throw new Error(`Built-in plugin ${module.descriptor.id} reports availability but is not optional.`)
   }
 
   const commands = modules.flatMap(module => (module.commands ?? []).map(command => ({

@@ -1,6 +1,8 @@
 // Built-in feature modules register their contributions here; this registry never loads Pi code.
 import { CONNECTION_TOOLS, NATIVE_GROUP } from '../prompt/compile'
 import { ASK_USER, askUserTool } from '../tools/askUser'
+import { REQUEST_CAPABILITY, requestCapabilityTool } from '../tools/requestCapability'
+import { reaLauncher, reaRuntimeSupported } from '../mcp/builtinConnections'
 import { TODO_WRITE, todoTool } from '../tools/todo'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS } from '../sessions/subagents'
 import { subagentTools } from '../tools/spawnSubagent'
@@ -12,6 +14,8 @@ import { KEYLESS_SEARCH, webPart } from '../web/part'
 import { BROWSER_PLUGIN, browserPluginPart } from '../browser/index'
 import { ANNOTATIONS_PLUGIN } from '../annotations/part'
 import { annotationsPart } from '../annotations/part'
+import { DESKTOP_PLUGIN, desktopAvailability, desktopPart } from '../desktop/part'
+import { desktopServerMethods } from '../desktop/serverMethods'
 import { webServerMethods } from '../web/serverMethods'
 import { browserServerMethods } from '../browser/serverMethods'
 import { annotationServerMethods } from '../annotations/serverMethods'
@@ -30,13 +34,13 @@ import { USAGE_SETTINGS } from '../usage/settings'
 import { usageServerMethods } from '../usage/serverMethods'
 import type { PluginDescriptor } from './types'
 import { createBuiltinPluginRegistry } from './builtinRegistry'
-import { defaultSkillPath } from '../tools/defaultSkills'
+import { defaultSkillPath, registerBuiltinSkills } from '../tools/defaultSkills'
 
 const tools = (definitions: readonly HarnessToolDefinition[]): PluginDescriptor['tools'] => definitions.map((tool) => ({ name: tool.name, description: tool.label }))
 const toolContribution = (definitions: readonly HarnessToolDefinition[], toolOrder: number) => ({
   toolOrder,
   tools: (context: import('./builtinRegistry').BuiltinToolContext) => context.harnessTools
-    ? harnessTools(context.env, context.caller, { variantDir: context.variantDir, builtinContributions: context.builtinContributions, definitions })
+    ? harnessTools(context.env, context.caller, { variantDir: context.variantDir, builtinContributions: context.builtinContributions, skillPaths: context.skillPaths, definitions })
     : []
 })
 
@@ -84,6 +88,11 @@ const WIKI_PLUGIN: PluginDescriptor = {
   }
 const HISTORY_PLUGIN: PluginDescriptor = { id: 'history', title: 'History', description: 'Search earlier conversations and inspect recorded run trajectories.', required: 'Earlier runs are how an agent picks up where work stopped.', tools: tools([...RECALL_TOOLS, ...TRAJECTORY_TOOLS]), toolGroups: ['History'] }
 const ASK_USER_PLUGIN: PluginDescriptor = { id: 'ask-user', title: 'Ask the user', description: 'Lets the agent stop and ask a question with choices.', required: 'An agent must be able to stop and ask you.', tools: [{ name: ASK_USER }] }
+const CAPABILITY_REQUESTS_PLUGIN: PluginDescriptor = {
+  id: 'capability-requests', title: 'Capability requests', description: 'Lets an attended agent ask you to switch on a capability that is off. Nothing changes until you choose Enable.',
+  required: 'An agent must be able to ask you rather than guess or work around a missing tool.',
+  tools: [{ name: REQUEST_CAPABILITY, description: 'Ask the person to switch on a capability' }]
+}
 const TODO_PLUGIN: PluginDescriptor = { id: 'todo', title: 'Todo', description: 'Lets the agent keep a todo list of the steps of its work, recorded with the run so progress can be shown and picked up again.', required: 'Progress of longer work is kept through it.', tools: [{ name: TODO_WRITE, description: 'Write the todo list' }] }
 const CONNECTED_APPS_PLUGIN: PluginDescriptor = {
     id: 'connected-apps',
@@ -105,11 +114,19 @@ const TUI_INSPECTION_PLUGIN: PluginDescriptor = {
 const REA_PLUGIN: PluginDescriptor = {
   id: 'rea', title: 'Reverse engineer anything', description: 'Investigate shipped artifacts and runtime evidence with REA.',
   switchable: { on: false },
+  optional: { useWhen: 'Reverse engineer or analyse a shipped app, binary, firmware or web bundle from its artifact and runtime evidence.', risk: 'sensitive', enable: { kind: 'attach' } },
   settings: [{ key: 'callTimeoutSeconds', label: 'MCP call timeout (seconds)', description: 'Client deadline for each REA operation; a timeout does not prove the operation stopped.', default: 450, min: 1, max: 1800 }],
   connections: [{ name: 'builtin-rea', description: 'Version-matched local REA MCP server; follows the REA plugin switch.' }],
   skills: [{ name: 'reverse-engineer-anything', description: 'Reverse engineer artifacts and investigate runtime behavior with REA.', path: defaultSkillPath('reverse-engineer-anything') }]
 }
-const REFINEMENT_PLUGIN: PluginDescriptor = { id: 'refinement', title: 'Refinement', description: 'Improve variants from recorded evidence through isolated refinement runs and reviewed candidates.', required: 'Variant refinement is available to every host.' }
+const VARIANT_MANAGEMENT_PLUGIN: PluginDescriptor = {
+  id: 'variant-management', title: 'Variant management', description: 'Inspect the eight variant components, compare saved versions, and refine this agent from evidence.',
+  switchable: { on: true },
+  commands: [
+    { name: 'manage', description: 'Open the full-screen Variant manager: /variant:' },
+    { name: 'refine', description: 'Refine this variant from the last request: /variant:refine [guidance]' }
+  ]
+}
 const CAPABILITIES_PLUGIN: PluginDescriptor = { id: 'capabilities', title: 'Capability discovery', description: 'Inspect the callable tools of the current run, including their input schemas. Discovery never grants access.', required: 'Every interactive session can inspect its own registered capabilities.', tools: [{ name: GET_CAPABILITIES, description: 'Inspect current capabilities' }] }
 const USAGE_PLUGIN: PluginDescriptor = {
   id: 'usage',
@@ -148,6 +165,13 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
     serverMethods: historyServerMethods
   },
   { descriptor: ASK_USER_PLUGIN, toolOrder: 40, tools: context => context.harnessTools && context.allowedTools.includes(ASK_USER) ? [askUserTool(context.run)] : [] },
+  {
+    descriptor: CAPABILITY_REQUESTS_PLUGIN,
+    toolOrder: 45,
+    tools: context => context.harnessTools && context.capabilityRequests && context.allowedTools.includes(REQUEST_CAPABILITY)
+      ? [requestCapabilityTool({ run: context.run, descriptors: context.capabilityRequests.descriptors, port: context.capabilityRequests })]
+      : []
+  },
   { descriptor: TODO_PLUGIN, toolOrder: 50, tools: context => context.harnessTools ? [todoTool(context.run)] : [] },
   {
     descriptor: CONNECTED_APPS_PLUGIN,
@@ -158,8 +182,16 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   { descriptor: HUB_PLUGIN, serverMethods: hubServerMethods },
   { descriptor: PLUGIN_AUTHORING, ...toolContribution(PLUGIN_PROPOSAL_TOOLS, 31) },
   { descriptor: TUI_INSPECTION_PLUGIN },
-  { descriptor: REA_PLUGIN },
-  { descriptor: REFINEMENT_PLUGIN, serverMethods: refinementServerMethods },
+  {
+    descriptor: REA_PLUGIN,
+    availability: () => !reaRuntimeSupported()
+      ? { state: 'unavailable', reason: `It needs Node 22.23.4 or later, 24.22.1 or later, or 26.12.1 or later; this is ${process.versions.node}.` }
+      : reaLauncher() ? { state: 'ready' } : { state: 'unavailable', reason: 'The bundled REA package is not installed.', action: 'Reinstall the Harness with its optional dependencies.' }
+  },
+  { descriptor: VARIANT_MANAGEMENT_PLUGIN, commandPrefix: 'variant', defaultCommand: 'manage', commands: [
+    { name: 'manage', rootOnly: true, description: 'Open the full-screen Variant manager: /variant:' },
+    { name: 'refine', description: 'Refine this variant from the last request: /variant:refine [guidance]' }
+  ], serverMethods: refinementServerMethods },
   { descriptor: SIDE_QUESTIONS_PLUGIN, serverMethods: sideQuestionServerMethods },
   {
     descriptor: WEB_PLUGIN,
@@ -184,6 +216,15 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
     createWorldPart: ({ options }) => annotationsPart({ root: options.root }),
     serverMethods: annotationServerMethods
   },
+  {
+    descriptor: DESKTOP_PLUGIN,
+    commandPrefix: 'desktop',
+    defaultCommand: 'manage',
+    commands: [{ name: 'manage', rootOnly: true, description: 'Desktop control: its readiness and the apps it may use: /desktop:' }],
+    createWorldPart: ({ options }) => desktopPart({ root: options.root, stateDir: options.stateDir }),
+    serverMethods: desktopServerMethods,
+    availability: ({ stateDir }) => desktopAvailability(stateDir)
+  },
   { descriptor: CAPABILITIES_PLUGIN },
   {
     descriptor: USAGE_PLUGIN,
@@ -202,3 +243,4 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
 ])
 
 export const HARNESS_PLUGINS: readonly PluginDescriptor[] = BUILTIN_PLUGIN_REGISTRY.descriptors()
+registerBuiltinSkills(HARNESS_PLUGINS)

@@ -20,7 +20,7 @@ const packResult = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '
 const packed = Array.isArray(packResult) ? packResult[0] : packResult[pkg.name]
 const files = packed.files.map(file => file.path)
 if (!(packed.files.find(file => file.path === 'dist/cli.js')?.mode & 0o111)) throw new Error('The CLI is not executable in the candidate.')
-for (const required of ['LICENSE', 'NOTICE.md', 'THIRD_PARTY_LICENSES.md', 'builtin/skills/plugin-authoring/SKILL.md', 'builtin/skills/tui-inspection/SKILL.md', 'dist/cli.js', 'dist/terminal-opentui.js', 'dist/terminal-pi.js', 'dist/sdk/index.js', 'dist/sdk/index.d.ts']) {
+for (const required of ['LICENSE', 'NOTICE.md', 'THIRD_PARTY_LICENSES.md', 'builtin/skills/plugin-authoring/SKILL.md', 'builtin/skills/tui-inspection/SKILL.md', 'builtin/skills/desktop/SKILL.md', 'dist/cli.js', 'dist/terminal-opentui.js', 'dist/terminal-pi.js', 'dist/sdk/index.js', 'dist/sdk/index.d.ts']) {
   if (!files.includes(required)) throw new Error(`The candidate is missing ${required}.`)
 }
 if (files.some(file => /(?:^|\/)(?:src|tests|node_modules|outputs|external|\.git)(?:\/|$)|\.test\.|\.map$/.test(file))) throw new Error('Development files entered the candidate.')

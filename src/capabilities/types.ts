@@ -26,6 +26,12 @@ export interface CapabilitySet {
   tools: string[]
   connectors: string[]
   contributions: string[]
+  /**
+   * The host resolved no contributions at all, so contribution switches cannot be applied (an
+   * embedder without a capability resolver). Without this marker an empty `contributions` means
+   * nothing is switched on, and nothing gated by a contribution is callable (INV-CAP-1).
+   */
+  unfiltered?: boolean
 }
 
 export interface CapabilityScope extends AttachScope {

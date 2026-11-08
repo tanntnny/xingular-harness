@@ -14,7 +14,7 @@ test('every built-in plugin command has a terminal handler, including usage', ()
   const handlers = createBuiltinPluginCommandHandlers(host, async (id, options) => {
     opened.push(`${id}:${options?.usageTab ?? ''}`)
   })
-  expect([...handlers.keys()].sort()).toEqual(['annotations:clear', 'annotations:notes', 'annotations:open', 'annotations:submit', 'usage:accounts', 'usage:analysis', 'usage:limit'])
+  expect([...handlers.keys()].sort()).toEqual(['annotations:clear', 'annotations:notes', 'annotations:open', 'annotations:submit', 'desktop:manage', 'usage:accounts', 'usage:analysis', 'usage:limit', 'variant-management:manage', 'variant-management:refine'])
 })
 
 test('the usage commands open the page on the matching tab', async () => {

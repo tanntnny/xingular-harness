@@ -15,6 +15,7 @@ person without letting remembered per-tool grants widen that boundary.
 | `HarnessToolDefinition`, `RECALL_TOOLS`, `TRAJECTORY_TOOLS`, `WIKI_READ_TOOLS`, `WIKI_WRITE_TOOLS`, `SKILL_TOOLS`, `DEFAULT_TOOL_NAMES` | `tools/definitions.ts` | The harness's own tools, defined once. |
 | `dispatch` | `tools/dispatch.ts` | One entry point for every History, Wiki and skill call, from a Pi tool, the server or a terminal. |
 | `harnessTools` | `tools/harnessTools.ts` | The definitions as `ToolSpec`s for one session. |
+| `requestCapabilityTool` (`request_capability`) | `tools/requestCapability.ts` | Asks the person to switch on a built-in plugin that is off. Offered only to a person's own attended top-level reply; absent from unattended, probe, improver, reflection, side-question and child runs. A plan run lists it and the plan gate refuses it. |
 | `askUserTool` (`ask_user`) | `tools/askUser.ts` | Stops an attended plan run and asks up to five related questions with choices and concise 1–2 word labels; absent from newly resolved normal runs. |
 | `todoTool` (`todo_write`) | `tools/todo.ts` | Writes the run's whole todo list as a `todo.updated` event (PROP-0006, renamed by PROP-0045). Read-only for the gate, so plan mode allows it. Terminal sessions register the same tool; it reaches the run through the `todo` telemetry call. The prompt's Progress group asks the model to call it before the first other tool call when work has several steps, keep it current, and write one final update before replying; unfinished work is not automatically marked complete. The pre-rename `checklist.updated` event is still read, never written. |
 | `subagentTools` | `tools/spawnSubagent.ts` | `spawn_subagent` (requires a short `title`, PROP-0030) and `wait_subagents`; normal-mode descriptions guide selective, bounded delegation, while plan-mode spawns require a named eligible read-only research profile. The description states the run's budget, and `Subagents.spawn` refuses a child past its per-profile or total limit (ADR-0052). |
@@ -26,7 +27,9 @@ person without letting remembered per-tool grants widen that boundary.
 Harness tools: `get_capabilities` (read-only current-run discovery), `history_search`, `history_read`,
 `trajectory_search`, `trajectory_read`, `wiki_search`, `wiki_read`, `wiki_list`, `wiki_write`
 (not in the default set), `skill_load`, `ask_user` (attended plan runs and pinned continuations only),
-`todo_write`, `plugin_propose`. Broker:
+`todo_write`, `plugin_propose`. `skill_load` loads any skill the session lists: the pinned variant's,
+the shipped ones, then the skills its plugins found (`.agents/skills`, packages), named as Pi names them
+(`dispatch` takes `skillPaths`; the terminal and structured sessions pass `Loading.skillPaths`). Broker:
 `mcp_list_tools`, `mcp_call_tool`. Native Pi tools: `read`, `grep`, `find`,
 `ls`, `edit`, `write`, `bash`.
 
@@ -44,6 +47,25 @@ extension (`terminal/piExtension.ts`) registers the same schema from Pi's active
 when plan mode is active it reports the plan's allowed tool set. `sessions/planMode.ts` includes it in
 the shared read-only allowlist. Host sessions use this Harness tool rather than defining a duplicate.
 It reports availability, never permission, and every call remains subject to the gate.
+
+## Capability requests
+
+`request_capability { id, reason }` names a plugin whose descriptor has `optional` metadata. Its
+description lists those ids and their `useWhen` lines; the list depends on what the release ships and
+not on what is switched on, so the system prompt stays one stable prefix. The call is not an
+approval. It raises a question card (Enable, Not now, Don't ask again, no free text), because a
+question carries choices and nothing in the Harness answers one automatically: remembered tool grants
+and the Full Permission switch cannot settle it. Like any control, it is not authentication; a host
+that can reach the run's methods can answer it, exactly as it can an approval.
+
+Before asking, the Harness resolves the state for the caller and answers without a card when the
+answer is known: already on, switched off for this agent or project (a narrower scope wins and is
+never overridden), declined, a prerequisite not on, a `setup` step the person does themselves, or
+unavailable on this machine. Enable switches the plugin on everywhere through the same path as
+`plugins.attach`; it grants no tool approval and no code trust (`INV-CAP-3`). Don't ask again writes
+an explicit global off, which differs from the default only by being recorded, so no second store
+exists (`INV-PLG-6`). The run's capability set is frozen (`INV-RUN-1`), so the plugin applies from the
+next run; page 02 describes the follow-up.
 
 ## Plugin proposal security
 

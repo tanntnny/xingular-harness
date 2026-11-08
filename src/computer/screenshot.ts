@@ -31,6 +31,7 @@ export const COMPUTER_SCREENSHOT_DEFINITION = {
 } as const
 
 /** Opt-in adapter for a host ToolProvider. Register through sessions.provide so the normal gate applies. */
+/** @deprecated For a host that supplies its own capture backend. The Harness's own desktop control is the `desktop` plugin (`desktop_screenshot`, ADR-0095). */
 export function computerScreenshotTool(session: ToolSession, backend: ComputerScreenshotBackend): ToolSpec {
   return {
     name: COMPUTER_SCREENSHOT_DEFINITION.name,

@@ -71,6 +71,8 @@ export interface Plugin {
   attachment: Attachment | null
   /** Where it works best, for a plugin that works better in a host. */
   surfaces?: PluginSurfaces | null
+  /** For a plugin that ships dormant: when to ask for it, and whether it could work now. */
+  optional?: (OptionalCapability & { availability: Availability }) | null
   contributions: Contribution[]
 }
 
@@ -110,6 +112,8 @@ export interface PluginDescriptor {
   tools?: { name: string; description?: string }[]
   /** The prompt sections it writes. */
   sections?: { id: string; name: string; description?: string }[]
+  /** Plugin-owned terminal commands, listed as contributions so their switch follows the plugin. */
+  commands?: { name: string; description: string }[]
   /** The tool groups whose paragraph in the tools section it writes. */
   toolGroups?: string[]
   /** It ships with the harness and a person may switch it. `on` is its state until they do. */
@@ -126,6 +130,33 @@ export interface PluginDescriptor {
   code?: { name: string; description: string }[]
   /** Where it works best, when that is not everywhere alike (PROP-0039). Never a category. */
   surfaces?: PluginSurfaces
+  /** It ships dormant and an attended agent may ask a person to enable it. Data only; readiness is the module's `availability`. */
+  optional?: OptionalCapability
+}
+
+/**
+ * What an agent and a person are told about a capability that is off until someone enables it.
+ * It names no application concept (INV-CAP-2) and grants nothing: enabling it never adds a tool
+ * approval or code trust (INV-CAP-3).
+ */
+export interface OptionalCapability {
+  /** One line, release-owned text the model reads in the request tool's description: when to ask for this. */
+  useWhen: string
+  /** `sensitive` capabilities act on the person's machine or accounts; the approval card says so. */
+  risk: 'low' | 'sensitive'
+  /** Other plugin ids that must be on for this one to work. */
+  requires?: string[]
+  /** `attach` is the plugin switch; `setup` is a person-only step (pairing, an OS permission) the request can only point at. */
+  enable: { kind: 'attach' } | { kind: 'setup'; page: string }
+}
+
+/** Whether an optional capability could work right now, and what a person would do about it. */
+export interface Availability {
+  state: 'ready' | 'needs-setup' | 'unavailable'
+  /** One sentence for a person when the state is not `ready`. */
+  reason?: string
+  /** The next step for a person, such as a settings page or a command. */
+  action?: string
 }
 
 /**

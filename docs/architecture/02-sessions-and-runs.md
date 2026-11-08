@@ -133,7 +133,10 @@ A session that cannot open ends its run as `failed` and returns `nativeSessionId
   `<data root>/agents/<name>.md`, `<project>/.xingular/agents/<name>.md`, or a c5 definition of
   the parent's variant, later sources winning (`agents/profiles.ts`). A switched-on package's
   profiles (page 06) then fill names nobody else took; the run resolves them once at start into
-  `packageProfiles`, and its children resolve their profiles from that list. A profile narrows the
+  `packageProfiles`, and its children resolve their profiles from that list. Package profiles with
+  `disallowedTools` narrow an explicit tool list when every exclusion maps to a whole Harness tool;
+  other denylists make the profile unavailable and are reported as problems. An explicit tool list
+  with no recognized tools grants none. A profile narrows the
   child's tools and plugins (`agents/narrow.ts`), may choose its variant, model and effort, and
   frames it with a "Your role" section. The child's record carries `profile`; the spawn result
   carries `agent` and any `unavailableTools`. `main` is reserved for the main agent's row: no
@@ -298,13 +301,21 @@ them, one per `run.sessionId`.
   stopped, and parked after a failure or any other interruption; a work-slice continuation runs
   first. A follow-up run repeats the last live run's input with its own text and no Bash, images,
   command, continuation or goal. `runs.steer` steers the active run as before.
+- **Follow-up after `request_capability`.** When a person chooses Enable, the Harness queues one
+  fixed follow-up (`Continue my previous request; <Title> is now enabled.`) on the live session. It
+  goes only when the reply that asked completed: if the person stopped it, it failed, or another run
+  came first, the message is dropped, not parked. A run the Harness started this way cannot queue
+  another, so enabling cannot loop, and a reply that is not live is told to ask the person to send a
+  message instead. The enabled plugin changes the pinned capability set, so the follow-up runs in
+  a replacement live session on the same history.
 - **Other run inputs a live client uses.** `newHistory: true` starts a new native history in
   `sessionDir` (refused with `resume`, `continueFrom` or `command`). `hiddenNotes` (at most 8, each a
   lower-case type and up to 20,000 characters) are saved as hidden messages before the request, as
-  the context update is. `planTools: 'active'` makes a plan run's frozen tool set the plan's own
-  (`planModeTools`), so the request carries only those tools; the default `gate` keeps every tool in
-  the request and refuses at the gate. An initial Bash command is accepted on a live turn that
-  resumes its history.
+  the context update is. A goal start adds its own hidden note after them: the provenance line and
+  the continuation prompt, so the run's text stays the person's objective (ADR-0089). `planTools:
+  'active'` makes a plan run's frozen tool set the plan's own (`planModeTools`), so the request
+  carries only those tools; the default `gate` keeps every tool in the request and refuses at the
+  gate. An initial Bash command is accepted on a live turn that resumes its history.
 - **Question dialogs.** `question.requested` may carry `dialog { kind: select | confirm | input |
   editor, title, message?, placeholder?, prefill?, options? }` when a Pi extension's dialog asked it
   (`sessions/extensionUi.ts`). A host may ignore it; the answer is the usual `QuestionAnswer`.
@@ -389,29 +400,35 @@ them, one per `run.sessionId`.
   (ADR-0081): the defaults are no tool-call limit, no time limit and no new-token limit (earlier
   defaults: 320 calls and 60 minutes, PROP-0044). A caller that asks for one sets `workSlice` on a
   run or `XINGULAR_WORK_SLICE` at launch; a token cap is counted on new input, cache writes and
-  output and never on the cached prefix. Everything below describes a reply that was given a limit,
-  and the three-compaction guard, which is not a budget, stays on. At the
-  limit the guard refuses the next tool call and asks the model to stop and report where it is; the
-  harness then writes the checkpoint itself from the reply's files, checks and todo list (the model
-  has no checkpoint tool since ADR-0069). A non-handoff tool call after the refusal ends the reply. A
-  budget-ended reply is `interrupted` with terminal reason `slice_complete` (ADR-0053), unless it
-  continues: a headless run as a new run (`continueSlice`), a terminal reply in place as its next
-  slice (ADR-0070), both up to `maxSlices` and never after a fruitless or blocked slice. The budget
-  covers the whole reply: Pi emits `agent_start` for every continuation (a slice continuation, delivered
-  subagent results, a plan repair), so the guard starts a new slice only on a person's message.
-  No call is refused for repeating: identical calls, a Bash check that keeps failing and repeated
-  `edit`/`write` results on one path are allowed as often as the work needs, because a distinct read
-  or another edit is not evidence of a loop. `todo_write` counts toward the tool-call budget and is
-  otherwise unconstrained. Third-compaction thrash detection remains: three context compactions in
-  one reply end it with the same handoff request. Plan-research children receive the configured bound
-  without a new capability and do not auto-continue. A new run
-  continues it only up to the policy's slice cap, only after a slice that changed a file, passed a
-  check or recorded a finished item, and never after a checkpoint that is `blocked`. A run may turn
-  the guard off with `workSlice.enabled: false`, and a launch may set `XINGULAR_WORK_SLICE=off` for
-  every run in that process; with it off a reply has no boundary — no checkpoint, no continuation —
-  and ends only when the model stops or a person interrupts. A reply the model ends on its own
-  settles as it ends (INV-RUN-15); in a goal, the goal loop (INV-RUN-16) continues it. A
-  continuation carries the todo it left (`continuation.ts`).
+  output and never on the cached prefix. Separately, the compaction guard allows four context-
+  compaction events per reply by default; failed compaction attempts count. `workSlice.settings.get`
+  and `workSlice.settings.update` read and write the default in the state directory, shared across
+  accounts and projects using that directory. The terminal and App expose it in Settings → Context.
+  `workSlice.maxCompactions` on a run or `maxCompactions` in `XINGULAR_WORK_SLICE` overrides the
+  saved value; an explicit per-run value wins. Zero disables only this compaction threshold. The
+  resolved policy is pinned for the reply and its automatic continuations; a setting change applies
+  to a later user reply. At the compaction limit or a configured work-slice budget, the guard refuses
+  the next tool call and asks the model to stop and report where it is; the harness then writes the
+  checkpoint itself from the reply's files, checks and todo list (the model has no checkpoint tool
+  since ADR-0069). A non-handoff tool call after the refusal ends the reply. A budget-ended reply is
+  `interrupted` with terminal reason `slice_complete` (ADR-0053); only `slice_budget` may auto-continue:
+  a headless run as a new run (`continueSlice`), a terminal reply in place as its next slice
+  (ADR-0070), both up to `maxSlices` and never after a fruitless or blocked slice. A
+  `compaction-thrash` handoff is not auto-continued. The budget covers the whole reply: Pi
+  emits `agent_start` for every continuation (a slice continuation, delivered subagent results, a
+  plan repair), so the guard starts a new slice only on a person's message. No call is refused for
+  repeating: identical calls, a Bash check that keeps failing and repeated `edit`/`write` results on
+  one path are allowed as often as the work needs, because a distinct read or another edit is not
+  evidence of a loop. `todo_write` counts toward the tool-call budget and is otherwise unconstrained.
+  Plan-research children receive the configured bound without a new capability and do not
+  auto-continue. A new run continues it only up to the policy's slice cap, only after a slice that
+  changed a file, passed a check or recorded a finished item, and never after a checkpoint that is
+  `blocked`. Compaction events carry across automatic budget continuations with the pinned policy.
+  A run may turn the whole guard off with `workSlice.enabled: false`, and a launch may
+  set `XINGULAR_WORK_SLICE=off` for every run in that process; with it off a reply has no boundary —
+  no checkpoint, no continuation — and ends only when the model stops or a person interrupts. A
+  reply the model ends on its own settles as it ends (INV-RUN-15); in a goal, the goal loop (INV-RUN-16)
+  continues it. A continuation carries the todo it left (`continuation.ts`).
 - **INV-RUN-15** A reply the model ends settles as it ends (ADR-0075): the harness never sends it
   back and never overwrites its status from the todo list. The todo list is progress, not a gate.
   Only three things settle a reply otherwise: a person's interrupt (`interrupted`), the work-slice
@@ -424,7 +441,9 @@ them, one per `run.sessionId`.
 - **INV-RUN-16** A goal is the person's opt-in long run (ADR-0072). Only a person's own top-level run
   carries one (`sessions.run` `goal`, or `/goal` in the terminal); never a plan, command, unattended
   or child run. While its status is `active`, a reply that would end continues in place (the goal
-  loop, `sessions/goalLoop.ts`) with the continuation prompt, counting a round. Statuses are
+  loop, `sessions/goalLoop.ts`) with the continuation prompt, counting a round, unless a work-slice
+  boundary already ended it. A budget boundary may continue under the pinned work-slice policy; a
+  `compaction-thrash` handoff is never auto-continued. Statuses are
   `active | paused | blocked | usage_limited | budget_limited | complete`; the person sets, edits,
   pauses, resumes and clears, the system limits (`budget_limited` at 30 rounds or 8 hours by default;
   `usage_limited` on a provider usage limit; `blocked` after three automatic rounds with no activity,

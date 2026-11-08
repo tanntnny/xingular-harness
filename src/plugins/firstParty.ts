@@ -62,6 +62,7 @@ export const FIRST_PARTY_PLUGINS: readonly PluginDescriptor[] = [
     title: 'Lessons',
     description: 'After a finished run, a short reflection reads what happened and may keep one general lesson in the Wiki under library/lessons, for later runs to find. It uses the same account and model as the run, so it costs tokens.',
     switchable: { on: false },
+    optional: { useWhen: 'The person wants you to learn from how long work went, so later runs benefit.', risk: 'low', enable: { kind: 'attach' } },
     settings: LESSONS_SETTINGS,
     code: [{ name: LESSONS_CODE, description: 'Runs in the background after a completed top-level run with enough tool calls. It reads only that run\'s record, has no tools that change anything, and writes at most one Wiki note.' }]
   }

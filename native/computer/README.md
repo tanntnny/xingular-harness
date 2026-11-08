@@ -23,8 +23,8 @@ cannot use a stream-scoped update as a one-shot screenshot revocation signal. Th
 one-request process also has no channel through which the parent can atomically revoke approval
 while the asynchronous capture is executing. A parent can kill the helper and discard its reply,
 which prevents delivery after cancellation, but does not prove that the capture itself did not
-occur after revocation. It therefore does not meet `terminalCapture.ts`'s point-of-capture
-requirement. Additionally, the SDK headers do not specify whether a retained picker filter keeps
+occur after revocation. It therefore does not meet the point-of-capture requirement of the
+(since removed, ADR-0095) `terminalCapture.ts` contract. Additionally, the SDK headers do not specify whether a retained picker filter keeps
 window identity across destruction and window-number reuse. The SDK's documented single-window
 isolation is useful, but it does not by itself establish that identity guarantee.
 

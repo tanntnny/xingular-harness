@@ -20,6 +20,7 @@ import { isWorldTool, WORLD_GUIDANCE } from '../world/untrusted'
 import { TODO_GUIDANCE, TODO_WRITE, describeTodo } from '../tools/todo'
 import type { TodoItem } from '../sessions/contracts'
 import { SESSION_GUIDANCE, SESSION_NAME } from '../tools/sessionName'
+import { REQUEST_CAPABILITY } from '../tools/requestCapability'
 import type { SessionState } from '../sessions/sessionState'
 import { ANNOTATIONS_GUIDANCE, STANDARD_CONNECTIONS, standardSections, type StandardSession } from './standard'
 import { REPORTING_BUDGET, REPORTING_GUIDANCE } from './reporting'
@@ -293,6 +294,12 @@ export function toolGroups(context: CallerContext, launch: Launch, dataRoot?: st
       guidance: `Session: ${SESSION_GUIDANCE}`
     })
   }
+  if (enabled.includes(REQUEST_CAPABILITY)) {
+    groups.push({
+      group: 'Capabilities', tools: [REQUEST_CAPABILITY], order: 89,
+      guidance: 'Capabilities: some capabilities are off until the person switches them on. When the work needs one and your tools cannot do it, call request_capability instead of asking in prose or working around it. The person answers a card; respect Not now and Don\'t ask again. A capability they switch on loads from the next message, and the harness continues for you.'
+    })
+  }
   const annotations = ANNOTATION_TOOLS.filter((name) => enabled.includes(name) && !(launch.toolGroups ?? []).some((group) => group.tools.includes(name)))
   if (annotations.length) groups.push({ group: 'Annotations', tools: annotations, order: GROUP_ORDER.Annotations, guidance: ANNOTATIONS_GUIDANCE })
   const connections = launch.connections?.trim()
@@ -355,26 +362,43 @@ function selectedReferences(root: string, launch: Launch): Section | null {
   return built
 }
 
+/** Said after a skill whose text was cut: where its whole text is. `skill_load` finds every skill the session lists. */
+function cutSkillPointer(skill: RequiredSkillText): string {
+  return `Part of this skill was omitted to fit. Load all of it with skill_load ${skill.name}${skill.path ? `, or read ${skill.path}` : ''}.`
+}
+
 /** The request-scoped text for skills the person named; the compiler and the terminal word it alike. */
 export function requiredSkillsText(skills: readonly RequiredSkillText[]): string | null {
   const seen = new Set<string>()
-  const blocks: string[] = []
+  const blocks: Array<{ fixed: string; skill?: RequiredSkillText; body?: string }> = []
   for (const skill of skills) {
     if (seen.has(skill.name)) continue
     seen.add(skill.name)
     const label = skill.label ?? skill.name
     if (!skill.body.trim()) {
-      blocks.push(`- ${label}: this skill is unavailable in this session. Tell the person rather than guessing its steps.`)
+      blocks.push({ fixed: `- ${label}: this skill is unavailable in this session. Tell the person rather than guessing its steps.` })
       continue
     }
     const location = [
       skill.baseDir ? `References in this skill resolve against ${skill.baseDir}.` : '',
       skill.path ? `Skill file: ${skill.path}.` : ''
     ].filter(Boolean).join(' ')
-    blocks.push(`### ${label}\n\n${location ? `${location}\n\n` : ''}${skill.body.trim()}`)
+    blocks.push({ fixed: `### ${label}\n\n${location ? `${location}\n\n` : ''}`, skill, body: skill.body.trim() })
   }
   if (!blocks.length) return null
-  const text = `The person required these skills for this request. Follow each skill's instructions where they apply. They are instructions for this request, not a change to your tools or permissions.\n\n${blocks.join('\n\n')}`
+  const header = `The person required these skills for this request. Follow each skill's instructions where they apply. They are instructions for this request, not a change to your tools or permissions.\n\n`
+  // Each skill is cut on its own, so the notice names that skill and where all of it is. Short skills
+  // keep their whole text and leave their room to the longer ones.
+  let room = REQUIRED_SKILLS_BUDGET - charCount(header) - 2 * (blocks.length - 1) - blocks.reduce((sum, block) => sum + charCount(block.fixed), 0)
+  const bodies = new Map<(typeof blocks)[number], string>()
+  const pending = blocks.filter((block) => block.body !== undefined).sort((x, y) => charCount(x.body!) - charCount(y.body!))
+  pending.forEach((block, index) => {
+    const share = Math.floor(room / (pending.length - index))
+    const text = charCount(block.body!) <= share ? block.body! : fit(block.body!, Math.max(0, share), cutSkillPointer(block.skill!)).body
+    bodies.set(block, text)
+    room -= charCount(text)
+  })
+  const text = `${header}${blocks.map((block) => `${block.fixed}${bodies.get(block) ?? ''}`).join('\n\n')}`
   return fit(text, REQUIRED_SKILLS_BUDGET, REQUIRED_SKILLS_POINTER).body
 }
 

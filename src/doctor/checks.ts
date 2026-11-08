@@ -8,6 +8,9 @@ import { resolveWorkspaceRoot } from '../core/workspace'
 import { defaultAssets, type TerminalAssets } from '../terminal/terminals'
 import { loadPi, PINNED_PI_VERSION } from '../pi/runtime'
 import { list as listPlugins } from '../plugins/api'
+import * as attachments from '../plugins/attachments'
+import { BUILTIN_PLUGIN_REGISTRY } from '../plugins/builtin'
+import { availabilityOf } from '../plugins/optional'
 import { compile } from '../prompt/compile'
 import { materialise } from '../variant/materialise'
 import { validate } from '../variant/variant'
@@ -80,6 +83,9 @@ export async function builtinChecks(harness: Harness, context: DoctorContext, se
         }
       }
     },
+    check('personal-shell', 'tools', 'Personal shell', async () => harness.personalShells.status().available
+      ? { status: 'unverified', evidence: 'A host personal shell backend is configured; its readiness was not tested.' }
+      : { status: 'blocked', evidence: 'Personal shell is unavailable: no host backend is connected.', remedy: 'Use a host that supplies a personal shell backend.' }),
     check('computer.capture', 'tools', 'Application window capture', async () => context.tools.includes('computer_screenshot')
       ? { status: 'unverified', evidence: 'A computer screenshot tool is listed for this session; its backend and window isolation were not tested.', remedy: 'Check the provider and approve an application window before capture.' }
       : { status: 'blocked', evidence: 'No computer screenshot tool is listed for this session. An application window cannot be read through this capability.', remedy: 'Use a host with an approved-window capture backend.' }),
@@ -229,6 +235,19 @@ export async function builtinChecks(harness: Harness, context: DoctorContext, se
         return details?.doctorOk === true ? pass(`${String(details.toolCount)} tools listed.`) : fail('The MCP server could not list tools.', 'Review its transport, authentication, and scope.')
       } }
     })
+  }
+  // A plugin that ships dormant reports whether it could work here. `desktop` has a fuller check of its own.
+  for (const module of BUILTIN_PLUGIN_REGISTRY.modules) {
+    const { descriptor } = module
+    if (!descriptor.optional || descriptor.id === 'desktop' || !harness.descriptors.some(item => item.id === descriptor.id)) continue
+    checks.push(check(`plugin.${descriptor.id}`, 'plugins', descriptor.title, async () => {
+      const readiness = availabilityOf(BUILTIN_PLUGIN_REGISTRY.modules, descriptor.id, { root: harness.env.root, stateDir: harness.stateDir })
+      const on = attachments.attached(attachments.load(harness.env.root), [descriptor.id], context.caller, descriptor.switchable?.on ?? true)
+      const state = `It is ${on ? 'on' : 'off'} for this caller.`
+      if (readiness.state === 'ready') return pass(`It could work here. ${state}`)
+      const evidence = `${readiness.state === 'unavailable' ? 'It cannot work here' : 'It needs setup'}: ${readiness.reason ?? 'no reason given'}. ${state}`
+      return { status: on ? 'blocked' : 'warning', evidence, ...(readiness.action ? { remedy: readiness.action } : {}) }
+    }))
   }
   // A tool without diagnostics is present in the report without claiming its backend works.
   const supplied = await harness.sessions.diagnostics(context)

@@ -57,7 +57,9 @@ export function toolIntersection(parent: CapabilitySet, assignee: CapabilitySet,
     version: 1,
     tools: parent.tools.filter((tool) => assignee.tools.includes(tool) && (!permitted || permitted.has(tool))),
     connectors: parent.connectors.filter((id) => assignee.connectors.includes(id)),
-    contributions: parent.contributions.filter((id) => assignee.contributions.includes(id))
+    contributions: parent.contributions.filter((id) => assignee.contributions.includes(id)),
+    // Only two unfiltered sets stay unfiltered; a resolved set on either side makes the result strict.
+    ...(parent.unfiltered === true && assignee.unfiltered === true ? { unfiltered: true } : {})
   }
 }
 

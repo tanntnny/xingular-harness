@@ -527,6 +527,14 @@ modification from the [published rea-agents 6.8.0 package](https://registry.npmj
 Its copyright and license are retained in `builtin/skills/reverse-engineer-anything/LICENSE`.
 The runtime dependency also contains its own third-party notices.
 
+## agent-desktop 1.2.0
+
+Declared license: Apache-2.0 ([vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop)).
+It is an optional dependency installed from the npm registry; the Harness does not copy or
+redistribute its files. Its published tarball carries no license file, so the declared license is
+recorded here. The Harness runs only the macOS binary and helper whose SHA-256 digests it pins for
+this exact version, and never runs the package's install script. The `desktop` skill is original text.
+
 ## linkedom 0.18.14
 
 Declared license: ISC

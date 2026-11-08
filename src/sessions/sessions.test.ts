@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { memorySecretStore } from '../accounts/secrets'
@@ -103,6 +103,38 @@ describe('session commands', () => {
   it('refuses a command before there is a saved conversation', async () => {
     const { run } = setup(async ({ gate }) => fakeSession(async () => undefined, gate))
     await expect(run('compact-2', { command: { name: 'compact' } })).rejects.toThrow(/no saved conversation/)
+  })
+})
+
+describe('a goal start (ADR-0072, ADR-0089)', () => {
+  it('sends the objective as the person\'s message and the goal prompt as a hidden note', async () => {
+    const delivered: Array<{ type?: string; display?: boolean; text?: string; content?: string }> = []
+    const { run, harness } = setup(async ({ gate }) => ({
+      ...fakeSession(async () => undefined, gate),
+      sendCustomMessage: async (message) => void delivered.push({ type: message.customType, display: message.display, content: message.content }),
+      prompt: async (text) => void delivered.push({ text })
+    }))
+    await run('goal-1', { text: 'make the build green', goal: { objective: 'make the build green', rounds: 3 } })
+    await tick()
+    // The context update and the goal's own prompt are hidden; the person's message is the objective.
+    expect(delivered.map((item) => item.type ?? item.text)).toEqual(['xingular-context', 'xingular-goal', 'make the build green'])
+    const note = delivered.find((item) => item.type === 'xingular-goal')!
+    expect(note.display).toBe(false)
+    expect(note.content).toContain('User set the goal: "make the build green"')
+    expect(note.content).toContain('Continue working toward the active thread goal.')
+    expect(loadRun(harness.env.root, 'goal-1').goalMode).toMatchObject({ objective: 'make the build green', status: 'active', limits: { rounds: 3 } })
+  })
+
+  it('keeps a person\'s note before the goal prompt, so the goal text is never their message', async () => {
+    const delivered: Array<{ type?: string; content?: string; text?: string }> = []
+    const { run } = setup(async ({ gate }) => ({
+      ...fakeSession(async () => undefined, gate),
+      sendCustomMessage: async (message) => void delivered.push({ type: message.customType, content: message.content }),
+      prompt: async (text) => void delivered.push({ text })
+    }))
+    await run('goal-2', { text: 'ship it', hiddenNotes: [{ customType: 'xingular-required-skills', content: 'skill text' }], goal: { objective: 'ship it' } })
+    await tick()
+    expect(delivered.map((item) => item.type ?? item.text)).toEqual(['xingular-context', 'xingular-goal', 'xingular-required-skills', 'ship it'])
   })
 })
 
@@ -845,7 +877,7 @@ describe('session turns on Pi', () => {
     expect(received!.allow).not.toContain(ASK_USER)
     expect(received!.allow).toEqual(expect.arrayContaining(['history_search', 'wiki_search', 'wiki_read', 'skill_load', 'trajectory_read']))
     expect(received!.allow).not.toContain('wiki_write')
-    expect(received!.tools.map((tool) => tool.name)).toEqual(['get_capabilities', 'history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'wiki_search', 'wiki_read', 'wiki_list', 'wiki_write', 'skill_load', 'plugin_propose', 'todo_write', 'session_name', 'spawn_subagent', 'wait_subagents', 'web_search', 'web_fetch', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs', 'page_notes_list', 'page_notes_read', 'react'])
+    expect(received!.tools.map((tool) => tool.name)).toEqual(['get_capabilities', 'history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'wiki_search', 'wiki_read', 'wiki_list', 'wiki_write', 'skill_load', 'plugin_propose', 'request_capability', 'todo_write', 'session_name', 'spawn_subagent', 'wait_subagents', 'web_search', 'web_fetch', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs', 'page_notes_list', 'page_notes_read', 'react'])
     expect(await received!.tools.find((tool) => tool.name === 'skill_load')!.execute({})).toContain('plugin-authoring')
     expect(received!.params.system).toContain('# Xingular Agent context')
   })
@@ -1077,6 +1109,23 @@ describe('session turns on Pi', () => {
     expect(await received!.tools.find((tool) => tool.name === 'skill_load')!.execute({ name: 'triage' })).toContain('Split it by folder.')
   })
 
+  it('lets skill_load load a skill the plugins found, as the prompt lists it', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'harness-found-skill-'))
+    const skill = join(base, 'home/.agents/skills/audit/SKILL.md')
+    mkdirSync(dirname(skill), { recursive: true })
+    writeFileSync(skill, '---\nname: audit\ndescription: Audit a change.\n---\nRead the diff first.\n')
+    let received: Parameters<SessionFactory>[0] | null = null
+    const harness = createHarness({ dataRoot: join(base, 'data'), stateDir: join(base, 'state'), secrets: memorySecretStore(), sessionFactory: async (input) => { received = input; return fakeSession(async () => undefined, input.gate) },
+      resolver: async () => [{ kind: 'skill', path: skill, origin: 'home', project: false, packageRoot: null, source: null, enabled: true }] })
+    open.push(harness)
+    harness.accounts.create('Main', 'apiKey')
+    await harness.sessions.run({ run: { id: 'found', sessionId: 'agent-1' }, cwd: harness.env.root, sessionDir: join(harness.env.root, 'sessions', 'agent-1'), text: 'hello', caller: { agentId: 'agent-1', agentName: 'Helper', actor: 'Chat' }, tools: { allow: ['read'], gated: [] } })
+    await tick()
+    const load = received!.tools.find((tool) => tool.name === 'skill_load')!
+    expect(await load.execute({})).toContain('audit')
+    expect(await load.execute({ name: 'audit' })).toContain('Read the diff first.')
+  })
+
   it('refuses missing continuation history before creating a run or opening a session', async () => {
     let called = false
     const { run, events, harness } = setup(async ({ gate }) => {
@@ -1303,12 +1352,33 @@ describe('work slices', () => {
       }
     })
     return {
+      state: input.params.slice!.state,
       start: () => handlers.get('before_agent_start')!({ messageType: 'user' }),
       call: (event: unknown) => handlers.get('tool_call')!(event)
     }
   }
 
   /** Drives the todo tool the way Pi does, without a Pi session. */
+
+  it('uses the shared compaction default and honors a per-run override', async () => {
+    const outcomes: Array<string | null> = []
+    const { harness, run } = setup(async (input) => {
+      const slice = driveGuard(input)
+      slice.start()
+      slice.state.compactions = 2
+      slice.call({ toolCallId: 'call-0', toolName: 'read', input: { path: 'file' } })
+      outcomes.push(slice.state.endedBy)
+      return fakeSession(async () => undefined, input.gate)
+    })
+    harness.workSliceSettings.update(2)
+
+    await run('shared-compaction-limit')
+    await tick(80)
+    await run('per-run-compaction-limit', { workSlice: { maxCompactions: 3 } })
+    await tick(80)
+
+    expect(outcomes).toEqual(['compaction-thrash', null])
+  })
 
   it('leaves a reply unbounded when the work slice is turned off', async () => {
     let received: Parameters<SessionFactory>[0] | null = null
@@ -1347,12 +1417,20 @@ describe('work slices', () => {
       return fakeSession(async (emit) => {
         const slice = driveGuard(input)
         slice.start()
+        if (inputs.length === 1) {
+          slice.state.compactions = 1
+          harness.workSliceSettings.update(1)
+        } else {
+          expect(slice.state.compactions).toBe(1)
+          expect(slice.call({ toolCallId: 'carry-check', toolName: 'read', input: { path: 'carry' } })).toBeUndefined()
+        }
         emit({ type: 'tool_execution_start', toolCallId: 'todo-1', toolName: 'todo_write', args: { items: [{ text: 'Read the sandbox check', status: 'completed' }, { text: 'Fix the failing sandbox test', status: 'in_progress' }] } })
         // The model is never asked to write the handoff (ADR-0069): the tool is gone.
         expect(input.tools.some((candidate) => candidate.name === 'checkpoint_write')).toBe(false)
         for (let step = 0; step < 4; step += 1) slice.call({ toolCallId: `call-${step}`, toolName: 'read', input: { path: `file-${step}` } })
       }, input.gate)
     })
+    harness.workSliceSettings.update(2)
     await run('slice-first', { workSlice: { maxToolCalls: 3, maxSlices: 2, continue: true } })
     // The next slice starts after the first settles; a loaded machine takes longer than a fixed wait.
     for (let waited = 0; inputs.length < 2 && waited < 5000; waited += 25) await tick(25)
@@ -1363,6 +1441,27 @@ describe('work slices', () => {
     expect(update).toContain('Next step: Fix the failing sandbox test')
     expect(loadRun(harness.env.root, 'slice-first').terminalReason).toBe('slice_complete')
     expect(inputs[1].params.runId).not.toBe('slice-first')
+  })
+
+  it('does not automatically continue a reply ended by the compaction guard', async () => {
+    const inputs: Parameters<SessionFactory>[0][] = []
+    const { harness, run } = setup(async (input) => {
+      inputs.push(input)
+      return fakeSession(async (emit) => {
+        const slice = driveGuard(input)
+        slice.start()
+        emit({ type: 'tool_execution_start', toolCallId: 'todo-1', toolName: 'todo_write', args: { items: [{ text: 'Finish the fix', status: 'completed' }] } })
+        slice.state.compactions = 1
+        slice.call({ toolCallId: 'call-1', toolName: 'read', input: { path: 'file' } })
+      }, input.gate)
+    })
+    harness.workSliceSettings.update(1)
+
+    await run('compaction-stops')
+    await tick(120)
+
+    expect(loadRun(harness.env.root, 'compaction-stops')).toMatchObject({ terminalReason: 'slice_complete', terminalCode: 'compaction_thrash' })
+    expect(inputs).toHaveLength(1)
   })
 
   it('lets a reply that ends with open todo items settle completed (ADR-0075)', async () => {

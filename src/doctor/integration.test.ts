@@ -49,6 +49,19 @@ describe('Harness diagnostics integration', () => {
     expect(listed.findings[0]).toMatchObject({ id: 'computer.capture', status: 'unverified' })
     expect(listRuns(harness.env.root, {})).toHaveLength(0)
   })
+  it('reports whether each dormant plugin could work here, without starting anything', async () => {
+    const { harness, context } = setup()
+    const report = await wait(harness, harness.doctor.start({ context, checks: ['plugin.lessons', 'plugin.rea', 'desktop'] }))
+    expect(report.findings.find(item => item.id === 'plugin.lessons')).toMatchObject({ status: 'pass' })
+    expect(report.findings.find(item => item.id === 'plugin.lessons')?.evidence).toContain('off for this caller')
+    // REA depends on this machine; either way it says so plainly and is not an error while it is off.
+    const rea = report.findings.find(item => item.id === 'plugin.rea')!
+    expect(['pass', 'warning']).toContain(rea.status)
+    expect(rea.evidence).toContain('off for this caller')
+    // Desktop control has its own check, so the generic one skips it.
+    expect(report.findings.some(item => item.id === 'plugin.desktop')).toBe(false)
+    expect(listRuns(harness.env.root, {})).toHaveLength(0)
+  })
   it('inspects model availability offline and never switches the pinned account', async () => {
     const { harness, context } = setup()
     const account = harness.accounts.create('Doctor test', 'apiKey').accounts[0]

@@ -10,6 +10,7 @@ import { Type } from 'typebox'
 
 import type { CapabilitySet } from '../capabilities/types'
 import { freezeRun } from '../capabilities/runSnapshot'
+import { WorkSliceSettingsStore } from '../sessions/workSliceSettings'
 import type { Subagents } from '../sessions/subagentService'
 import type { SideQuestions, SideQuestionContext } from '../sessions/sideQuestions'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS, type SubagentOptions } from '../sessions/subagents'
@@ -75,6 +76,9 @@ import type { MonitorEntry } from './controller'
 import { SESSION_NAME } from '../tools/sessionName'
 import { contributionId } from '../plugins/identity'
 import type { World } from '../world/world'
+import { neverAllowed } from '../desktop/apps'
+import { approveApp, isBundleId, revokeApp } from '../desktop/config'
+import { desktopStatus } from '../desktop/part'
 import type { Worktrees } from '../worktrees/service'
 import { setupScript } from '../worktrees/setup'
 import type { AnnotationCapture, CaptureTargetSpec } from '../annotations/capture'
@@ -208,6 +212,7 @@ export interface TerminalsOptions {
   resolveCapabilities?: (caller: CallerContext, tools: readonly string[], cwd: string) => Promise<CapabilitySet>
   env: HarnessEnv
   stateDir: string
+  workSliceSettings?: WorkSliceSettingsStore
   accounts: Accounts
   runs: RunRegistry
   approvals: Approvals
@@ -266,6 +271,8 @@ export class Terminals {
   /** The variant each live session runs, for loading its skills. */
   private readonly variantDirs = new Map<string, string>()
   private readonly builtinContributions = new Map<string, string[]>()
+  /** The skills each live session's plugins loaded, so `skill_load` finds what the prompt lists. */
+  private readonly discoveredSkills = new Map<string, string[]>()
   /** The subagent profile files each live session's packages bring, chosen when it started. */
   private readonly packageProfiles = new Map<string, string[]>()
   /** The world tools each session was given, so a call can only reach one of them. */
@@ -273,6 +280,7 @@ export class Terminals {
   private readonly worldReadOnly = new Set<string>()
   private readonly socket: SessionSocket
   private readonly assets: TerminalAssets
+  private readonly workSliceSettings: WorkSliceSettingsStore
   /** A session's `/accounts` or `/worktree` switch, taken once its Pi process has ended. */
   private readonly relaunches = new Map<string, TerminalRelaunch>()
   /** Refinements each session started with `/refine`. */
@@ -339,6 +347,7 @@ export class Terminals {
 
   constructor(private readonly options: TerminalsOptions) {
     this.assets = options.assets ?? defaultAssets()
+    this.workSliceSettings = options.workSliceSettings ?? new WorkSliceSettingsStore(options.stateDir)
     options.runs.listen(event => {
       const session = this.sessions.get(event.sessionId)
       session?.controller.observe(event)
@@ -371,7 +380,7 @@ export class Terminals {
       }
     })
     this.socket = new SessionSocket(socketPath(options.stateDir), {
-      memory: (caller, call, params) => dispatch(options.env, caller, call, params, { variantDir: (caller.sessionId && this.variantDirs.get(caller.sessionId)) || null, builtinContributions: caller.sessionId ? this.builtinContributions.get(caller.sessionId) : [] }),
+      memory: (caller, call, params) => dispatch(options.env, caller, call, params, { variantDir: (caller.sessionId && this.variantDirs.get(caller.sessionId)) || null, builtinContributions: caller.sessionId ? this.builtinContributions.get(caller.sessionId) : [], skillPaths: caller.sessionId ? this.discoveredSkills.get(caller.sessionId) : [] }),
       apps: (session, call, params) => this.appsCall(session, call, params),
       plugins: (grant, call, params, control) => this.pluginsCall(grant.sessionId, call, params, control),
       accounts: (grant, call, params, control) => this.accountsCall(grant.sessionId, call, params, control)
@@ -433,7 +442,7 @@ export class Terminals {
   private async ownTools(live: Live, listing: boolean): Promise<ToolSpec[]> {
     const sessionId = live.caller.sessionId!
     const caller = { ...live.caller, runId: live.controller.activeRun?.runId ?? null }
-    const all = harnessTools(this.options.env, caller, { variantDir: this.variantDirs.get(sessionId) ?? null, builtinContributions: this.builtinContributions.get(sessionId) ?? [] })
+    const all = harnessTools(this.options.env, caller, { variantDir: this.variantDirs.get(sessionId) ?? null, builtinContributions: this.builtinContributions.get(sessionId) ?? [], skillPaths: this.discoveredSkills.get(sessionId) ?? [] })
       .filter((tool) => DEFAULT_TOOL_NAMES.includes(tool.name))
     if (!listing) return all.filter((tool) => this.ownNames.get(sessionId)?.has(tool.name) ?? false)
     const on = await this.worldOn(live)
@@ -538,6 +547,18 @@ export class Terminals {
       return params[name] as string
     }
     switch (call) {
+      case 'hub.uninstall':
+        if (!this.options.hub) throw invalid('Marketplaces are unavailable in this host.')
+        return this.options.hub.uninstall(text('id'), text('version'))
+      case 'hub.marketplaces.add':
+        if (!this.options.hub) throw invalid('Marketplaces are unavailable in this host.')
+        return this.options.hub.addMarketplace(text('source'))
+      case 'hub.marketplaces.refresh':
+        if (!this.options.hub) throw invalid('Marketplaces are unavailable in this host.')
+        return this.options.hub.refreshMarketplace(text('id'))
+      case 'hub.marketplaces.remove':
+        if (!this.options.hub) throw invalid('Marketplaces are unavailable in this host.')
+        return this.options.hub.removeMarketplace(text('id'))
       case 'plugins.proposals.list':
         if (!api.proposals) throw invalid('Proposal review is unavailable in this host.')
         return api.proposals.list()
@@ -1094,7 +1115,7 @@ export class Terminals {
       const tools = [...new Set(params.tools as string[])].filter(name =>
         (!readOnly || readTools.has(name)) && (params.plan === true || (name !== 'ask_user' && name !== 'ask_user_question')))
       const caller = { ...live.caller, runId: run.runId }
-      const capabilities = this.options.resolveCapabilities ? await this.options.resolveCapabilities(caller, tools, live.input.cwd) : { version: 1 as const, tools, connectors: [], contributions: [] }
+      const capabilities = this.options.resolveCapabilities ? await this.options.resolveCapabilities(caller, tools, live.input.cwd) : { version: 1 as const, tools, connectors: [], contributions: [], unfiltered: true }
       const variantDir = this.variantDirs.get(live.input.sessionId) ?? null
       const packaged = this.packageProfiles.get(live.input.sessionId) ?? []
       const subagentProfiles = {
@@ -1318,6 +1339,7 @@ export class Terminals {
       const listed = await this.options.pluginControl?.list({ cwd: input.cwd, accountId: preparedAccount.id, projectId: input.projectId ?? null }) ?? []
       const builtinContributions = listed.flatMap(plugin => plugin.contributions.filter(item => item.state === 'on').map(item => item.id))
       this.builtinContributions.set(sessionId, builtinContributions)
+      this.discoveredSkills.set(sessionId, loading?.skillPaths ?? [])
       const launchTools = [...new Set([...(input.launch?.tools ?? []), TODO_WRITE, SESSION_NAME, ...ownTools, ...(broker ? apps.toolNames : []), ...worldTools])]
       // The profiles replace the variant's own subagent list, which they include.
       const profiles = this.options.subagents && input.subagents !== null ? profileSection(root, input.cwd, variant?.dir ?? null, false, undefined, loading?.profilePaths ?? []) : null
@@ -1364,6 +1386,8 @@ export class Terminals {
         caller: () => ({ ...caller, runId: live.controller.activeRun?.runId ?? null }),
         broker,
         terminal: { accept: (event, data) => live.controller.accept(event, data), disconnected: () => live.controller.disconnected(), control: async (call, params) => {
+          if (call === 'terminal.workSlice.settings.get') return this.workSliceSettings.read()
+          if (call === 'terminal.workSlice.settings.update') return this.workSliceSettings.update(params.maxCompactions)
           if (call === 'terminal.browser.config') {
             const world = this.options.world
             if (!world) throw invalid('Browser settings are unavailable in this host.')
@@ -1386,6 +1410,17 @@ export class Terminals {
             const config = await world.configureBrowser(change)
             return { backend: config.backend, allowPrivate: config.allowPrivate }
           }
+          if (call === 'terminal.desktop.status') return desktopStatus({ stateDir: this.options.stateDir })
+          if (call === 'terminal.desktop.approve') {
+            if (!isBundleId(params.bundleId)) throw invalid('An app is named by its bundle id.')
+            const never = neverAllowed(params.bundleId)
+            if (never) throw invalid(`That app cannot be approved: ${never}.`)
+            return { approvedApps: approveApp(this.options.stateDir, { bundleId: params.bundleId, name: typeof params.name === 'string' && params.name.trim() ? params.name.trim() : params.bundleId }).approvedApps }
+          }
+          if (call === 'terminal.desktop.revoke') {
+            if (!isBundleId(params.bundleId)) throw invalid('An app is named by its bundle id.')
+            return { approvedApps: revokeApp(this.options.stateDir, params.bundleId).approvedApps }
+          }
           if (call === 'terminal.browser.extension.status') {
             const world = this.options.world
             if (!world) throw invalid('Browser settings are unavailable in this host.')
@@ -1405,6 +1440,18 @@ export class Terminals {
           if (call === 'terminal.browser.read') {
             if (typeof params.id !== 'string') throw invalid('A resource id is required.')
             return browser.read(params.id, params.latest === true)
+          }
+          if (call === 'terminal.browser.createComponent') {
+            if (typeof params.kind !== 'string' || typeof params.name !== 'string') throw invalid('A component kind and name are required.')
+            componentLibrary.create(this.options.env.root, params.kind as componentLibrary.ComponentKind, params.name)
+            bus.emit({ type: 'plugins.changed' })
+            return {}
+          }
+          if (call === 'terminal.browser.importDocument') {
+            if (typeof params.path !== 'string' || (params.kind !== 'prompts' && params.kind !== 'rules')) throw invalid('A Markdown file and component kind are required.')
+            browser.importDocument(params.path, params.kind)
+            bus.emit({ type: 'plugins.changed' })
+            return {}
           }
           if (call === 'terminal.browser.importSkill') {
             if (typeof params.path !== 'string' || !params.path.trim()) throw invalid('A skill folder is required.')
@@ -1462,6 +1509,13 @@ export class Terminals {
             const current = harnessLogInfo(this.options.stateDir).size
             if (current === null || snapshotSize > current) throw invalid('The diagnostics snapshot is no longer available.')
             return readHarnessLogChunk(this.options.stateDir, snapshotSize, offset)
+          }
+          if (['terminal.variant.switch', 'terminal.variant.restore', 'terminal.variant.tag', 'terminal.variant.untag', 'terminal.variant.revert', 'terminal.refine.prepare', 'terminal.refine.start', 'terminal.refine.adopt', 'terminal.refine.recoverLegacy'].includes(call)) {
+            const plugins = await this.pluginsCall(live.input.sessionId, 'plugins.list', {}, true) as { id: string; contributions: { kind: string; name: string; state: string }[] }[]
+            const management = plugins.find(plugin => plugin.id === 'variant-management')
+            if (!management?.contributions.some(item => item.kind === 'command' && item.name === 'manage' && item.state === 'on')) {
+              throw invalid('Variant management is disabled or unavailable; enable its plugin before making changes.')
+            }
           }
           if (call.startsWith('terminal.variant.')) return variantCall(this.variantContext(live), call, params)
           if (call.startsWith('terminal.refine.')) return refineCall(this.variantContext(live), call, params)
@@ -1534,6 +1588,7 @@ export class Terminals {
       this.sessions.delete(sessionId)
       this.variantDirs.delete(sessionId)
       this.builtinContributions.delete(sessionId)
+      this.discoveredSkills.delete(sessionId)
       this.packageProfiles.delete(sessionId)
       this.worldNames.delete(sessionId)
       if (this.worktreeLeases.get(sessionId) === acquiredWorktreeId) this.worktreeLeases.delete(sessionId)

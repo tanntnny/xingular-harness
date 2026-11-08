@@ -10,6 +10,7 @@
 //   xagent plugins <command>  List, install, switch and trust plugins.
 //   xagent web <command>      Search keys for web_search.
 //   xagent browser <command>  How the agent's browser runs.
+//   xagent desktop <command>  Which apps desktop control may use.
 //   xagent worktree <command> Managed git worktrees of the repository you are in.
 import { resolve } from 'node:path'
 
@@ -20,21 +21,23 @@ import { runPluginsCli, terminalAsk } from './plugins/cli'
 import { runHubCli } from './hub/cli'
 import { runRefineCli } from './refine/cli'
 import { runBrowserCli, runWebCli } from './world/cli'
-import { remoteDirectory, remotePolicy, remoteSecrets, remoteTools } from './server/remote'
+import { remoteDirectory, remotePersonalShell, remotePolicy, remoteSecrets, remoteTools } from './server/remote'
 import { RpcPeer, stdioTransport } from './server/rpc'
 import { attach } from './server/serve'
 import { runAppsCli, runWikiCli } from './terminal/cli'
+import { findLegacyProfile, legacyProfileMessage, namesItsFolders } from './terminal/profileMigration'
+import { runProfileCli } from './terminal/profileCli'
 import { runStandaloneTerminal, standaloneArguments } from './terminal/standalone'
 import { runWorktreeCli } from './worktrees/cli'
 
 const USAGE = `Usage: xagent [--data <dir>] [--state <dir>]
-       xagent <terminal | serve | daemon | attach | wiki | mcp | plugins | hub | refine | web | browser | worktree> [arguments]
+       xagent <terminal | serve | daemon | attach | wiki | mcp | plugins | hub | refine | web | browser | desktop | worktree | profile> [arguments]
 
   --version          Print the package version
   (no command)       Start the interactive Harness terminal
   terminal           Start the interactive Harness terminal
   serve --state <dir> [--data <dir>] [--name <product>] [--builtins <dir>]
-        [--host-secrets] [--host-policy] [--host-tools] [--host-directory]
+        [--host-secrets] [--host-policy] [--host-tools] [--host-directory] [--host-personal-shell]
                      Serve the harness over newline-delimited JSON
   wiki <command>     Wiki, skill and history commands for a terminal session
   mcp <command>      Connected-app commands for a terminal session
@@ -43,13 +46,15 @@ const USAGE = `Usage: xagent [--data <dir>] [--state <dir>]
   refine <command>   Refine a harness from evidence (refine demo, refine run)
   web <command>      Search keys for the web tools (web help)
   browser <command>  How the agent's browser runs (browser help)
+  desktop <command>  Which apps desktop control may use (desktop help)
   worktree <command> Managed git worktrees (worktree help)
+  profile <command>  Show, adopt or migrate the profile the terminal and the App share (profile show | adopt | migrate)
 
 Standalone terminal options:
   --data <dir>       Data directory (interactive profile default; otherwise
-                     ~/.xingular-harness/data; npm run dev passes its own data root)
+                     ~/.xagent/data; npm run dev passes its own data root)
   --state <dir>      State directory (interactive profile default; otherwise
-                     ~/.xingular-harness/state; npm run dev passes its own state directory)
+                     ~/.xagent/state; npm run dev passes its own state directory)
   --account-state <dir>
                      Sign in as the accounts kept in that state directory (its
                      accounts folder and secrets file); npm run dev shares the
@@ -104,7 +109,8 @@ function serveCommand(argv: string[]): Promise<number> {
     builtins: values.builtins,
     ...(switches.has('host-secrets') ? { secrets: remoteSecrets(peer) } : {}),
     ...(switches.has('host-policy') ? { policy: remotePolicy(peer) } : {}),
-    ...(switches.has('host-directory') ? { directory: remoteDirectory(peer) } : {})
+    ...(switches.has('host-directory') ? { directory: remoteDirectory(peer) } : {}),
+    ...(switches.has('host-personal-shell') ? { personalShell: remotePersonalShell(peer) } : {})
   }
   const harness = createHarness(options)
   if (switches.has('host-tools')) harness.sessions.provide(remoteTools(peer))
@@ -148,6 +154,11 @@ async function main(): Promise<number> {
     const hostConfig = configAt >= 0 ? given[configAt + 1] : undefined
     if (configAt >= 0 && !hostConfig) throw new Error('--host-config needs a file path.')
     const { resolveStandaloneOptions } = await import('./terminal/standalone')
+    // A host names its folders in its launch file; a window that names none uses the shared profile folder.
+    if (!hostConfig && !namesItsFolders(given)) {
+      const found = findLegacyProfile()
+      if (found) throw new Error(legacyProfileMessage(found))
+    }
     const { paths, profile } = resolveStandaloneOptions(configAt >= 0 ? [...given.slice(0, configAt), ...given.slice(configAt + 2)] : given)
     const daemon = await import('./terminal/daemon')
     return command === 'daemon' ? daemon.runDaemonCommand(positional, paths, profile, hostConfig) : daemon.runAttach(paths, profile, positional, process.cwd())
@@ -159,7 +170,9 @@ async function main(): Promise<number> {
   if (command === 'refine') return runRefineCli(rest)
   if (command === 'web') return runWebCli(rest)
   if (command === 'browser') return runBrowserCli(rest)
+  if (command === 'desktop') return (await import('./desktop/cli')).runDesktopCli(rest)
   if (command === 'worktree') return runWorktreeCli(rest)
+  if (command === 'profile') return runProfileCli(rest, { ask: terminalAsk() })
   process.stdout.write(USAGE)
   return command ? 2 : 0
 }

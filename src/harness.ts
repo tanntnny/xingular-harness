@@ -32,7 +32,8 @@ import * as pluginApi from './plugins/api'
 import * as pluginInstall from './plugins/install'
 import * as pluginProposals from './plugins/proposals'
 import * as attachments from './plugins/attachments'
-import { HARNESS_PLUGINS } from './plugins/builtin'
+import { BUILTIN_PLUGIN_REGISTRY, HARNESS_PLUGINS } from './plugins/builtin'
+import { createCapabilityRequests } from './plugins/capabilityRequests'
 import { World } from './world/world'
 import { Doctor } from './doctor/service'
 import { builtinChecks } from './doctor/checks'
@@ -44,6 +45,7 @@ import type { PluginDescriptor } from './plugins/types'
 import { approvalKey, Approvals } from './sessions/approvals'
 import type { ToolPolicy } from './sessions/policy'
 import { RunRegistry } from './sessions/registry'
+import { WorkSliceSettingsStore } from './sessions/workSliceSettings'
 import { loadRun, markInterruptedRuns, reconcileStaleRuns } from './sessions/runStore'
 import type { SessionFactory } from './sessions/runner'
 import { Sessions } from './sessions/sessions'
@@ -58,12 +60,16 @@ import { indexRunUsage, syncUsage } from './usage/ledger'
 import { AnnotationCapture } from './annotations/capture'
 import { NoteDeliveries } from './annotations/delivery'
 import type { WorktreesOptions } from './worktrees/types'
+import { PersonalShells } from './personalShell/service'
+import type { PersonalShellBackend } from './personalShell/contracts'
 
 export interface HarnessOptions {
   /** Disable the generic backend when a host supplies its own browser tools. */
   browser?: boolean
   /** Enables the Brave extension bridge when a host supplies its own isolated browser. */
   browserExtension?: { port?: number }
+  /** Disable the generic desktop control when a host supplies its own computer tools. */
+  desktop?: boolean
   hub?: HubOptions
   /** Where remote control listens; tests bind loopback here (page 15). */
   remoteControl?: RemoteControlOptions
@@ -111,6 +117,8 @@ export interface HarnessOptions {
   worktrees?: WorktreesOptions
   /** How a link a person clicked reaches the operating system. Defaults to the system's own opener. */
   linkOpener?: LinkOpener
+  /** Person-controlled interactive shells supplied by a host. */
+  personalShell?: PersonalShellBackend
 }
 
 /** What starting on a data root found and repaired. */
@@ -150,15 +158,19 @@ export class Harness {
   /** The periodic liveness check, started once with recovery (PROP-0041). */
   private staleRuns?: NodeJS.Timeout
   private readonly browserEnabled: boolean
+  private readonly desktopEnabled: boolean
   readonly hub: Hub
   readonly bus = new Bus()
   readonly env: Env
   readonly stateDir: string
+  /** Shared, device-level defaults for the reply work-slice guard. */
+  readonly workSliceSettings: WorkSliceSettingsStore
   /** The account registry, account Pi folders and their shared settings; usually `<state dir>/accounts`. */
   readonly accountsDir: string
   readonly policy: ToolPolicy
   /** How a link a person clicked reaches the operating system (page 10, `links.open`). */
   readonly linkOpener: LinkOpener
+  readonly personalShells: PersonalShells
   readonly accounts: Accounts
   readonly approvals: Approvals
   readonly runs: RunRegistry
@@ -201,15 +213,18 @@ export class Harness {
 
   constructor(options: HarnessOptions) {
     this.browserEnabled = options.browser !== false
+    this.desktopEnabled = options.desktop !== false
     this.stateDir = options.stateDir
     this.accountsDir = options.accountsDir ?? join(this.stateDir, 'accounts')
     mkdirSync(this.stateDir, { recursive: true })
+    this.workSliceSettings = new WorkSliceSettingsStore(this.stateDir)
     // Before anything can start a session: no inherited credential, no `~/.pi`.
     isolateProcess(this.accountsDir)
     this.env = new Env(options.dataRoot || null, options.directory ?? EMPTY_DIRECTORY, options.productName ?? DEFAULT_PRODUCT_NAME, this.bus)
     this.hub = new Hub(this, options.hub)
     this.policy = options.policy ?? {}
     this.linkOpener = options.linkOpener ?? openWithSystem
+    this.personalShells = new PersonalShells(options.personalShell)
     configureBuiltins(options.builtins ?? [])
     this.trust = new VariantTrust(this.stateDir)
     this.refineHost = options.refineHost ?? null
@@ -271,13 +286,15 @@ export class Harness {
       broker: this.apps,
       plugins: this.plugins,
       resolveCapabilities: (caller, tools, cwd) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools }),
+      capabilityRequests: createCapabilityRequests(this, BUILTIN_PLUGIN_REGISTRY),
       fullPermission: (run) => this.approvals.isAuto(approvalKey(run)),
       factory: options.sessionFactory,
       trust: this.trust,
-      worktrees: this.worktrees
+      worktrees: this.worktrees,
+      workSliceSettings: this.workSliceSettings
     })
     this.sideQuestions = new SideQuestions({ env: this.env, sessions: this.sessions, runs: this.runs })
-    this.world = new World({ root: () => this.env.root, stateDir: this.stateDir, secrets, browser: this.browserEnabled ? undefined : false, browserExtension: options.browserExtension })
+    this.world = new World({ root: () => this.env.root, stateDir: this.stateDir, secrets, browser: this.browserEnabled ? undefined : false, desktop: this.desktopEnabled ? undefined : false, browserExtension: options.browserExtension })
     // The harness's own world tools come first; a tool an application provides under the same name is not added again.
     this.sessions.provide(this.world.provider())
     this.doctor = new Doctor({
@@ -289,7 +306,7 @@ export class Harness {
     this.lessons = new Lessons({ root: () => this.env.root, runtime: refineRuntime })
     this.pageNotes = new NoteDeliveries({ root: () => this.env.root, bus: this.bus, terminals: () => this.terminals ?? null })
     this.remotes = new RemoteSessions({ root: () => this.env.root, runs: this.runs, sessions: this.sessions, productName: this.env.productName, allowTool: (target) => { this.approvals.allowTool('pi', target) }, ...(options.remoteControl ? { remoteControl: options.remoteControl } : {}) })
-    this.terminals = new Terminals({ remotes: this.remotes, trust: this.trust, subagents: this.subagents, sideQuestions: this.sideQuestions, resolveCapabilities: (caller, tools, cwd) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools }), env: this.env, stateDir: this.stateDir, accounts: this.accounts, runs: this.runs, approvals: this.approvals, apps: this.apps, policy: this.policy, bus: this.bus, plugins: this.plugins, usage: this.usage, usageLimits: this.usageLimits, pluginControl: { list: (scope) => pluginApi.list(this, scope), attach: (params, on) => pluginApi.attach(this, params, on), trust: (scope) => pluginApi.trust(this, scope), untrust: (scope) => pluginApi.untrust(this, scope), configure: (params) => pluginApi.configure(this, params), install: params => pluginInstall.install(this, params), remove: params => pluginInstall.remove(this, params), proposals: { list: () => pluginProposals.list(this.env.root), preview: id => pluginProposals.preview(this.env.root, id), accept: (id, hash) => pluginProposals.accept(this, id, hash), reject: (id, hash) => pluginProposals.reject(this.env.root, id, hash) } }, assets: options.assets, hub: this.hub, world: this.world, doctor: this.doctor, worktrees: this.worktrees, noteCapture: this.noteCapture, pageNotes: this.pageNotes, refine: this.refine, sessionService: this.sessions })
+    this.terminals = new Terminals({ remotes: this.remotes, trust: this.trust, subagents: this.subagents, sideQuestions: this.sideQuestions, resolveCapabilities: (caller, tools, cwd) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools }), env: this.env, stateDir: this.stateDir, workSliceSettings: this.workSliceSettings, accounts: this.accounts, runs: this.runs, approvals: this.approvals, apps: this.apps, policy: this.policy, bus: this.bus, plugins: this.plugins, usage: this.usage, usageLimits: this.usageLimits, pluginControl: { list: (scope) => pluginApi.list(this, scope), attach: (params, on) => pluginApi.attach(this, params, on), trust: (scope) => pluginApi.trust(this, scope), untrust: (scope) => pluginApi.untrust(this, scope), configure: (params) => pluginApi.configure(this, params), install: params => pluginInstall.install(this, params), remove: params => pluginInstall.remove(this, params), proposals: { list: () => pluginProposals.list(this.env.root), preview: id => pluginProposals.preview(this.env.root, id), accept: (id, hash) => pluginProposals.accept(this, id, hash), reject: (id, hash) => pluginProposals.reject(this.env.root, id, hash) } }, assets: options.assets, hub: this.hub, world: this.world, doctor: this.doctor, worktrees: this.worktrees, noteCapture: this.noteCapture, pageNotes: this.pageNotes, refine: this.refine, sessionService: this.sessions })
     this.ready = this.apps.start().catch((error) => log('connected apps', error instanceof Error ? error.message : String(error)))
     this.runs.listen((event, run) => {
       this.accounts.onRunEvent(event, run)
@@ -318,7 +335,7 @@ export class Harness {
 
   /** Sets the application's own parts, described as plugins. One with a harness plugin's id is ignored. */
   describe(plugins: readonly PluginDescriptor[]): void {
-    const foundation = HARNESS_PLUGINS.filter(plugin => this.browserEnabled || plugin.id !== 'browser')
+    const foundation = HARNESS_PLUGINS.filter(plugin => (this.browserEnabled || plugin.id !== 'browser') && (this.desktopEnabled || plugin.id !== 'desktop'))
     const own = new Set(foundation.map((plugin) => plugin.id))
     const supplied = plugins.filter((plugin) => plugin && typeof plugin.id === 'string' && !own.has(plugin.id))
     this.descriptors = [...foundation, ...supplied]

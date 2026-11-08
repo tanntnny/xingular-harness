@@ -12,7 +12,7 @@ of the harness is improved from evidence (refinement). It knows a *caller*, a *s
 
 ```text
 Host (for example the App repo)             presentation, windows, PTY, keychain, native OS bridges, host-only surfaces
-   │  seven extension points (01) and the server protocol (10)
+   │  eight extension points (01) and the server protocol (10)
 Harness (this package)                      every capability: variants, prompt, sessions, runs, gate, Wiki, history,
                                             plugins, MCP, refinement, world tools, worktrees, annotations,
                                             and the reference terminal frontend
@@ -55,7 +55,7 @@ The harness has two halves, and every page uses these two words for them.
   through it can. It is the Pi hookup, the prompt compiler and its budgets, sessions, runs and the
   run recorder, the tool gate and standing approvals, accounts and their isolation, plugin-code
   trust, the variant surface with its validator and always-on cap, the refinement method (its
-  budget identity and answer-free rule), the seven extension points and the server protocol.
+  budget identity and answer-free rule), the eight extension points and the server protocol.
 - A **variant** is the part that mutates: one tree of eight components (c1–c8) for one scope,
   stored as immutable, validated versions (page 03). A scope's *head* is the variant it runs now;
   a *version* is a recorded variant; a *candidate* is a variant refinement proposed.
@@ -149,7 +149,7 @@ the App's architecture pages. Page 14 states how the terminal and a host share c
 - **INV-BND-1** The harness imports nothing from an application. Application data reaches it only
   through the extension points (page 01) or the server protocol (page 10).
 - **INV-BND-2** The harness names no application or application concept (agent role, group, task,
-  pane, handoff, App browser workspace, computer use) in code paths it reads or text a model or
+  pane, handoff, App browser workspace, the App's native computer bridge) in code paths it reads or text a model or
   person sees, except for its canonical product name `Xingular Agent`. Text names the product through
   `env.productName` (default `Xingular Agent`; `{product}` in a tool description); an embedding host
   may supply another product name. Ids such as `agentId`, `projectId` and a variant `scope` are opaque;

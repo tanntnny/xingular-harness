@@ -2,6 +2,86 @@
 
 ## Unreleased
 
+- **Built-in plugins can ship dormant, and the agent can ask for them.** A plugin with an `optional`
+  block (`useWhen`, `risk`, `requires`, how it is enabled) is listed with its readiness in `plugins.list`
+  and in `/plugins`. An attended agent calls `request_capability`; the person answers a question card
+  (Enable, Not now, Don't ask again), Full Permission cannot answer it, and an enabled plugin applies from
+  the next message, which the Harness continues with one visible follow-up. `rea` and `lessons` carry the
+  block (ADR-0094).
+- **Contribution switches are strict.** An empty resolved `contributions` list now means nothing is on, so
+  a run with no plugins switched on no longer gets every web and browser tool. A host with no capability
+  resolver passes `unfiltered: true`. The App's one-shot agent-decision runs were affected (ADR-0094).
+- **Desktop control (`desktop`, off by default).** The Harness drives the pinned `agent-desktop` package
+  (a new optional dependency; its install script never runs) to read and operate other macOS apps through
+  the accessibility tree. Each app is approved by bundle id; terminals and system apps never are; sending,
+  deleting and the Return key ask each time; results are untrusted (ADR-0095). `xagent desktop` and
+  `/desktop:` show readiness and manage the approved apps. A host that supplies its own computer tools
+  creates the Harness with `desktop: false`. The App's own `computer_*` bridge is unchanged for now.
+- **Retired:** the unregistered `computer/` interaction adapter, approval transaction and terminal
+  capture bridge (nothing used them). `computer/screenshot.ts` stays, deprecated, for hosts with their
+  own capture backend.
+- `/doctor` reports whether each dormant plugin could work on this machine.
+
+- **`skill_load` loads every skill the session lists.** A skill found in `~/.agents/skills`, a project's
+  `.agents/skills`, a package or a plugin appeared in the prompt and could be required with `$name`,
+  but `skill_load` knew only the variant's and the shipped skills, so a required skill cut to fit
+  ended with "Load the rest with skill_load" and the tool answered "There is no skill named …".
+  `skill_load` now also reads the session's discovered skills (after the variant and the shipped ones,
+  as Pi is given them, named by frontmatter `name`) in terminals and structured sessions.
+- **A long required skill is cut on its own.** The 12,000-character budget of `required-skills` is shared
+  out per skill; each cut skill ends with a notice naming it, `skill_load <name>` and its `SKILL.md` path.
+
+## 2.3.4-unstable
+
+- **The shared profile folder is `~/.xagent`.** The profile file, `data` and `state` that the terminal
+  and the App share moved from `~/.xingular-harness` to `~/.xagent`. When `~/.xingular-harness` still holds
+  a profile and `~/.xagent` does not exist, `xagent` asks "Move it now? [y/N]" before it opens anything,
+  then renames the folder and updates the paths in `profile.json`. Nothing is copied, merged or deleted,
+  and the move is refused while another Harness uses the folder. Declining stops the launch, so a launch
+  never starts on an empty profile by mistake. `xagent profile migrate [--yes]` does the same without the
+  launch; `daemon` and `attach` stop with a message that points to it. A launch that passes `--data` or
+  `--state` is not asked. `~/.xingular-harness-dev` is unchanged.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.3-unstable
+
+- **Configurable shared compaction guard (ADR-0093).** The guard ends a reply on the next tool
+  call after four successful or failed compaction events by default. Both Settings surfaces change
+  the Harness-owned value stored in `work-slice-settings.json`; `0` disables only this threshold.
+  It remains separate from Pi's Auto compaction, and budget continuations retain the policy and
+  compaction count from the start of the reply.
+
+- **Capability management now has shared destinations.** The terminal and App organize Prompt,
+  Plugins, Skills and MCPs together. `/plugins` combines Discovery, Installed and Marketplaces;
+  `/marketplace` and `/hub` open the same manager, and `/mcp` is the only MCP slash command. The
+  switchable Variant manager inspects all eight components, versions, refinements and archived
+  experiences without editing component files. Experience entries are saved on adoption; an archived
+  variant can be recovered as a new version without changing the archive. Claude marketplace support
+  remains partial, and arbitrary local relative plugin sources fail closed until a safe immutable
+  snapshot is available.
+
+- Multi-part file-change reports now prefer headings and concise lists, with clear verification and
+  remaining work; small changes can still be reported briefly.
+- Keep each question tab's measured height stable through choice, note and sketch-preview changes;
+  switching tabs restores its own height, while terminal resizing recalculates them.
+- A question dock that refuses a batch before sending it now says which question it is about
+  ("question 1 of 4") and, for a choice that belongs to another question, which question owns it.
+  The dock opens the offending question with every draft kept, instead of blaming a question the
+  person was not on.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.2-unstable
+
+- **A slash command's expansion no longer fills the person's message.** `/goal`, a prompt template and
+  `/skill:<name>` show the text the person typed, and Pi's expansion — the goal's continuation rules,
+  a template's filled body, a skill body — travels to the model as a hidden note (ADR-0089). A
+  `/goal edit` or `/goal resume` into a running reply does the same, and a run that continues a slice
+  now applies an objective the person edited instead of restoring the old one.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
 ## 2.3.1-unstable
 
 - **Live compaction status appears in the terminal transcript.** An animated divider shows while context compacts, updates to the retry label when needed, and disappears when compaction ends. The working-status line remains visible, and the parity register records the terminal and App surfaces.

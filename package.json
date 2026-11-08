@@ -1,6 +1,6 @@
 {
   "name": "@xingular/harness",
-  "version": "2.3.1-unstable",
+  "version": "2.3.4-unstable",
   "type": "module",
   "description": "Xingular Harness — a Pi agent harness built on recursive harnessing (Harness²): versioned eight-component variants, refinement from evidence, multi-account sessions, a compiled prompt, project notes, tools, and MCP",
   "repository": {
@@ -40,7 +40,9 @@
     "build:sdk": "node scripts/build-sdk.mjs",
     "release:pack": "node scripts/release-pack.mjs",
     "release:smoke": "node scripts/release-smoke.mjs",
-    "release:preflight": "node scripts/release-preflight.mjs"
+    "release:preflight": "node scripts/release-preflight.mjs",
+    "publish:unstable": "node scripts/publish-unstable.mjs",
+    "test:publish-unstable": "vitest run tests/publish-unstable.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.4.0",
@@ -88,6 +90,7 @@
   "main": "./dist/sdk/index.js",
   "types": "./dist/sdk/index.d.ts",
   "optionalDependencies": {
+    "agent-desktop": "1.2.0",
     "rea-agents": "6.8.0"
   }
 }

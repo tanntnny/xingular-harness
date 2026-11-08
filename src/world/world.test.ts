@@ -52,17 +52,28 @@ describe('world tools', () => {
   it('offers a tool only when its plugin is on for the caller', async () => {
     const root = mkdtempSync(join(tmpdir(), 'world-'))
     const world = new World({ root: () => root, stateDir: root, secrets: memorySecretStore() })
-    const session = (contributions: string[]) => ({ run: { runId: 'r', sessionId: 's' }, caller: {}, allow: [], depth: 0, cwd: root, capabilities: { version: 1, tools: [], connectors: [], contributions } }) as unknown as ToolSession
+    const session = (contributions: string[], unfiltered?: boolean) => ({ run: { runId: 'r', sessionId: 's' }, caller: {}, allow: [], depth: 0, cwd: root, capabilities: { version: 1, tools: [], connectors: [], contributions, ...(unfiltered ? { unfiltered } : {}) } }) as unknown as ToolSession
     expect((await world.provider()(session(['web/tool/web_fetch']))).map((tool) => tool.name)).toEqual(['web_fetch'])
     expect((await world.provider()(session(['wiki/tool/wiki_read']))).map((tool) => tool.name)).toEqual([])
-    // A host with no capability catalogue gets them all.
-    expect((await world.provider()(session([]))).map((tool) => tool.name).slice(0, 3)).toEqual(['web_search', 'web_fetch', 'browser_navigate'])
+    // A resolved set with nothing on offers nothing (INV-CAP-1): an empty list is not "no filter".
+    expect((await world.provider()(session([]))).map((tool) => tool.name)).toEqual([])
+    // Only a host that resolves no contributions, and says so, gets them all.
+    expect((await world.provider()(session([], true))).map((tool) => tool.name).slice(0, 3)).toEqual(['web_search', 'web_fetch', 'browser_navigate'])
   })
   it('lets an embedding host disable the generic browser without disabling web tools or page notes', async () => {
     const root = mkdtempSync(join(tmpdir(), 'world-host-browser-'))
     const world = new World({ root: () => root, stateDir: root, secrets: memorySecretStore(), browser: false })
-    expect(world.plugins.map(plugin => plugin.id)).toEqual(['web', 'annotations'])
+    expect(world.plugins.map(plugin => plugin.id)).toEqual(['web', 'annotations', 'desktop'])
     await world.close()
   })
-
+  it('applies the same switches to the browser tools a host registers itself', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'world-host-tools-'))
+    const world = new World({ root: () => root, stateDir: root, secrets: memorySecretStore() })
+    const session = (contributions: string[], unfiltered?: boolean) => ({ run: { runId: 'r', sessionId: 's' }, caller: {}, allow: [], depth: 0, cwd: root, capabilities: { version: 1, tools: [], connectors: [], contributions, ...(unfiltered ? { unfiltered } : {}) } }) as unknown as ToolSession
+    expect(world.browserToolsForSession(session([])).map((tool) => tool.name)).toEqual([])
+    expect(world.browserToolsForSession(session(['web/tool/web_fetch'])).map((tool) => tool.name)).toEqual([])
+    expect(world.browserToolsForSession(session(['browser/tool/browser_navigate'])).map((tool) => tool.name)).toEqual(['browser_navigate'])
+    expect(world.browserToolsForSession(session([], true)).length).toBeGreaterThan(1)
+    await world.close()
+  })
 })

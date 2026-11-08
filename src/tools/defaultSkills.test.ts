@@ -2,8 +2,9 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { defaultSkillPath, defaultSkillPaths, readSkillFile, REA_SKILL_ID, TUI_SKILL_ID } from './defaultSkills'
+import { defaultSkillPath, defaultSkillPaths, readSkillFile, skillFiles, REA_SKILL_ID, TUI_SKILL_ID } from './defaultSkills'
 import { loadSkill } from './dispatch'
+import '../plugins/builtin'
 
 it('advertises and loads the shipped skill without a variant', () => {
   expect(defaultSkillPaths(null)).toEqual([defaultSkillPath()])
@@ -77,4 +78,65 @@ it('falls back to the shipped skill and refuses names that are not one', () => {
   expect(readSkillFile(null, 'missing')).toBeNull()
   expect(readSkillFile(null, '../review')).toBeNull()
   expect(readSkillFile(null, 'Review')).toBeNull()
+})
+
+it('loads a skill the session discovered, lists it, and ranks it after the variant and the shipped skills', () => {
+  const home = mkdtempSync(join(tmpdir(), 'discovered-skill-'))
+  const folder = join(home, '.agents', 'skills', 'deploy')
+  mkdirSync(join(folder, 'references'), { recursive: true })
+  writeFileSync(join(folder, 'SKILL.md'), '---\nname: deploy\ndescription: Deploy a site.\n---\n\nShip it.\n')
+  const discovered = [join(folder, 'SKILL.md')]
+  expect(loadSkill(null, 'deploy')).toContain('There is no skill named deploy.')
+  expect(loadSkill(null, '', undefined, [], discovered)).toContain('deploy')
+  const text = loadSkill(null, 'deploy', undefined, [], discovered)
+  expect(text).toContain('Ship it.')
+  expect(text).toContain(`Skill file: ${join(folder, 'SKILL.md')}.`)
+  expect(text).toContain(`References in this skill resolve against ${folder}.`)
+  expect(readSkillFile(null, 'deploy', [], [folder])).toMatchObject({ name: 'deploy', body: 'Ship it.\n', baseDir: folder })
+
+  const loaded: string[] = []
+  loadSkill(null, 'deploy', (name) => loaded.push(name), [], discovered)
+  expect(loaded).toEqual(['deploy'])
+
+  const variant = mkdtempSync(join(tmpdir(), 'discovered-variant-'))
+  mkdirSync(join(variant, 'skills', 'deploy'), { recursive: true })
+  writeFileSync(join(variant, 'skills', 'deploy', 'SKILL.md'), 'Variant deploy')
+  expect(loadSkill(variant, 'deploy', undefined, [], discovered)).toBe('Variant deploy')
+})
+
+it('names a discovered skill as Pi does: by its frontmatter name, not its folder', () => {
+  const home = mkdtempSync(join(tmpdir(), 'discovered-skill-'))
+  const folder = join(home, 'audit')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'SKILL.md'), '---\nname: runtime-audit\ndescription: Audit.\n---\nAudit steps.\n')
+  expect(loadSkill(null, 'runtime-audit', undefined, [], [folder])).toContain('Audit steps.')
+  expect(loadSkill(null, 'audit', undefined, [], [folder])).toContain('There is no skill named audit.')
+})
+
+it('prefers the shipped skill to a discovered one of the same name, as Pi is given them', () => {
+  const home = mkdtempSync(join(tmpdir(), 'discovered-skill-'))
+  const folder = join(home, 'plugin-authoring')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'SKILL.md'), 'Someone else\'s plugin-authoring')
+  const text = loadSkill(null, 'plugin-authoring', undefined, [], [join(folder, 'SKILL.md')])
+  expect(text).toContain('pi.registerCommand')
+  expect(text).not.toContain('Skill file:')
+})
+
+it('ignores discovered paths that are not a skill folder\'s SKILL.md', () => {
+  const home = mkdtempSync(join(tmpdir(), 'discovered-skill-'))
+  const folder = join(home, 'loose')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'notes.md'), 'not a skill')
+  const before = [...skillFiles(null)]
+  expect([...skillFiles(null, [], [join(home, 'missing'), join(folder, 'notes.md'), folder])]).toEqual(before)
+})
+
+it('ships a plugin\'s skill only with that plugin, by exact contribution id', () => {
+  const folders = (contributions: string[]) => defaultSkillPaths(null, contributions).map(path => path.split('/').at(-2))
+  expect(folders([])).toEqual(['plugin-authoring'])
+  expect(folders(['desktop/skill/desktop'])).toEqual(['plugin-authoring', 'desktop'])
+  // A package that names a skill the same does not switch a shipped one on.
+  expect(folders(['someone-else/skill/desktop', 'desktop/skill/other'])).toEqual(['plugin-authoring'])
+  expect(loadSkill(null, 'desktop', undefined, ['desktop/skill/desktop'])).toContain('accessibility tree')
 })
