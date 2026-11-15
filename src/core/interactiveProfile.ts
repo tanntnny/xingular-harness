@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -66,8 +66,11 @@ export function validateInteractiveProfile(value: unknown): InteractiveProfile {
   }
 }
 
+/** The shared profile folder under the home folder: the profile file, `data` and `state`. */
+export const PROFILE_DIRECTORY = '.xagent'
+
 export function interactiveProfilePath(home = homedir()): string {
-  return join(absolute(home), '.xingular-harness', 'profile.json')
+  return join(absolute(home), PROFILE_DIRECTORY, 'profile.json')
 }
 
 function selectedConfigPath(location: InteractiveProfileLocation = {}): string {
@@ -101,7 +104,7 @@ export function resolveInteractiveProfile(options: InteractiveProfileLocation & 
   overrides?: InteractiveProfileOverrides
 } = {}): InteractiveProfile {
   const home = absolute(options.home ?? homedir())
-  const root = join(home, '.xingular-harness')
+  const root = join(home, PROFILE_DIRECTORY)
   const selected = readInteractiveProfile(options)
   const legacy = overrides(options.legacyDefaults)
   const explicit = overrides(options.overrides)
@@ -137,6 +140,30 @@ export function adoptInteractiveProfile(profile: InteractiveProfile, location: I
     linkSync(temporary, path)
   } catch {
     throw new Error('Interactive profile adoption failed; existing configuration was not replaced.')
+  } finally {
+    rmSync(temporary, { force: true })
+  }
+}
+
+/**
+ * Replaces the profile file in place, for a move of the folder it names. Adoption never replaces; this is
+ * only for rewriting the paths of a profile that already exists, and it leaves the old file if it fails.
+ */
+export function replaceInteractiveProfile(profile: InteractiveProfile, location: InteractiveProfileLocation = {}): void {
+  const validated = validateInteractiveProfile(profile)
+  const path = selectedConfigPath(location)
+  const temporary = join(dirname(path), `.profile-${randomUUID()}.tmp`)
+  try {
+    const fd = openSync(temporary, 'wx', 0o600)
+    try {
+      writeFileSync(fd, `${JSON.stringify(validated, null, 2)}\n`)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(temporary, path)
+  } catch {
+    throw new Error('Interactive profile could not be updated; the existing file was not changed.')
   } finally {
     rmSync(temporary, { force: true })
   }

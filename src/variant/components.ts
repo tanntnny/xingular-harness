@@ -2,8 +2,8 @@
 // any built-in ones an application ships in folders laid out the same way. Nothing here reaches
 // a session by itself: a person adds an item to a variant, where it becomes a skill (c6) or
 // guardrail text (c2). The Hub installs into this library.
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { constants, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 
 import { invalid, notFound } from '../core/errors'
 import * as frontmatter from '../core/frontmatter'
@@ -41,8 +41,6 @@ let builtinDirs: string[] = []
 export function configureBuiltins(directories: readonly string[]): void {
   builtinDirs = [...directories]
 }
-
-const kindDir = (root: string, kind: string): string => join(root, 'registry', kind)
 
 function itemFrom(kind: string, stem: string, file: string): ComponentItem | null {
   let text: string
@@ -103,6 +101,22 @@ export function list(root: string): ComponentItem[] {
   return [...items.values()].sort((left, right) => compareText(left.id, right.id))
 }
 
+/** Read only an enumerated library document, bounded like the terminal resource browser. */
+export function read(root: string, id: string): { content: string } {
+  const item = list(root).find((candidate) => candidate.id === id)
+  if (!item) throw notFound('That library item')
+  const boundary = realpathSync(item.builtin ? dirname(item.path) : join(root, 'registry'))
+  const resolved = realpathSync(item.path)
+  const within = relative(boundary, resolved)
+  if (within === '..' || within.startsWith(`..${sep}`) || isAbsolute(within)) throw invalid('Resource is outside its owner folder.')
+  const fd = openSync(item.path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > 256 * 1024) throw invalid('Preview requires a regular text file smaller than 256 KiB.')
+    return { content: readFileSync(fd, 'utf8') }
+  } finally { closeSync(fd) }
+}
+
 /** A variant with one library item added: a skill as `skills/<name>/` with its files, a rule as guardrail text. */
 function skillName(item: ComponentItem): string {
   const slug = basename(item.path) === 'SKILL.md' ? basename(dirname(item.path)) : basename(item.path).replace(/\.md$/, '')
@@ -145,14 +159,29 @@ export function addToVariant(root: string, variant: Variant, id: string): Varian
   return next
 }
 
+/** Creates an inert starter item through the same bounded import path. */
+export function create(root: string, kind: ComponentKind, name: string): ComponentItem[] {
+  if (!(KINDS as readonly string[]).includes(kind) || typeof name !== 'string') throw invalid('Choose skills, prompts, or rules and provide a name.')
+  const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  if (!slug || slug.length > 64) throw invalid('Use a name with at most 64 letters or numbers.')
+  const content = kind === 'skills' ? `---\nname: ${slug}\ndescription: Describe when this skill applies.\n---\n\n# ${slug}\n` : `# ${slug}\n`
+  return importItems(root, kind, [{ name, files: [{ path: kind === 'skills' ? 'SKILL.md' : 'CONTENT.md', content, encoding: 'utf8' }] }])
+}
+
 /** Imports inert registry resources. Prompts and rules are single UTF-8 Markdown documents. */
 export function importItems(root: string, kind: ComponentKind, bundles: SkillBundleInput[]): ComponentItem[] {
+  if (!KINDS.includes(kind)) throw invalid('Unknown component kind.')
   if (!Array.isArray(bundles) || bundles.length === 0 || bundles.length > MAX_SKILL_BUNDLES) {
     throw invalid(`Import between 1 and ${MAX_SKILL_BUNDLES} skills at a time.`)
   }
 
-  const directory = kindDir(root, kind)
-  mkdirSync(directory, { recursive: true })
+  mkdirSync(root, { recursive: true })
+  let directory = realpathSync(root)
+  for (const segment of ['registry', kind]) {
+    directory = join(directory, segment)
+    try { mkdirSync(directory) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+    if (!lstatSync(directory).isDirectory()) throw invalid('The registry path must contain only directories, not symbolic links.')
+  }
   const existing = new Set(list(root).map((item) => item.id))
   const seen = new Set<string>()
   let totalBytes = 0

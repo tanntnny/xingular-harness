@@ -8,9 +8,9 @@ import { fileURLToPath } from 'node:url'
 // Development keeps its own data, approvals and trust, but signs in as these accounts, so one
 // OAuth sign-in serves both launches.
 function installedStateDir() {
-  const fallback = join(homedir(), '.xingular-harness', 'state')
+  const fallback = join(homedir(), '.xagent', 'state')
   try {
-    const selected = JSON.parse(readFileSync(join(homedir(), '.xingular-harness', 'profile.json'), 'utf8')).stateDir
+    const selected = JSON.parse(readFileSync(join(homedir(), '.xagent', 'profile.json'), 'utf8')).stateDir
     return typeof selected === 'string' && isAbsolute(selected) ? selected : fallback
   } catch {
     return fallback

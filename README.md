@@ -46,6 +46,7 @@ index](docs/README.md) links the architecture and other project records.
 - `variant: { scope }` runs the session on that scope's head variant (or `{ scope, version }`, or `{ dir }` for a variant on disk). The version is pinned for the run and recorded on it.
 - On the caller, `recallExcludeAgents` hides those agents' conversations from history and trajectory tools.
 - `harnessTools: false` runs a session without the History, Wiki and skill tools (and without `ask_user` and `todo_write`).
+- Every session with harness tools gets `monitor`, `monitor_wait` and `monitor_stop` (ADR-0097): run a command in the background and either have its output (only lines matching `match`, as untrusted data) delivered between the model's steps, or pause the reply until the command exits, a line matches or `timeoutSeconds` passes. A parked wait makes no model request. A monitor runs in the same sandbox and plan-mode scope as `bash`, runs at most two hours (default 15 minutes), and ends with the run that started it. `harness.monitors` (RPC `monitors.list`, `monitors.stop`; notice `monitors.changed`) lets a host list and stop them; `monitor.*` run events record them.
 - Every session with harness tools gets `todo_write`: the model sends its whole todo list (`pending`, `in_progress`, `completed`, at most 50 steps) and the run records it as a `todo.updated` event. `todoOf(events)` or the `runs.todo` method reads the latest one. Plan mode allows it. The pre-rename `checklist_write` and `checklist.updated` are still read, `runs.checklist` is a deprecated alias, and `checklistOf`/`CHECKLIST_WRITE` remain deprecated exports for one release (PROP-0045).
 - `continueFrom: <run id>` continues a run that stopped before it finished (interrupted or failed) as a new run. `harness.recovery.interruptedRunIds` lists the runs `open` marked interrupted, and `continuationOf(root, runId, sessionDir)` (`runs.continuation`) says whether one can be continued and what it left: todo list, unanswered approvals and questions, the last tool and whether it finished, unfinished subagents. The new run reopens the same native history, records `resumedFromRunId`, keeps the account, variant version and capability set (`continuation_mismatch` otherwise), and the model is told where the earlier run stopped. The harness never continues a run by itself; which runs to continue, and when, is the application's choice.
 - The first-party `lessons` plugin (off by default) reflects on a completed top-level run with enough tool calls and may keep one general lesson in the Wiki under `library/lessons/`, in refinement's cue/lesson shape. It uses the run's own account and model, read-only file tools, and is capped (`minToolCalls`, `maxLessons`, `maxChars`). See PROP-0008.
@@ -344,27 +345,26 @@ or from the main checkout, remove, restore, prune and adopt. An application pass
 as `run.worktreeId` and the session works in it. See
 [PROP-0016](docs/architecture/proposals/PROP-0016-managed-worktrees.md).
 
-### Web annotations
+### Annotate live
 
-`/annotate: [url]` opens a visible capture browser (its own window and profile, separate from the
-agent's browser). Annotate the whole page, select a passage, or click an element there, then write a
-comment. `/annotate:notes` lists, edits, resolves, reveals and deletes annotations. An annotation made in the inspector is
-shared with the session at once; others stay private until you share them; its agent then reads it with `page_notes_list` and
-`page_notes_read`, with quoted page text marked untrusted. Annotations live in `<data root>/annotations/`
-and the `annotations.*` server methods give a host the same store. A host with its own web view
-runs the same page helper (`annotations.pageScript`). See
-[PROP-0017](docs/architecture/proposals/PROP-0017-page-annotations.md).
+Annotate live is an optional built-in capability (off until you switch it on; typing `/annotate:` switches it on for you
+and says so). Point at parts of your running **local** app with a floating toolbar in the browser; the agent fixes
+each batch in the source, or writes three alternatives, and you review Before and After in the same toolbar.
 
-`/annotate:` opens the inspector:
-- Hover a component in the browser or an app window, click it, and write a comment in the popover.
-- Choose **Annotate** (the agent can read it) or **Annotate & send** (sends every unsent annotation now). `s` in the page does the same as the second.
-- `/annotate:submit <request>` sends the unsent annotations with your request; `/annotate:clear` resolves the unsent ones.
-- App windows work two ways:
-  - **DevTools port:** press `a` in the page (or run `/annotate: --app`) to list the Electron and Chromium apps running with a DevTools port, type a port, or start an app with one. `/annotate: --app 9229` attaches directly.
-  - **Page bridge:** for a macOS web view such as Tauri, run `/annotate: --bridge` and load the script tag it shows while developing the app. Allow `http://127.0.0.1:<port>` in the app's `script-src` and `connect-src`.
-- A host drives the same flow with `annotations.capture.*`, and sends to its own sessions with `annotations.compose` and `annotations.delivered`.
+`/annotate: [what to change]` is an ordinary message in the **same conversation**: it uses your selected model,
+effort, account, history, workspace, tools and permissions, and the agent asks in the conversation only when the target is ambiguous.
+It loads the `annotate-live` skill, injects the toolbar script into your project's entry file, tells you which dev page to open, and waits for your batches with a one-shot
+`monitor`. Stopping the run ends the live session; queued and unreviewed work is kept for the next `/annotate:`.
 
-See [PROP-0018](docs/architecture/proposals/PROP-0018-annotation-queue-and-app-targets.md) and [PROP-0048](docs/architecture/proposals/PROP-0048-simple-annotate.md).
+- Hover a component, click it, and write a comment. **Annotate** queues it; **Annotate & send** sends the queue as a batch. **3 options** asks for three alternatives
+  (a local HTML, JSX/TSX, Vue, Svelte or Astro source); pick one with **Use this**, then review it.
+- Batches reach the agent one at a time, in the order you sent them; the next waits until you press **Apply** or **Discard**.
+- Before/After never overwrites an edit you made in the meantime: the move stops and the agent asks you.
+- One way in: the **page bridge**. The script is injected into your project (and removed again), and any browser or web view that opens the dev page shows the toolbar, including a Tauri or Electron dev window. There is no DevTools-port or capture-browser mode (ADR-0108).
+- The first time you use it after upgrading, every old saved annotation is permanently deleted and you are told.
+- A host needs nothing of its own: the toolbar is part of the page. `annotations.pageScript`, `annotations.capture.attach|target|selectWindow|release` and `annotations.live.status` remain for a host that wants to watch the session.
+
+See [ADR-0106](docs/decisions/ADR-0106-annotate-live.md), [ADR-0108](docs/decisions/ADR-0108-annotate-live-bridge-only.md) and [13 World tools](docs/architecture/13-world-tools.md#annotate-live-adr-0106).
 
 Building a checkout does not update an existing global `xagent` installation.
 To replace that command with this checkout, run `npm pack`, then install the exact tarball
@@ -384,8 +384,7 @@ remain behind the terminal. No Pi `InteractiveMode` is constructed.
 Harness terminal commands stay unprefixed: `/doctor`, `/worktree`, `/trajectory`, `/subagents`,
 `/agents`, and `/mcp`. `/history` continues to navigate session branches. These commands are
 registered independently of feature-plugin command metadata. Other plugin-owned commands use
-`/<owner-prefix>:<command>`; for example, annotate a page with `/annotate:
-https://example.com`, or list every annotation with `/annotate:notes`. Former owner-qualified
+`/<owner-prefix>:<command>`; for example, annotate your running app with `/annotate: localhost:5173`. Former owner-qualified
 and `/plugin:<command>` routes for promoted Harness commands remain hidden compatibility aliases for
 one release; help and completion show only canonical forms.
 
@@ -427,8 +426,12 @@ resumes on that account. Removing an account that a running terminal is using is
 terminals in this process are counted, so an account used by another running `xagent` window can
 still be removed; that session then asks for another account the next time it starts.
 
-The installed standalone command defaults to `~/.xingular-harness/data` and
-`~/.xingular-harness/state`; `npm run dev` instead defaults to the separate
+A profile from an earlier version lives in `~/.xingular-harness`. The first launch that finds it, with
+no `~/.xagent` yet, asks before moving it (`xagent profile migrate` does the same by hand). Close other
+windows and any application that uses this profile first: the move is refused while another Harness uses the folder.
+
+The installed standalone command defaults to `~/.xagent/data` and
+`~/.xagent/state`; `npm run dev` instead defaults to the separate
 `~/.xingular-harness-dev/data` and `~/.xingular-harness-dev/state`. Override either with
 `--data <dir>` and `--state <dir>`. A launch signs in as the accounts kept in the state directory
 it uses; `--account-state <dir>` takes them from another state directory instead (its `accounts`
@@ -494,11 +497,15 @@ cannot carry it. See the [terminal guide](docs/terminal-tui.md#bash-command-mode
 
 ## Marketplace
 
-`xagent hub list [--refresh]`, `xagent hub show publisher/name@version`, and
-`hub install publisher/name@version` browse and install exact catalog versions. `/marketplace` offers the
+`xagent hub list [--marketplace name] [--search text] [--refresh]`, `xagent hub show <name>`, and
+`hub install <name>` browse and install exact catalog versions, where `<name>` is `publisher/name@version`
+or, for a Claude Code plugin, `marketplace/plugin[@version]` (for example
+`hub install claude-plugins-official/frontend-design`). `hub marketplace list|add|refresh|remove|restore-defaults`
+manages the Claude Code marketplaces; `claude-plugins-official` and `anthropic-agent-skills` are built in and
+removing one hides it. `/marketplace` offers the
 same review in the interactive terminal, using its private control key for installation; `/hub` remains
 an alias. Both the terminal and embedding applications use `hub.list`, `hub.get`, `hub.preview`, `hub.install`,
-`hub.uninstall`, and `hub.readDocument`. `hub.get { id, version, preview: true }` verifies data
+`hub.uninstall`, `hub.readDocument`, and `hub.marketplaces.add`, `refresh`, `remove` and `restoreDefaults`. `hub.get { id, version, preview: true }` verifies data
 payload bytes without installing them. `hub.preview { id, version, offset }` returns bounded,
 UTF-8-safe pages of up to 16 KiB from a verified payload.
 

@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createHarnessTheme } from './theme'
 import type { TerminalMouseInput } from './mouse'
-import { formatSessionRelativeTime, formatSessionSize, ResumeSessionsPage } from './sessionPicker'
+import type { SessionStatusEntry } from '../../sessions/sessionStatus'
+import { formatSessionRelativeTime, formatSessionSize, ResumeSessionsPage, sessionStatusBadge } from './sessionPicker'
 
 const theme = createHarnessTheme({ getColorMode: () => 'truecolor' } as Theme)
 const directories: string[] = []
@@ -84,7 +85,7 @@ describe('resume session picker', () => {
     expect(lines[titleAt + 2]).toBe('')
     expect(lines[titleAt + 3]).toContain('Other conversation')
     const changedBeforeMove = changed.mock.calls.length
-    expect(page.handleMouse(pointerMove(titleAt + 3))).toEqual({ handled: true, render: false })
+    expect(page.handleMouse(pointerMove(titleAt + 3))).toBeUndefined()
     expect(changed).toHaveBeenCalledTimes(changedBeforeMove)
     expect(page.render(100, 20).map(stripTerminalSequences)).toEqual(lines)
     expect(page.handleInput('feature')).toBe(true)
@@ -94,6 +95,95 @@ describe('resume session picker', () => {
     expect(page.handleInput('\r')).toBe(true)
     expect(select).toHaveBeenCalledWith(path)
     expect(changed).toHaveBeenCalled()
+    page.dispose()
+  })
+
+  const entry = (nativeSessionId: string, patch: Partial<SessionStatusEntry>): SessionStatusEntry => ({
+    nativeSessionId, sessionId: `live-${nativeSessionId}`, status: 'idle', lastRunId: 'run-1', activeRunId: null, live: false, resumable: false, updatedAt: null, ...patch
+  })
+
+  it('names each status and shows nothing for a saved idle session', () => {
+    expect(sessionStatusBadge(undefined)).toBeUndefined()
+    expect(sessionStatusBadge(entry('a', {}))).toBeUndefined()
+    expect(sessionStatusBadge(entry('a', { live: true }))).toEqual({ text: '○ open', tone: 'dim' })
+    expect(sessionStatusBadge(entry('a', { status: 'working' }))?.text).toBe('● working')
+    expect(sessionStatusBadge(entry('a', { status: 'waiting_for_approval' }))?.text).toBe('● needs approval')
+    expect(sessionStatusBadge(entry('a', { status: 'waiting_for_input' }))?.text).toBe('● needs answer')
+    expect(sessionStatusBadge(entry('a', { status: 'paused' }))?.text).toBe('‖ paused')
+    expect(sessionStatusBadge(entry('a', { status: 'interrupted' }))?.text).toBe('! interrupted')
+    expect(sessionStatusBadge(entry('a', { status: 'failed' }))).toEqual({ text: '✗ failed', tone: 'error' })
+  })
+
+  async function pickerWith(statuses: SessionStatusEntry[], extra: Partial<ConstructorParameters<typeof ResumeSessionsPage>[0]> = {}) {
+    const directory = await temporaryDirectory()
+    const path = join(directory, 'session.jsonl')
+    await writeFile(path, 'x'.repeat(100))
+    const info: SessionInfo = { path, id: 'native-1', cwd: '/workspace/fixture-project', name: 'Busy conversation', created: new Date(0), modified: new Date(), messageCount: 1, firstMessage: 'hi', allMessagesText: 'hi' }
+    const select = vi.fn()
+    const page = new ResumeSessionsPage({
+      theme: () => theme, cwd: () => '/workspace/fixture-project', branch: () => 'main',
+      listSessions: async () => [info], statuses: async () => statuses, select, cancel: vi.fn(), changed: vi.fn(), ...extra
+    })
+    page.activate()
+    await vi.waitFor(() => expect(page.render(100, 20).map(stripTerminalSequences).join('\n')).toContain('Busy conversation'))
+    return { page, select, path }
+  }
+
+  it('shows the status at the row edge and hands it to select', async () => {
+    const status = entry('native-1', { status: 'paused', resumable: true })
+    const { page, select, path } = await pickerWith([status])
+    expect(page.render(100, 20).map(stripTerminalSequences).join('\n')).toContain('‖ paused')
+    expect(page.handleInput('\r')).toBe(true)
+    expect(select).toHaveBeenCalledWith(path, status)
+    page.dispose()
+  })
+
+  it('pauses the selected running session with Ctrl+P and reads the list again', async () => {
+    const running = entry('native-1', { status: 'working', live: true, activeRunId: 'run-9' })
+    let current = [running]
+    const pause = vi.fn(async () => { current = [entry('native-1', { status: 'paused', live: true, resumable: true })] })
+    const { page } = await pickerWith([running], { statuses: async () => current, pause })
+    expect(page.hint()).toContain('Ctrl+P pause')
+    expect(page.handleInput('\x10')).toBe(true)
+    await vi.waitFor(() => expect(pause).toHaveBeenCalledWith(running))
+    await vi.waitFor(() => expect(page.render(100, 20).map(stripTerminalSequences).join('\n')).toContain('‖ paused'))
+    expect(page.hint()).toContain('Paused')
+    page.dispose()
+  })
+
+  it('refuses to pause or end a session that is not running or not open', async () => {
+    const pause = vi.fn(async () => undefined)
+    const end = vi.fn(async () => undefined)
+    const { page } = await pickerWith([entry('native-1', {})], { pause, end })
+    page.handleInput('\x10')
+    expect(page.hint()).toBe('Nothing is running in this session.')
+    page.handleInput('\x05')
+    expect(page.hint()).toBe('This session is not open.')
+    expect(pause).not.toHaveBeenCalled()
+    expect(end).not.toHaveBeenCalled()
+    page.dispose()
+  })
+
+  it('ends a session only on a second Ctrl+E, and any other key withdraws the first', async () => {
+    const open = entry('native-1', { live: true })
+    const end = vi.fn(async () => undefined)
+    const { page } = await pickerWith([open], { end })
+    page.handleInput('\x05')
+    expect(page.hint()).toContain('Press Ctrl+E again')
+    expect(end).not.toHaveBeenCalled()
+    page.handleInput('b')
+    expect(page.hint()).not.toContain('Press Ctrl+E again')
+    page.handleInput('\x05')
+    page.handleInput('\x05')
+    await vi.waitFor(() => expect(end).toHaveBeenCalledTimes(1))
+    expect(end).toHaveBeenCalledWith(open)
+    page.dispose()
+  })
+
+  it('offers no pause or end keys without handlers, and still lists when statuses fail', async () => {
+    const { page } = await pickerWith([], { statuses: async () => { throw new Error('offline') } })
+    expect(page.hint()).toBe('↑/↓ select · type to search · Enter resume')
+    expect(page.handleInput('\x10')).toBe(false)
     page.dispose()
   })
 })

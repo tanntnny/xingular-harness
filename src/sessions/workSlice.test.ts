@@ -34,10 +34,13 @@ afterEach(() => vi.unstubAllEnvs())
 describe('work slice policy', () => {
   it('uses the foundation defaults and accepts bounded overrides', () => {
     expect(parseWorkSlice(undefined)).toEqual(DEFAULT_SLICE_POLICY)
-    expect(DEFAULT_SLICE_POLICY).toMatchObject({ enabled: true, maxToolCalls: 0, maxMinutes: 0, maxNewTokens: 0, maxSlices: 8, continue: true })
+    expect(DEFAULT_SLICE_POLICY).toMatchObject({ enabled: true, maxToolCalls: 0, maxMinutes: 0, maxNewTokens: 0, maxCompactions: 4, maxSlices: 8, continue: true })
     expect(parseWorkSlice({ maxToolCalls: 10, maxMinutes: 5, maxNewTokens: 20_000, maxSlices: 2, continue: false })).toEqual({
-      enabled: true, maxToolCalls: 10, maxMinutes: 5, maxNewTokens: 20_000, maxSlices: 2, continue: false
+      enabled: true, maxToolCalls: 10, maxMinutes: 5, maxNewTokens: 20_000, maxCompactions: 4, maxSlices: 2, continue: false
     })
+    expect(parseWorkSlice(undefined, { maxCompactions: 6 }).maxCompactions).toBe(6)
+    expect(parseWorkSlice({ maxCompactions: 2 }, { maxCompactions: 6 }).maxCompactions).toBe(2)
+    expect(parseWorkSlice({ maxCompactions: 0 }).maxCompactions).toBe(0)
     expect(parseWorkSlice({ maxToolCalls: 0 }).maxToolCalls).toBe(0)
   })
 
@@ -58,7 +61,7 @@ describe('work slice policy', () => {
   })
 
   it('refuses values a run cannot honour', () => {
-    for (const input of [{ maxToolCalls: 1.5 }, { maxToolCalls: -1 }, { maxToolCalls: 5_000 }, { maxSlices: 0.5 }, { continue: 'yes' }, { unknown: 1 }, 7]) {
+    for (const input of [{ maxToolCalls: 1.5 }, { maxToolCalls: -1 }, { maxToolCalls: 5_000 }, { maxCompactions: -1 }, { maxCompactions: 1.5 }, { maxCompactions: Number.MAX_SAFE_INTEGER + 1 }, { maxSlices: 0.5 }, { continue: 'yes' }, { unknown: 1 }, 7]) {
       expect(() => parseWorkSlice(input)).toThrow(WorkSliceError)
     }
   })
@@ -185,14 +188,44 @@ describe('work slice guard', () => {
     expect(guard.state.endedBy).toBe('budget')
   })
 
-  it('ends the reply when context compaction is thrashing', () => {
+  it('allows four compaction events and ends on the next tool call', () => {
     const guard = guardHarness(policy())
     guard.start()
     guard.state.compactions = 3
-    const ended = guard.call('tool_call', toolCall('read', { path: 'a' })) as { terminate: boolean; reason: string }
+    expect(guard.call('tool_call', toolCall('read', { path: 'a' }))).toBeUndefined()
+    guard.state.compactions = 4
+    const ended = guard.call('tool_call', toolCall('read', { path: 'b' })) as { terminate: boolean; reason: string }
     expect(ended.terminate).toBe(true)
-    expect(ended.reason).toContain('compaction')
+    expect(ended.reason).toContain('4 context compactions')
+    expect(ended.reason).toContain('person decides whether to continue later')
+    expect(ended.reason).not.toContain('next slice starts from it')
     expect(guard.state.endedBy).toBe('compaction-thrash')
+    expect(guard.state.endedByLimit).toBe('4 context compactions')
+  })
+
+  it('leaves the compaction guard unlimited when maxCompactions is zero', () => {
+    const guard = guardHarness(policy({ maxCompactions: 0 }))
+    guard.start()
+    guard.state.compactions = 1_000
+    expect(guard.call('tool_call', toolCall('read', { path: 'a' }))).toBeUndefined()
+    expect(guard.state.endedBy).toBeNull()
+  })
+
+  it('refreshes the shared compaction default only before a new user reply', async () => {
+    const limits = policy()
+    const state = createSliceState(limits)
+    const handlers = new Map<string, (event: unknown) => unknown>()
+    let refreshes = 0
+    workSliceGuard({ policy: limits, state, refreshPolicy: () => { refreshes += 1; limits.maxCompactions = 2 } })({
+      on: (name: string, handler: (event: unknown) => unknown) => { handlers.set(name, handler) }
+    } as never)
+
+    await handlers.get('before_agent_start')!({ messageType: 'custom' })
+    expect(refreshes).toBe(0)
+    await handlers.get('before_agent_start')!({ messageType: 'user' })
+    expect(refreshes).toBe(1)
+    state.compactions = 2
+    expect(handlers.get('tool_call')!(toolCall('read'))).toMatchObject({ terminate: true })
   })
 
   it('never refuses a call for repeating, however often it is made', () => {
@@ -217,8 +250,10 @@ describe('work slice guard', () => {
 
 describe('XINGULAR_WORK_SLICE at launch', () => {
   it('accepts key=value pairs with the same bounds as a run policy', () => {
-    vi.stubEnv('XINGULAR_WORK_SLICE', 'maxToolCalls=15, maxSlices=3,continue=true')
-    expect(parseWorkSlice(undefined)).toEqual({ ...DEFAULT_SLICE_POLICY, maxToolCalls: 15, maxSlices: 3 })
+    vi.stubEnv('XINGULAR_WORK_SLICE', 'maxToolCalls=15, maxSlices=3,continue=true,maxCompactions=6')
+    expect(parseWorkSlice(undefined)).toEqual({ ...DEFAULT_SLICE_POLICY, maxToolCalls: 15, maxSlices: 3, maxCompactions: 6 })
+    vi.stubEnv('XINGULAR_WORK_SLICE', 'maxCompactions=0')
+    expect(parseWorkSlice(undefined, { maxCompactions: 6 }).maxCompactions).toBe(0)
     vi.stubEnv('XINGULAR_WORK_SLICE', 'maxToolCalls=0.5')
     expect(() => parseWorkSlice(undefined)).toThrow(WorkSliceError)
     vi.stubEnv('XINGULAR_WORK_SLICE', 'sometimes')

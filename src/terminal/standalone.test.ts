@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ChildProcess, spawn as nodeSpawn } from 'node:child_process'
@@ -131,8 +131,8 @@ describe('standalone terminal startup', () => {
 
   it('uses a dedicated default data and state root and accepts path overrides', () => {
     expect(parseStandaloneOptions([], '/home/test', '/work/project')).toEqual({
-      dataRoot: '/home/test/.xingular-harness/data',
-      stateDir: '/home/test/.xingular-harness/state'
+      dataRoot: '/home/test/.xagent/data',
+      stateDir: '/home/test/.xagent/state'
     })
     expect(parseStandaloneOptions(['--data', './knowledge', '--state', './device'], '/home/test', '/work/project')).toEqual({
       dataRoot: '/work/project/knowledge',
@@ -198,12 +198,25 @@ describe('standalone terminal startup', () => {
     expect(existsSync(join(installed.stateDir, 'secrets.json'))).toBe(false)
   })
 
+  it('stops at the question when the profile is still in the retired folder, and declining creates nothing', async () => {
+    const home = temporaryDirectory('harness-retired-')
+    const cwd = temporaryDirectory('harness-retired-cwd-')
+    mkdirSync(join(home, '.xingular-harness', 'data'), { recursive: true })
+    const spawn = fakeSpawn(() => undefined)
+    const asked: string[] = []
+    const code = await runStandaloneTerminal([], { home, cwd, stdinIsTTY: true, stdoutIsTTY: true, spawn, ask: async (question) => { asked.push(question); return 'n' } })
+    expect(code).toBe(1)
+    expect(asked).toHaveLength(1)
+    expect(existsSync(join(home, '.xagent'))).toBe(false)
+    expect(existsSync(join(home, '.xingular-harness', 'data'))).toBe(true)
+  })
+
   it('signs in as the account state named by --account-state, so one sign-in serves both launches', async () => {
     const home = temporaryDirectory('harness-account-state-')
     const cwd = temporaryDirectory('harness-account-state-cwd-')
     const devData = join(home, '.xingular-harness-dev', 'data')
     const devState = join(home, '.xingular-harness-dev', 'state')
-    const installedState = join(home, '.xingular-harness', 'state')
+    const installedState = join(home, '.xagent', 'state')
     const shared = join(installedState, 'accounts')
     let received: HarnessOptions | undefined
     let invocation: { options: { env?: NodeJS.ProcessEnv } } | undefined
@@ -234,7 +247,7 @@ describe('standalone terminal startup', () => {
     expect(await fileSecretStore(join(installedState, 'secrets.json')).get(`fake-account/${account.id}`)).toBe('fake-credential')
 
     // The installed command, started on its own state, finds that account and its credential.
-    const installed = harnessFactory({ dataRoot: join(home, '.xingular-harness', 'data'), stateDir: installedState })
+    const installed = harnessFactory({ dataRoot: join(home, '.xagent', 'data'), stateDir: installedState })
     expect(installed.accounts.overview().accounts.map((entry) => entry.id)).toEqual([account.id])
     expect(installed.accounts.dir).toBe(shared)
   })

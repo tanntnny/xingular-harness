@@ -2,7 +2,7 @@ import type { Theme } from '@earendil-works/pi-coding-agent'
 import { Input, type TUI } from '@earendil-works/pi-tui'
 import { describe, expect, it, vi } from 'vitest'
 
-import { DialogPanel, SearchableSelect, SecretInput } from './dialogs'
+import { DialogPanel, SearchableSelect, SecretInput, selectTheme } from './dialogs'
 import type { TerminalMouseInput } from './mouse'
 import { createHarnessTheme } from './theme'
 
@@ -22,6 +22,14 @@ function select(onSelect: (index: number) => void, search: 'always' | 'never' = 
 }
 
 describe('mouse selection in Harness dialogs', () => {
+  it('styles editor selection text with the accent and no selection background', () => {
+    const selector = selectTheme(theme)
+    for (const text of [selector.selectedPrefix('→ '), selector.selectedText('Selected')]) {
+      expect(text).toContain(theme.getFgAnsi('accent'))
+      expect(text).not.toContain(theme.getBgAnsi('selectedBg'))
+    }
+    expect(selector.selectedPrefix('→ ')).toContain('❯')
+  })
   it('accepts bracketed paste in a centered input dialog', () => {
     const input = new Input({ prompt: '> ', placeholder: 'Paste a value' })
     const panel = new DialogPanel('API key', input, () => theme, 'Enter submit · Esc cancel')
@@ -52,7 +60,8 @@ describe('mouse selection in Harness dialogs', () => {
     list.render(56)
     const firstOptionRow = list.pinnedRows
 
-    expect(list.handleMouse(mouse(firstOptionRow + 1))).toMatchObject({ handled: true })
+    expect(list.handleMouse(mouse(firstOptionRow + 1))).toBeUndefined()
+    expect(onSelect).not.toHaveBeenCalled()
     expect(list.handleMouse(mouse(firstOptionRow + 1, 'click'))).toMatchObject({ handled: true, render: true })
     expect(onSelect).toHaveBeenCalledWith(1)
   })
@@ -65,7 +74,7 @@ describe('mouse selection in Harness dialogs', () => {
     panel.maxRows = () => 19
     panel.render(64)
 
-    expect(panel.handleMouse({ ...mouse(10, 'click'), x: 8, screenX: 8 })).toMatchObject({ handled: true, render: true })
+    expect(panel.handleMouse({ ...mouse(8, 'click'), x: 8, screenX: 8 })).toMatchObject({ handled: true, render: true })
     expect(onSelect).toHaveBeenCalledWith(1)
   })
 

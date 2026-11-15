@@ -25,6 +25,7 @@ import { Library } from './library'
 import { runRefinement, type RefineSummary } from './runner'
 import { runMatrix, type MatrixSummary } from './suite'
 import type { RecursionMode, RefineTask } from './types'
+import { PROFILE_DIRECTORY } from '../core/interactiveProfile'
 
 export const REFINE_USAGE = `Usage: xagent refine <demo | run | matrix> [options]
 
@@ -118,7 +119,7 @@ export async function runRefineCli(argv: string[], io: { write: (text: string) =
         io.write(REFINE_USAGE)
         return 2
       }
-      const base = join(homedir(), '.xingular-harness')
+      const base = join(homedir(), PROFILE_DIRECTORY)
       const harness = createHarness({ dataRoot: resolve(values.data ?? join(base, 'data')), stateDir: resolve(values.state ?? join(base, 'state')) })
       try {
         const scope = values.scope ?? basename(resolve(values.variant)).replace(/[^A-Za-z0-9_-]/g, '-')
@@ -148,7 +149,7 @@ export async function runRefineCli(argv: string[], io: { write: (text: string) =
       }
     }
     if (command === 'matrix') {
-      const root = resolve(values.data ?? join(homedir(), '.xingular-harness', 'data'))
+      const root = resolve(values.data ?? join(homedir(), PROFILE_DIRECTORY, 'data'))
       let versions: { label: string; variant: Record<string, string> }[] = []
       let tasks: RefineTask[]
       if (values.demo) {

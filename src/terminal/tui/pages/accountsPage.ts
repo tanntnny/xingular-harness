@@ -12,6 +12,7 @@ import {
   type AccountsCall, type AccountsUi, type SessionAccount
 } from '../../accountsMenu'
 import { safeText } from '../chrome'
+import { statusMark } from '../glyphs'
 import type { GroupedSelectOption } from '../dialogs'
 import type { TerminalPage } from '../page'
 import { FilterList, type ListRow, type RowTone } from '../list'
@@ -57,13 +58,12 @@ export class AccountsPage implements TerminalPage {
 
   constructor(private readonly options: AccountsPageOptions) {
     this.list = new FilterList<string>({
-      theme: options.theme, search: 'always', noun: ['row', 'rows'], empty: 'Nothing here yet',
+      theme: options.theme, search: 'always', empty: 'Nothing here yet',
       searchContext: () => 'accounts and pools',
       onActivate: row => this.activateRow(row)
     })
     this.actionList = new FilterList<string>({
-      theme: options.theme, search: 'never', noun: ['action', 'actions'],
-      onActivate: row => { if (row.data) void this.activateAction(row.data) }
+      theme: options.theme, search: 'never', onActivate: row => { if (row.data) void this.activateAction(row.data) }
     })
   }
 
@@ -117,7 +117,7 @@ export class AccountsPage implements TerminalPage {
     const session = this.options.session()
     const accounts: ListRow<string>[] = overview.accounts.map(account => ({
       id: `account:${account.id}`, group: 'Accounts',
-      label: `${account.isDefault ? '●' : '○'} ${safeText(account.label)}`,
+      label: `${account.isDefault ? statusMark('on').char : statusMark('off').char} ${safeText(account.label)}`,
       detail: `${HEALTH[account.state.health] ?? HEALTH.unknown}${session?.accountId === account.id ? ` · ${this.compact ? 'current' : 'this session'}` : ''}`,
       tone: HEALTH_TONE[account.state.health] ?? 'dim',
       searchText: `${account.label} ${account.state.identity ?? ''} ${HEALTH[account.state.health] ?? ''}`

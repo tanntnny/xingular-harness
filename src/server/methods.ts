@@ -10,6 +10,8 @@ import * as capabilities from '../capabilities/api'
 import { loadRun as loadCapabilitySnapshot } from '../capabilities/runSnapshot'
 import { capabilitySet } from '../capabilities/runSnapshot'
 import type { Harness } from '../harness'
+import { PACKAGE_VERSION } from '../core/version'
+import { checkForUpdate, findPackageRoot } from '../update/check'
 import type { CallerContext } from '../core/caller'
 import * as plugins from '../plugins/api'
 import { BUILTIN_PLUGIN_REGISTRY } from '../plugins/builtin'
@@ -22,6 +24,8 @@ import { continuationOf } from '../sessions/continuation'
 import * as control from '../sessions/control'
 import { listCommands } from '../commands/list'
 import { selectHistory } from '../sessions/history'
+import { endSession, pauseSession } from '../sessions/sessionControl'
+import { sessionStatuses } from '../sessions/sessionStatus'
 import { runsSince } from '../sessions/runIndex'
 import { findRun, listRuns, loadRun, pendingDecisions, readEvents, runFamily, snapshot } from '../sessions/runStore'
 import type { SubagentInput } from '../sessions/subagents'
@@ -32,12 +36,14 @@ import { todoOf } from '../tools/todo'
 import { dispatch } from '../tools/dispatch'
 import * as components from '../variant/components'
 import { materialise, type VariantChoice } from '../variant/materialise'
-import { seedVariant } from '../variant/seed'
+import { ALL_PRESET_IDS, parsePresetId, PRESET_IDS, PRESETS, resolvePreset } from '../presets/presets'
+import { seedPresetVariants, seedVariant } from '../variant/seed'
 import * as variants from '../variant/store'
 import { PI_SURFACE, type Variant } from '../variant/surface'
 import { applyEdit, autotrigger, VariantError, validate } from '../variant/variant'
 import { optional, text, type Params } from './params'
 import type { Handler } from './rpc'
+import { filesMethods } from '../files/methods'
 const questionAnswer = (value: unknown): { selected: string[]; text?: string; notes?: Record<string, string> } => {
   const answer = value && typeof value === 'object' && !Array.isArray(value) ? value as Params : {}
   return {
@@ -94,6 +100,22 @@ export function methods(harness: Harness): Record<string, Handler> {
       return harness.open(requested, Array.isArray(params.agentIds) ? params.agentIds : [])
     },
     'harness.rebuildIndex': () => harness.rebuildIndex(),
+    // Read-only: whether npm has a newer version on this package's channel. Installing stays a person's
+    // action in their own terminal (`/update`, `xagent update`), so there is no install method.
+    'update.status': (params: Params) => checkForUpdate({
+      version: PACKAGE_VERSION, stateDir: harness.stateDir, packageRoot: findPackageRoot(), fresh: params.fresh === true
+    }),
+
+    // Personal shells are host-backed person actions, not model tools.
+    'personalShell.status': () => harness.personalShells.status(),
+    'personalShell.create': (params: Params) => harness.personalShells.create(params as any),
+    'personalShell.attach': (params: Params) => harness.personalShells.attach(text(params, 'id'), params.cursor ?? null),
+    'personalShell.write': (params: Params) => harness.personalShells.write(text(params, 'id'), params.data),
+    'personalShell.resize': (params: Params) => harness.personalShells.resize(text(params, 'id'), params as any),
+    'personalShell.close': (params: Params) => harness.personalShells.close(text(params, 'id')),
+
+    // A person's file browsing of a project: a host action, never a model tool, and paths stay inside the project.
+    ...filesMethods(root),
 
     // ---- Accounts --------------------------------------------------------------------------------
     'accounts.list': () => accounts.overview(),
@@ -121,6 +143,7 @@ export function methods(harness: Harness): Record<string, Handler> {
     'accounts.signOut': (params: Params) => accounts.signOut(text(params, 'accountId')),
     'accounts.providers': () => accounts.providers(),
     'accounts.models': (params: Params) => accounts.models(optional(params, 'accountId')),
+    'accounts.defaultModel': (params: Params) => accounts.defaultModel(optional(params, 'accountId')),
     'accounts.selection': (params: Params) => accounts.selection(text(params, 'accountId')),
     'accounts.select': (params: Params) => accounts.select(text(params, 'accountId'), {
       ...(typeof params.model === 'string' ? { model: params.model } : {}),
@@ -129,12 +152,39 @@ export function methods(harness: Harness): Record<string, Handler> {
     'accounts.authentication': () => summaryAuthentication(accounts.dir),
     'accounts.status': (params: Params) => accounts.status(optional(params, 'accountId')),
 
+    // ---- Shared reply work-slice settings --------------------------------------------------------
+    'workSlice.settings.get': () => harness.workSliceSettings.read(),
+    'workSlice.settings.update': (params: Params) => harness.workSliceSettings.update(params.maxCompactions),
+
     // ---- Standing approvals ----------------------------------------------------------------------
     'approvals.get': () => approvals.read(),
     'approvals.setAuto': (params: Params) => approvals.setAuto(text(params, 'key'), params.on === true),
+    'approvals.setOutsideWorkspace': (params: Params) => approvals.setOutsideWorkspace(params.on === true),
+    'approvals.setToolGroup': (params: Params) => {
+      const group = text(params, 'group')
+      if (!/^[a-z][a-z0-9-]*$/.test(group)) throw invalid('A valid tool group is required.')
+      return params.on === true ? approvals.allowTool(text(params, 'key'), `group:${group}`) : approvals.revokeTool(text(params, 'key'), `group:${group}`)
+    },
     'approvals.remember': (params: Params) => approvals.remember(text(params, 'sessionId'), text(params, 'target')),
     'approvals.forget': (params: Params) => approvals.forget(text(params, 'sessionId'), text(params, 'target')),
     'approvals.forgetSession': (params: Params) => approvals.forgetSession(text(params, 'sessionId')),
+
+    // ---- Presets: domain profiles (chat, workbench, code; office is legacy) -----------------
+    'presets.list': () => PRESET_IDS.map((id) => PRESETS[id]),
+    'presets.get': (params: Params) => resolvePreset(optional(params, 'preset')),
+    'presets.seed': (params: Params) => {
+      const requested = optional(params, 'preset')
+      if (requested) {
+        const preset = parsePresetId(requested)
+        if (!variants.head(root(), preset)) {
+          variants.seed(root(), preset, seedVariant(root(), { agentId: preset }), `Initial ${preset} preset variant`)
+          variantsChanged(preset)
+        }
+      } else {
+        seedPresetVariants(root())
+      }
+      return { seeded: Object.fromEntries(ALL_PRESET_IDS.map((preset) => [preset, variants.head(root(), preset)?.fingerprint ?? ''])) }
+    },
 
     // ---- Variants: the eight components that shape an agent ---------------------------------
     'variants.surface': () => PI_SURFACE,
@@ -232,12 +282,28 @@ export function methods(harness: Harness): Record<string, Handler> {
     },
     // The component library (skills, rules and prompts kept as files), and adding one to a variant.
     'variants.components': () => components.list(root()),
+    'variants.readComponent': (params: Params) => components.read(root(), text(params, 'id')),
+    'variants.createComponent': (params: Params) => components.create(root(), text(params, 'kind') as components.ComponentKind, text(params, 'name')),
     'variants.importComponents': (params: Params) => components.importItems(root(), (optional(params, 'kind') ?? 'skills') as components.ComponentKind, Array.isArray(params.items) ? params.items : []),
     'variants.addComponent': (params: Params) => {
       const scope = text(params, 'scope')
       const base = params.variant !== undefined ? variantOf(params.variant) : variants.headVariant(root(), scope)?.variant ?? {}
       const variant = components.addToVariant(root(), base, text(params, 'id'))
       return { variant, ...check(variant) }
+    },
+    'variants.installComponent': (params: Params) => {
+      const scope = text(params, 'scope')
+      const id = text(params, 'id')
+      const current = variants.headVariant(root(), scope)
+      if (!current) throw invalid('This scope has no saved variant.')
+      const item = components.list(root()).find(candidate => candidate.id === id)
+      if (!item) throw invalid('That component is no longer in the library.')
+      if (item.kind === 'prompts') throw invalid('Prompts stay in the library and cannot be added to a variant.')
+      if (components.isInVariant(root(), current.variant, id)) return { fingerprint: current.fingerprint, alreadyPresent: true }
+      const variant = components.addToVariant(root(), current.variant, id)
+      const record = variants.commit(root(), scope, variant, { kind: 'edit', note: `Added library component ${id}`, components: [id] })
+      variantsChanged(scope)
+      return { fingerprint: record.fingerprint, alreadyPresent: false }
     },
     'variants.materialise': (params: Params) => {
       const built = materialise(root(), params.variant as VariantChoice, { trust: harness.trust })
@@ -322,9 +388,10 @@ export function methods(harness: Harness): Record<string, Handler> {
     },
     // A message the person sends into a live reply. It reaches the model after the current step;
     // `message.steered` marks the moment, and a message the run never takes is reported by its end.
+    // A hidden steer is the harness's own text, saved as a hidden message instead (ADR-0089).
     'runs.steer': async (params: Params) => {
       const runId = text(params, 'runId')
-      await runs.steer(runId, text(params, 'text'))
+      await runs.steer(runId, text(params, 'text'), params.hidden === true ? { hidden: true } : undefined)
       return { runId }
     },
     // What the application reports into a live run, and an approval it asks a person for.
@@ -359,9 +426,19 @@ export function methods(harness: Harness): Record<string, Handler> {
     // Live sessions (ADR-0083): Pi sessions kept open between the runs of a conversation.
     'sessions.live': () => ({ sessions: sessions.liveSessions() }),
     'sessions.close': (params: Params) => sessions.closeLive(text(params, 'sessionId')),
-    'sessions.followUp': (params: Params) => sessions.followUp(text(params, 'sessionId'), text(params, 'text')),
+    // Where each saved history stands, for a session list: working, waiting, paused, failed or idle. Paused is a
+    // run a person interrupted; `sessions.run { continueFrom }` continues it.
+    'sessions.status': (params: Params) => {
+      if (!Array.isArray(params.nativeSessionIds) || !params.nativeSessionIds.every((id: unknown) => typeof id === 'string')) throw invalid('nativeSessionIds must be an array of strings.')
+      return { sessions: sessionStatuses({ root: root(), nativeSessionIds: params.nativeSessionIds, live: sessions.liveSessions(), sessionDir: optional(params, 'sessionDir') }) }
+    },
+    'sessions.pause': (params: Params) => pauseSession({ runs, sessions, terminals }, text(params, 'sessionId')),
+    'sessions.end': (params: Params) => endSession({ runs, sessions, terminals }, text(params, 'sessionId')),
+    'sessions.followUp': (params: Params) => sessions.followUp(text(params, 'sessionId'), text(params, 'text'), params.context),
     // Remote control of a host's live session from a phone (page 15). These are host calls: starting a
     // pairing and allowing a device are decisions of the person at the host's screen (INV-RC-7).
+    'sessions.share.grant': (params: Params) => harness.sessionSharing.grant(text(params, 'sessionId')),
+    'sessions.share.stop': (params: Params) => harness.sessionSharing.stop(text(params, 'id')),
     'sessions.remoteControl.status': (params: Params) => remoteOf(text(params, 'sessionId')).status(),
     'sessions.remoteControl.status.wait': (params: Params) => remoteOf(text(params, 'sessionId')).waitStatus(params.revision as number | undefined),
     'sessions.remoteControl.start': (params: Params) => {
@@ -396,7 +473,7 @@ export function methods(harness: Harness): Record<string, Handler> {
 
     // ---- Terminal sessions -------------------------------------------------------------------------
     'terminal.prepare': (params: Params) => terminals.prepare(params as TerminalPrepareInput),
-    'terminal.send': (params: Params) => terminals.send({ sessionId: text(params, 'sessionId'), runId: optional(params, 'runId'), text: text(params, 'text') }),
+    'terminal.send': (params: Params) => terminals.send({ sessionId: text(params, 'sessionId'), runId: optional(params, 'runId'), text: text(params, 'text'), context: params.context }),
     'terminal.input': (params: Params) => terminals.input(text(params, 'sessionId'), typeof params.data === 'string' ? params.data : ''),
     'terminal.state': (params: Params) => terminals.state(text(params, 'sessionId')),
     'terminal.dispose': (params: Params) => terminals.dispose(text(params, 'sessionId')),

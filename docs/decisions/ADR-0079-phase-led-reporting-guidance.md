@@ -3,7 +3,7 @@ id: ADR-0079
 title: Phase-led flexible reporting guidance
 status: accepted
 created: 2026-11-02
-updated: 2026-11-02
+updated: 2026-11-14
 amends: ADR-0076 (report phases, reader context, verification honesty, subagent reports and headings)
 related:
   - ADR-0076
@@ -14,6 +14,13 @@ related:
 > Amends [ADR-0076](ADR-0076-codex-final-answer-verbatim.md): keep its self-contained, outcome-first
 > report and flexible structure, while strengthening the reader, evidence, heading and subagent
 > guidance based on [STUDY-0009](../study/STUDY-0009-claude-code-reporting.md).
+
+> **Amended (2026-11-14):** the next step is the next move the work surfaced — a command to run, a
+> screen or button to check, a test to try, a review to give, or what a blocker leaves out of reach —
+> named exactly, with what it would show and a question about which move the person wants, in the
+> reply's prose and without a heading of its own. With no such move the reply says the work is done
+> and stops. This replaces the blocker-only wording of the 2.3.21 release and keeps the ban on
+> filler endings.
 
 ## Context
 

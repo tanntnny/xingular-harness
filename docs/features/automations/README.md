@@ -22,6 +22,15 @@ The first-party `lessons` plugin is off by default. When enabled, a qualifying c
 run may trigger a bounded reflection that keeps a general lesson in the Wiki. Reflection runs with
 read-only file tools and cannot ask a person or act outside its allowed workspace.
 
+## Background commands
+
+The `monitor` tool starts a command in the background for a long task: a dev server, a build, a test
+suite, a deploy, or a check that polls until something is true. The agent chooses a mode. In *notify*
+mode the call returns at once and the lines it asked for arrive between its steps, as untrusted
+data. In *wait* mode the agent pauses, uses no model request, and carries on when the command ends, a
+line matches or the time limit passes. A monitor runs in the same sandbox as Bash and ends when the
+reply that started it ends. See [ADR-0097](../../decisions/ADR-0097-monitor-tool.md).
+
 ## Plugin hooks
 
 Trusted hooks can listen for supported events such as a saved Wiki page or an ended run. Hooks run

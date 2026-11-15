@@ -23,9 +23,9 @@ export interface NoteSource {
   app?: NoteApp | null
 }
 
-/** A desktop app window a note was captured in: attached through its DevTools port, or a page bridge. */
+/** The page a note was captured in: a page that loaded the page bridge script. */
 export interface NoteApp {
-  kind: 'cdp' | 'bridge'
+  kind: 'bridge'
   name: string
 }
 
@@ -143,8 +143,9 @@ export function validateAppUrl(value: unknown): string {
 function validateApp(app: unknown): NoteApp | null {
   if (app == null) return null
   const value = app as Record<string, unknown>
-  if (value.kind !== 'cdp' && value.kind !== 'bridge') throw invalid('A note app is attached through cdp or a bridge.')
-  return { kind: value.kind, name: bounded(value.name, 200, true, 'app name') }
+  // `cdp` was a capture target until ADR-0108; journals written then still read back.
+  if (value.kind !== 'cdp' && value.kind !== 'bridge') throw invalid('A note app is attached through a page bridge.')
+  return { kind: 'bridge', name: bounded(value.name, 200, true, 'app name') }
 }
 
 function validateSource(source: unknown): NoteSource {
@@ -496,3 +497,50 @@ export function markSent(root: string, ids: readonly string[], sessionId: string
     return save(root, note, 'deliver')
   })
 }
+
+/** Moves sent notes of a discarded fix back to `pending` so the person can refine or resend them. */
+export function requeueSent(root: string, ids: readonly string[], sessionId: string): Note[] {
+  const session = safeId(sessionId)
+  const result: Note[] = []
+  for (const rawId of new Set(ids)) {
+    let note: Note
+    try {
+      note = current(root, rawId, undefined)
+    } catch {
+      continue
+    }
+    if (note.status === 'resolved') note.status = 'open'
+    if (!note.grants.some((grant) => grant.principal.sessionId === session)) {
+      note.grants.push({ principal: { sessionId: session }, grantedAt: now() })
+    }
+    note.delivery = {
+      state: 'pending',
+      sessionId: session,
+      queuedAt: note.delivery?.queuedAt ?? now()
+    }
+    result.push(save(root, note, 'pending'))
+  }
+  return result
+}
+
+/** Resolves a batch of notes after the person applies the agent's fix. */
+export function resolveMany(root: string, ids: readonly string[]): Note[] {
+  const result: Note[] = []
+  for (const rawId of new Set(ids)) {
+    let note: Note
+    try {
+      note = current(root, rawId, undefined)
+    } catch {
+      continue
+    }
+    if (note.status === 'resolved' && !note.delivery) {
+      result.push(note)
+      continue
+    }
+    note.status = 'resolved'
+    note.delivery = null
+    result.push(save(root, note, 'update'))
+  }
+  return result
+}
+

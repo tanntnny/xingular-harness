@@ -75,7 +75,7 @@ export class BrowserControl {
         }
         if (!['skill', 'tool', 'command', 'instruction'].includes(entry.kind)) continue
         if ((entry.kind === 'command' || entry.kind === 'instruction') && !entry.path) continue
-        const section = entry.kind === 'skill' ? 'skills' : entry.kind === 'tool' ? 'tools' : 'library'
+        const section = entry.kind === 'skill' ? 'skills' : entry.kind === 'tool' ? 'tools' : 'prompt'
         add({ id: `contribution:${entry.id}`, section, name: entry.name, description: entry.description,
           owner: plugin.title, origin: plugin.source, pluginId: plugin.id, contributionId: entry.id,
           path: entry.path ?? undefined, scope: entry.scope, status: entry.state === 'off' ? 'Disabled' : entry.state === 'untrusted' ? 'Needs trust' : 'Enabled for future sessions',
@@ -86,7 +86,7 @@ export class BrowserControl {
       const added = Boolean(latest && library.isInVariant(root, latest.variant, item.id))
       const existing = items.find(existing => existing.path === item.path)
       if (existing) { existing.componentId = item.id; existing.added = added; continue }
-      add({ id: `library:${item.id}`, section: item.kind === 'skills' ? 'skills' : 'library', name: item.name,
+      add({ id: `library:${item.id}`, section: item.kind === 'skills' ? 'skills' : 'prompt', name: item.name,
         description: item.description, owner: 'Reusable library', origin: item.builtin ? 'Built-in library' : 'Local library', path: item.path,
         componentId: item.id, added, status: added ? 'Saved in latest variant' : 'Library only', read: true })
     }
@@ -163,6 +163,15 @@ export class BrowserControl {
     if (lstatSync(folder).isSymbolicLink()) throw invalid('Choose a regular skill folder.')
     visit(folder)
     library.importItems(this.options.root, 'skills', [{ name: basename(folder), files }])
+  }
+
+  importDocument(input: string, kind: 'prompts' | 'rules'): void {
+    if (kind !== 'prompts' && kind !== 'rules') throw invalid('Choose a prompt or rule.')
+    const file = resolve(this.options.cwd, input)
+    if (!file.toLowerCase().endsWith('.md')) throw invalid('Choose a Markdown file.')
+    const content = readText(file)
+    const name = basename(file).replace(/\.md$/i, '')
+    library.importItems(this.options.root, kind, [{ name, files: [{ path: 'CONTENT.md', content, encoding: 'utf8' }] }])
   }
 
   async connection(action: string, params: Record<string, unknown>): Promise<unknown> {

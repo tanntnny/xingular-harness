@@ -14,6 +14,6 @@ node-compile-cache/
 test-results/
 
 # Local scratch: release/report artifacts and native build output
-artifacts/
+/artifacts/
 .tmp/
 native/computer/.build/

@@ -68,7 +68,7 @@ describe('the accounts menu, without a terminal', () => {
       defaults: { pi: 'a1' }
     }
     const rows = accountRows(overview, { accountId: 'a2', label: 'Spare' } satisfies SessionAccount)
-    expect(rows.map((row) => row.label)).toEqual(['1. ● Main · Limit reached', '2. ○ Spare · Not checked · this session'])
+    expect(rows.map((row) => row.label)).toEqual(['1. ✓ Main · Limit reached', '2. ○ Spare · Not checked · this session'])
     expect(rows[1].account.id).toBe('a2')
   })
 

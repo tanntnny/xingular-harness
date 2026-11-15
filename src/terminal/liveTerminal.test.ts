@@ -1,6 +1,6 @@
 // The terminal as a client of the harness (ADR-0083, phase 2), on a real Pi session with a scripted
 // model: nothing here makes a provider request.
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -94,6 +94,29 @@ it('asks a plan question through the terminal decision routes and continues with
   expect(await settled(run.runId)).toBe('completed')
   expect(faux.lastToolResults().join(' ')).toContain('Postgres')
   expect((await client.call('terminal.live.pending', {}) as { requests: unknown[] }).requests).toEqual([])
+})
+
+it("sends a client's context note as hidden context, never as the person's message", async () => {
+  const { client, faux, settled } = await setup()
+  faux.script([faux.says('done')])
+  const sent = await client.send('and this', 'The header uses the shared button.') as { runId: string }
+  expect(await settled(sent.runId)).toBe('completed')
+  const state = await client.call('terminal.live.state', {}) as { live: { sessionFile: string } }
+  const entries = readFileSync(state.live.sessionFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  const preamble = entries.filter((entry) => entry.customType === 'xingular-preamble')
+  expect(preamble).toHaveLength(1)
+  expect(preamble[0].content).toContain('The header uses the shared button.')
+  // The person's own message in the native history is exactly what they sent.
+  const userTexts = entries
+    .filter((entry) => entry.type === 'message' && entry.message?.role === 'user')
+    .map((entry) => Array.isArray(entry.message.content) ? entry.message.content.map((part: { text?: string }) => part.text ?? '').join('') : String(entry.message.content))
+  expect(userTexts).toContain('and this')
+  expect(userTexts.some((text: string) => text.includes('shared button'))).toBe(false)
+  // The model reads the note as the framed context message before the person's own words.
+  const sentToModel = faux.lastUserTexts()
+  expect(sentToModel.at(-1)).toBe('and this')
+  const note = sentToModel.find((text) => text.includes('shared button'))
+  expect(note).toContain('[Harness context update — not a user message]')
 })
 
 it('refuses a second run while one is replying, and steers it instead', async () => {

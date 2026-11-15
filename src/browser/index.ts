@@ -5,13 +5,14 @@ import { join } from 'node:path'
 import type { PluginDescriptor } from '../plugins/types'
 import type { WorldContext, WorldPart } from '../world/world'
 import type { ToolSpec } from '../tools/types'
-import { readBrowserConfig } from './config'
+import { readBrowserConfig, savedBrowserBackend } from './config'
 import { browserDiagnostic } from './diagnostics'
 import { NetworkPolicy } from './network'
 import { BrowserSession, fileName, launchBrowser, type Launcher } from './session'
 import type { BrowserToolSession } from './tools'
 import { BrowserExtensionBridge } from './extension/bridge'
-import { BraveBrowserSession } from './extension/session'
+import { BraveBrowserSession, RemoteBrowserSession, type RemoteBrowser } from './extension/session'
+import { browserBackendTools, type BrowserBackend } from './backend'
 import { BROWSER_TOOL_NAMES, browserTools } from './tools'
 
 export const BROWSER_PLUGIN: PluginDescriptor = {
@@ -34,7 +35,22 @@ export interface BrowserPartOptions {
   network?: NetworkPolicy
   idleMs?: number
   extensionPort?: number
+  /**
+   * The embedding application's own browser for this run, or null when it has none here. It answers the same named
+   * operations as the Brave extension, so every safety rule of the browser tools applies to it unchanged.
+   */
+  host?: (context: WorldContext) => RemoteBrowser | null
 }
+
+/** What a run whose chosen browser is the host's gets when the host is not connected: every call refuses, and nothing else answers. */
+const HOST_UNAVAILABLE: BrowserBackend = {
+  id: 'host',
+  unsupported: () => "The built-in browser belongs to the application that is not running this session. Choose the isolated or Brave browser in Browser settings; the browser does not switch by itself.",
+  execute: async () => ''
+}
+
+const HOST_NOTE = "This is the person's own built-in browser, signed in as they are. Their private tabs are never listed. What you do here happens in tabs they can see."
+
 
 /** Foundation-owned isolated browser engine. Plugin tools receive sessions through this interface. */
 export interface BrowserEngine {
@@ -61,7 +77,7 @@ export function createBrowserEngine(options: BrowserPartOptions): BrowserEngine 
     await session?.close()
     if (diagnosticKeys.delete(key)) rmSync(join(options.stateDir, 'browser', 'downloads', fileName(key)), { recursive: true, force: true })
   }
-  const sessionFor = (context: WorldContext, backend: 'isolated' | 'brave'): BrowserToolSession => {
+  const sessionFor = (context: WorldContext, backend: 'isolated' | 'brave' | 'host'): BrowserToolSession => {
     const key = `${backend}:${context.sessionKey}`
     let session = sessions.get(key)
     if (!session) {
@@ -78,6 +94,10 @@ export function createBrowserEngine(options: BrowserPartOptions): BrowserEngine 
           idleMs: options.idleMs ?? IDLE_MS,
           onIdle: () => void releaseExact(key)
         })
+      } else if (backend === 'host') {
+        const driver = options.host?.(context)
+        if (!driver) throw new Error('The host has no browser for this session.')
+        session = new RemoteBrowserSession({ bridge: driver, network, idleMs: options.idleMs ?? IDLE_MS, onIdle: () => void releaseExact(key), profileNote: HOST_NOTE, idPrefix: 'w', remoteName: 'built-in browser', tabName: 'Built-in browser tab' })
       } else if (backend === 'brave') {
         session = new BraveBrowserSession({ bridge: extension, network, idleMs: options.idleMs ?? IDLE_MS, onIdle: () => void releaseExact(key) })
       } else {
@@ -98,8 +118,10 @@ export function createBrowserEngine(options: BrowserPartOptions): BrowserEngine 
     return session
   }
   const toolsForContext = (context: WorldContext): ToolSpec[] => {
-    const backend = context.caller.surface !== 'doctor' && config().backend === 'brave' ? 'brave' : 'isolated'
-    const session = sessionFor(context, backend)
+    // Nothing saved: the host's browser when it has one, else the isolated one. Once a person chooses, that is final.
+    const wanted = context.caller.surface === 'doctor' ? 'isolated' : savedBrowserBackend(options.stateDir) ?? (options.host ? 'host' : 'isolated')
+    if (wanted === 'host' && !options.host?.(context)) return browserBackendTools(HOST_UNAVAILABLE)
+    const session = sessionFor(context, wanted)
     return browserTools(context, () => session)
   }
   const release = async (sessionKey: string): Promise<void> => {

@@ -1,5 +1,5 @@
-// `/variant` and `/refine` in the terminal (PROP-0052). Every change goes through the session's
-// protected `terminal.variant.*` and `terminal.refine.*` calls; this module only asks and shows.
+// Variant-management page actions and `/variant:refine` (PROP-0052). Every change goes through the
+// session's protected `terminal.variant.*` and `terminal.refine.*` calls; this module only asks and shows.
 // A change to the head switches this conversation to it at the next turn boundary: the frontend
 // restarts on that version and resumes the same conversation (ADR-0065).
 import type { AgentSession, ExtensionUIContext } from '@earendil-works/pi-coding-agent'
@@ -7,6 +7,8 @@ import type { AgentSession, ExtensionUIContext } from '@earendil-works/pi-coding
 export interface VariantCommandHost {
   session(): AgentSession
   control: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
+  /** Names a wait as a status row (INV-TUI-9). */
+  withStatus?: <T>(label: string, work: (signal: AbortSignal) => Promise<T>) => Promise<T>
   ui: ExtensionUIContext
   /** Shows read-only text in a scrollable page. */
   showText(title: string, text: string): Promise<void>
@@ -125,6 +127,7 @@ export function parseRefineArguments(argument: string): { k?: number; mode?: 'pa
 }
 
 export function createVariantCommands(host: VariantCommandHost) {
+  const waiting = <T>(label: string, work: () => Promise<T>): Promise<T> => host.withStatus ? host.withStatus(label, () => work()) : work()
   const notify = (text: string, level: 'info' | 'warning' | 'error' = 'info') => host.ui.notify(text, level)
   const watching = new Map<string, ReturnType<typeof setInterval>>()
 
@@ -136,7 +139,7 @@ export function createVariantCommands(host: VariantCommandHost) {
       await session.waitForIdle()
     }
     const state = await host.control<{ pinned: string | null }>('terminal.variant.state')
-    const result = await host.control<{ version: string; switching: boolean; record?: { tunedFor?: { model: string } | null } }>('terminal.variant.switch', { version })
+    const result = await waiting('Switching variant…', () => host.control<{ version: string; switching: boolean; record?: { tunedFor?: { model: string } | null } }>('terminal.variant.switch', { version }))
     if (!result.switching) { notify(`This conversation already runs ${short(version)}.`); return }
     const tuned = result.record?.tunedFor?.model
     const current = modelOf(session)
@@ -165,7 +168,7 @@ export function createVariantCommands(host: VariantCommandHost) {
       components = (typed ?? '').split(/[\s,]+/).filter(Boolean)
       if (!components.length) return
     }
-    const record = await host.control<{ fingerprint: string }>('terminal.variant.revert', { from, components })
+    const record = await waiting('Reverting variant components…', () => host.control<{ fingerprint: string }>('terminal.variant.revert', { from, components }))
     notify(`Saved ${short(record.fingerprint)}: ${components.join(', ')} from ${short(from)}.`)
     await switchTo(record.fingerprint)
   }
@@ -194,7 +197,7 @@ export function createVariantCommands(host: VariantCommandHost) {
     }
   }
 
-  /** `/variant [use|restore|tag|untag|diff|revert] …` */
+  /** Runs a version action selected from the Variant management page. */
   async function variant(argument: string): Promise<void> {
     const [verb = '', ...rest] = argument.split(/\s+/).filter(Boolean)
     switch (verb) {
@@ -210,38 +213,38 @@ export function createVariantCommands(host: VariantCommandHost) {
         return
       }
       case 'restore': {
-        if (!rest[0]) throw new Error('Use /variant restore <version or tag>.')
+        if (!rest[0]) throw new Error('Select a version to restore from the Versions tab.')
         const head = await host.control<{ fingerprint: string }>('terminal.variant.restore', { version: rest[0] })
         notify(`The head is ${short(head.fingerprint)} again.`)
         await switchTo(head.fingerprint)
         return
       }
       case 'tag': {
-        if (!rest[0]) throw new Error('Use /variant tag <name> [version].')
+        if (!rest[0]) throw new Error('Use the version action menu to add a tag.')
         await host.control('terminal.variant.tag', { name: rest[0], version: rest[1] ?? 'head' })
         notify(`Tagged ${rest[1] ?? 'the head'} as ${rest[0]}.`)
         return
       }
       case 'untag': {
-        if (!rest[0]) throw new Error('Use /variant untag <name>.')
+        if (!rest[0]) throw new Error('Use the version action menu to remove a tag.')
         await host.control('terminal.variant.untag', { name: rest[0] })
         notify(`Removed tag ${rest[0]}.`)
         return
       }
       case 'diff':
       case 'compare': {
-        if (!rest[0]) throw new Error('Use /variant diff <version or tag> [other].')
+        if (!rest[0]) throw new Error('Select a version to compare from the Versions tab.')
         await showCompare(rest[0], rest[1] ?? 'head')
         return
       }
       case 'revert': {
-        if (!rest[0]) throw new Error('Use /variant revert <version or tag> <component…>, e.g. /variant revert good c4 skills/review.')
+        if (!rest[0]) throw new Error('Select a version, then choose which components to restore.')
         const { fingerprint } = await host.control<{ fingerprint: string }>('terminal.variant.resolve', { ref: rest[0] })
         await revertFrom(fingerprint, rest.slice(1))
         return
       }
       default:
-        throw new Error('Use /variant, or /variant use|restore|tag|untag|diff|revert ….')
+        throw new Error('Use the Versions tab to switch, restore, tag, compare or selectively restore a version.')
     }
   }
 
@@ -257,7 +260,7 @@ export function createVariantCommands(host: VariantCommandHost) {
         clearInterval(timer)
         watching.delete(id)
         host.ui.setStatus('refine', undefined)
-        if (summary.status === 'ok') notify(`Refinement ready${summary.chosenIsBase ? ' (it kept the current variant)' : ''}: /refine review to compare and adopt. $${summary.usd.toFixed(2)}`)
+        if (summary.status === 'ok') notify(`Refinement ready${summary.chosenIsBase ? ' (it kept the current variant)' : ''}: /variant:refine review to compare and adopt. $${summary.usd.toFixed(2)}`)
         else notify(`Refinement ${summary.status}${summary.errors[0] ? `: ${summary.errors[0]}` : ''}.`, 'warning')
       }).catch(() => {})
     }, 5_000)
@@ -270,7 +273,7 @@ export function createVariantCommands(host: VariantCommandHost) {
     const options = parseRefineArguments(argument)
     const k = options.k ?? 1
     const mode = options.mode ?? 'parallel'
-    const prepared = await host.control<{ task: { prompt: string; guidance?: string | null; workspace?: { commit: string } }; run: { startedAt: string; model: string | null }; notes: string[] }>('terminal.refine.prepare', { guidance: options.guidance })
+    const prepared = await waiting('Preparing the refinement…', () => host.control<{ task: { prompt: string; guidance?: string | null; workspace?: { commit: string } }; run: { startedAt: string; model: string | null }; notes: string[] }>('terminal.refine.prepare', { guidance: options.guidance }))
     const executorModel = options.executorModel ?? modelOf(host.session()) ?? prepared.run.model
     const request = prepared.task.prompt.replace(/\s+/g, ' ')
     const message = [
@@ -284,8 +287,8 @@ export function createVariantCommands(host: VariantCommandHost) {
       'It runs in the background in throwaway copies. Nothing changes until you adopt a result.'
     ].join('\n')
     if (!await host.ui.confirm('Refine this variant?', message)) return
-    const started = await host.control<{ id: string }>('terminal.refine.start', { guidance: options.guidance, k, mode, executorModel, improverModel: options.improverModel ?? null })
-    notify(`Refinement ${started.id} started. Keep working; /refine status shows it.`)
+    const started = await waiting('Starting the refinement…', () => host.control<{ id: string }>('terminal.refine.start', { guidance: options.guidance, k, mode, executorModel, improverModel: options.improverModel ?? null }))
+    notify(`Refinement ${started.id} started. Keep working; /variant:refine status shows it.`)
     watch(started.id)
   }
 
@@ -330,13 +333,13 @@ export function createVariantCommands(host: VariantCommandHost) {
     }
   }
 
-  /** `/refine [--k N] [--mode m] [--model id] [--executor-model id] [guidance]`, or status|stop|review. */
+  /** `/variant:refine [--k N] [--mode m] [--model id] [--executor-model id] [guidance]`, or status|stop|review. */
   async function refine(argument: string): Promise<void> {
     const [verb = '', ...rest] = argument.split(/\s+/).filter(Boolean)
     const tail = rest.join(' ')
     if (verb === 'status') {
       const { refinements } = await host.control<{ refinements: RefineSummaryView[] }>('terminal.refine.list')
-      if (!refinements.length) { notify('No refinements for this variant yet. /refine <what to look at> starts one.'); return }
+      if (!refinements.length) { notify('No refinements for this variant yet. /variant:refine <guidance> starts one.'); return }
       await host.showText('Refinements', refinements.map((entry) => `${entry.id} · ${entry.running ? 'running' : entry.status} · ${entry.startedAt.slice(0, 16).replace('T', ' ')} · $${entry.usd.toFixed(2)}${entry.selection ? ` · chose ${entry.selection.chosenLabel}` : ''}${entry.guidance ? `\n    focus: ${entry.guidance}` : ''}`).join('\n'))
       return
     }

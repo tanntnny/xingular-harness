@@ -21,6 +21,7 @@ export interface SeenPermissions {
 export interface DesktopConfig {
   approvedApps: ApprovedApp[]
   seen: SeenPermissions | null
+  alwaysAllow: boolean
 }
 
 export const configPath = (stateDir: string): string => join(stateDir, 'desktop.json')
@@ -39,7 +40,8 @@ export function readDesktopConfig(stateDir: string): DesktopConfig {
       const app = item as Partial<ApprovedApp> | null
       return app && isBundleId(app.bundleId) ? [{ bundleId: app.bundleId, name: typeof app.name === 'string' ? app.name.slice(0, 200) : app.bundleId, approvedAt: typeof app.approvedAt === 'string' ? app.approvedAt : '' }] : []
     }),
-    seen: seen && typeof seen.at === 'string' ? { at: seen.at, accessibility: state(seen.accessibility), screenRecording: state(seen.screenRecording) } : null
+    seen: seen && typeof seen.at === 'string' ? { at: seen.at, accessibility: state(seen.accessibility), screenRecording: state(seen.screenRecording) } : null,
+    alwaysAllow: saved.alwaysAllow === true
   }
 }
 
@@ -62,4 +64,8 @@ export function revokeApp(stateDir: string, bundleId: string): DesktopConfig {
 
 export function recordPermissions(stateDir: string, seen: SeenPermissions): DesktopConfig {
   return write(stateDir, { ...readDesktopConfig(stateDir), seen })
+}
+
+export function setAlwaysAllow(stateDir: string, alwaysAllow: boolean): DesktopConfig {
+  return write(stateDir, { ...readDesktopConfig(stateDir), alwaysAllow })
 }

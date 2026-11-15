@@ -10,7 +10,7 @@ function cli() {
   const home = mkdtempSync(join(tmpdir(), 'desktop-cli-'))
   const out: string[] = []
   const stateDir = join(home, '.xagent', 'state')
-  const run = (...args: string[]) => runDesktopCli(args, { home, write: (text) => void out.push(text), status: async (dir) => ({ available: true, version: '1.2.0', reason: null, permissions: { at: 't', accessibility: 'denied', screenRecording: 'granted' }, approvedApps: readDesktopConfig(dir).approvedApps }) })
+  const run = (...args: string[]) => runDesktopCli(args, { home, write: (text) => void out.push(text), status: async (dir) => ({ available: true, version: '1.2.0', reason: null, permissions: { at: 't', accessibility: 'denied', screenRecording: 'granted' }, approvedApps: readDesktopConfig(dir).approvedApps, alwaysAllow: readDesktopConfig(dir).alwaysAllow }) })
   return { run, out, text: () => out.join(''), stateDir }
 }
 
@@ -20,6 +20,7 @@ describe('xagent desktop', () => {
     expect(await run('status')).toBe(0)
     expect(text()).toContain('1.2.0 runs')
     expect(text()).toContain('Accessibility:   denied')
+    expect(text()).toContain('Always allow:    disabled')
     expect(text()).toContain('System Settings')
     expect(text()).toContain('none')
   })
@@ -39,6 +40,17 @@ describe('xagent desktop', () => {
     expect(text()).toContain('terminal runs commands')
     expect(await run('approve', 'not a bundle id')).toBe(2)
     expect(readDesktopConfig(stateDir).approvedApps).toEqual([])
+  })
+
+  it('toggles always allow across all apps', async () => {
+    const { run, text, stateDir } = cli()
+    expect(await run('always-allow')).toBe(0)
+    expect(text()).toContain('Always allow:    disabled')
+    expect(await run('always-allow', 'on')).toBe(0)
+    expect(readDesktopConfig(stateDir).alwaysAllow).toBe(true)
+    expect(await run('always-allow', 'off')).toBe(0)
+    expect(readDesktopConfig(stateDir).alwaysAllow).toBe(false)
+    expect(await run('always-allow', 'invalid')).toBe(2)
   })
 
   it('prints usage for an unknown command', async () => {

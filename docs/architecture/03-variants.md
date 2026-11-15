@@ -110,13 +110,19 @@ The surface is `PI_SURFACE` (`variant/surface.ts`), the one surface this harness
 
 ## Terminal inspection
 
-`/variant` lists the scope's versions with their tags, source, and which one this conversation runs
-and which is the head. On a version it offers: switch this conversation to it, restore it as the
-head, compare it with the head, tag it, and take some components from it; `/variant
-use|restore|tag|untag|diff|revert` are the typed forms. Restoring, reverting or adopting switches
-this conversation at the next turn boundary (ADR-0065).
+`/variant:` opens the switchable Variant management plugin's full-screen page. Its Components tab
+lists all eight components as inspect-only rows. Versions opens the established version flow for
+switch, restore, compare, tag and component revert; Refinements and Variant library reuse the
+existing guarded review and adoption flows. `/variant:refine [guidance]` starts a refinement. When
+Variant management is off, the page and both command routes are hidden. Restoring, reverting or
+adopting switches this conversation at the next turn boundary (ADR-0065).
 
 The resource browser retains the materialised preparation snapshot and labels it pinned. The
 current scope head is separately labelled latest saved; browsing and comparison never rematerialise
-the head as the running variant. Directory-backed variants remain browse-only. Library additions
-use the existing validated commit door and affect future terminals.
+the head as the running variant. Directory-backed variants remain browse-only. Component inspection
+uses the browser's bounded read path. When the pinned and latest versions differ, it also offers the
+existing per-file version-diff rendering for that component; this page offers no component editor. Adopted experience entries affect only future improvers, and are written only when a person adopts
+the selected candidate. Pre-change entries are preserved under the recoverable `legacy-v1/` archive
+and are not used as improver context. A person can inspect an archived entry and recover its saved
+variant as a new version; recovery preserves the archive, does not adopt the experience, and leaves
+open conversations on their pinned versions. Recovery requires Variant management to be enabled.

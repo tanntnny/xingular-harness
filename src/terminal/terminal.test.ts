@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { memorySecretStore } from '../accounts/secrets'
-import { read as readPageNote } from '../annotations/store'
 import { createHarness, type Harness } from '../harness'
 import type { RunEvent } from '../sessions/contracts'
 import type { ToolPolicy } from '../sessions/policy'
@@ -164,7 +163,9 @@ describe('a pi terminal session', () => {
     expect(launch.args.slice(4)).toEqual([
       '--model', 'chosen-model', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes',
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath(),
+      '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('web-artifacts-builder'),
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'),
+      '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('slide-authoring'),
       '--extension', '/opt/harness/terminal-pi.js', '--session-dir', join(sessionFolder, 'pi')
     ])
     expect(launch.env.PI_CODING_AGENT_DIR).toBe(join(harness.accounts.dir, account.id, 'home', 'pi'))
@@ -220,7 +221,7 @@ describe('a pi terminal session', () => {
 
     const loaded = [
       '--extension', '/shared/extensions/mine.ts', '--extension', join(version, 'plugins/guard.ts'),
-      '--skill', join(version, 'skills'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath(), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'), '--skill', '/shared/skills/alpha/SKILL.md',
+      '--skill', join(version, 'skills'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath(), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('web-artifacts-builder'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('slide-authoring'), '--skill', '/shared/skills/alpha/SKILL.md',
       '--prompt-template', '/shared/prompts/p.md',
       '--theme', '/shared/themes/dark.json',
       '--extension', '/opt/harness/terminal-pi.js', '--session-dir', join(root, 'sessions', 'p1', 'term-1', 'pi')
@@ -236,6 +237,21 @@ describe('a pi terminal session', () => {
     const detached = await prepare()
     expect(detached).not.toContain((await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'))
     expect(detached).toContain((await import('../tools/defaultSkills')).defaultSkillPath())
+  })
+
+  it('lets the session load, over its socket, a skill the harness found for the terminal', async () => {
+    const root = rootWithProject()
+    const skill = join(root, '.agents/skills/audit/SKILL.md')
+    writeFile(skill, '---\nname: audit\ndescription: Audit a change.\n---\nRead the diff first.\n')
+    const found: Found[] = [{ kind: 'skill', path: skill, origin: 'project', project: true, packageRoot: null, source: null, enabled: true }]
+    const harness = createHarness({ dataRoot: root, stateDir: mkdtempSync(join(tmpdir(), 'hs-')), secrets: memorySecretStore(), assets: { node: '/opt/node', cli: '/opt/harness/cli.js', piExtension: '/opt/harness/terminal-pi.js', openTui: '/opt/harness/terminal-opentui.js' }, resolver: async () => found })
+    open.push(harness)
+    const account = harness.accounts.create('Main', 'apiKey').accounts[0]
+    const launch = await harness.terminals.prepare({ sessionId: 'term-1', accountId: account.id, projectId: 'p1', cwd: root, sessionFolder: join(root, 'sessions', 'p1', 'term-1') })
+    const connection: SocketConnection = { socket: String(launch.env[SOCKET_ENV]), token: String(launch.env[TOKEN_ENV]) }
+    await tellOn(connection, 'ready', {})
+    expect(await socketCall<string>(connection, 'skill.load')).toContain('audit')
+    expect(await socketCall<string>(connection, 'skill.load', { name: 'audit' })).toContain('Read the diff first.')
   })
 
   it('records the explicitly chosen variant version on typed and reserved runs after head changes', async () => {
@@ -394,33 +410,16 @@ describe('a pi terminal session', () => {
     expect(loadRun(root, 'reserved').status).toBe('interrupted')
   })
 
-  it('shares page notes with the terminal, sends them as one run, and sends a busy "annotate & send" when the run ends', async () => {
-    const { tell, harness, connection, root } = await setup()
-    const readNote = (id: string) => readPageNote(root, id)
-    await tell('ready', {})
-    const { key } = await socketCall<{ key: string }>(connection, 'control.claim')
-    const input = { source: { url: 'http://localhost:5173/', title: 'Dev', capturedAt: '' }, target: { kind: 'page' as const }, body: 'Fix the header' }
-    const queued = await harness.pageNotes.createAndAct(input, 'save', 'term-1', true)
-    expect(queued.note.delivery).toMatchObject({ state: 'pending', sessionId: 'term-1' })
-    const sent = socketCall<{ state: string; runId: string }>(connection, 'terminal.annotations.send', {}, 5000, key)
-    let command: { command: { text: string } } | null = null
-    await vi.waitFor(async () => {
-      command = await tell('poll') as typeof command
-      expect(command).toMatchObject({ command: { type: 'send', text: expect.stringContaining('Fix the header') } })
-    })
-    await tell('begin', { text: command!.command.text })
-    expect(await sent).toMatchObject({ state: 'sent' })
-
-    // The agent is working: "Annotate & send" waits, then goes out when the run ends.
-    const later = await harness.pageNotes.createAndAct({ ...input, body: 'Then the footer' }, 'send', 'term-1', true)
-    expect(later.send).toMatchObject({ state: 'busy' })
-    await tell('settled', {})
-    await vi.waitFor(async () => {
-      command = await tell('poll') as typeof command
-      expect(command).toMatchObject({ command: { type: 'send', text: expect.stringContaining('Then the footer') } })
-    }, { timeout: 3000 })
-    await tell('begin', { text: command!.command.text })
-    await vi.waitFor(() => expect(readNote(later.note.id).delivery?.state).toBe('sent'))
+  it('hands an instruction to the live session of a client terminal instead of waiting for a native handshake', async () => {
+    const { harness } = await setup()
+    // No `ready`: a client terminal runs no Pi extension, so no handshake ever arrives (ADR-0083).
+    const client = { activeRun: null as string | null, send: vi.fn(async () => ({ runId: 'live-1' })) }
+    ;(harness.terminals as unknown as { clients: Map<string, unknown> }).clients.set('term-1', client)
+    await expect(harness.terminals.send({ sessionId: 'term-1', text: 'Fix the header' })).resolves.toEqual({ runId: 'live-1' })
+    expect(client.send).toHaveBeenCalledWith('Fix the header')
+    client.activeRun = 'live-1'
+    await expect(harness.terminals.send({ sessionId: 'term-1', text: 'Another' })).rejects.toMatchObject({ code: 'session_busy' })
+    expect(client.send).toHaveBeenCalledTimes(1)
   })
 
   it('will not send over a draft the person is typing, and fails a delivery the native session never acknowledges', async () => {
@@ -454,7 +453,7 @@ describe('a pi terminal session', () => {
     expect(await tell('policy', { tool: 'get_goal', args: {} })).toMatchObject({ allowed: true })
     expect(await tell('policy', { tool: 'bash', args: { command: 'rm -rf x' } })).toMatchObject({ allowed: true })
     const outside = join(root, '..', 'outside-workspace.txt')
-    expect(await tell('policy', { tool: 'write', args: { path: outside } })).toMatchObject({ allowed: false, requiresApproval: true, rememberable: false, standing: 'switch' })
+    expect(await tell('policy', { tool: 'write', args: { path: outside } })).toMatchObject({ allowed: false, requiresApproval: true, rememberable: false, rememberOutside: true, standing: 'workspace' })
     const decision = tell('approval', { requestId: 'call-1', target: 'write', action: JSON.stringify({ path: outside }), tool: 'write', args: { path: outside } })
     await vi.waitFor(() => expect(events.some((event) => event.type === 'approval.requested')).toBe(true))
     const request = events.find((event) => event.type === 'approval.requested')!
@@ -529,7 +528,7 @@ describe('a pi terminal session', () => {
     const outside = join(root, '..', 'outside-workspace.txt')
     await socketCall(connection, 'terminal.permissions.setTool', { tool: 'write', allowed: true }, 1000, key)
 
-    expect(await socketCall(connection, 'terminal.policy', { tool: 'write', args: { path: outside } }, 1000, key)).toMatchObject({ allowed: false, requiresApproval: true, rememberable: false, standing: 'switch' })
+    expect(await socketCall(connection, 'terminal.policy', { tool: 'write', args: { path: outside } }, 1000, key)).toMatchObject({ allowed: false, requiresApproval: true, rememberable: false, rememberOutside: true, standing: 'workspace' })
     expect(await socketCall(connection, 'terminal.workspaceBoundaryBypass', { tool: 'bash', args: { command: 'touch ../outside-workspace.txt' } }, 1000, key)).toEqual({ bypass: false })
 
     await socketCall(connection, 'terminal.permissions.setFull', { enabled: true }, 1000, key)
@@ -674,7 +673,7 @@ describe('a pi terminal session', () => {
     expect(await socketCall<string>(connection, 'skill.load')).toContain('plugin-authoring')
     expect(await socketCall<string>(connection, 'wiki.list')).toContain('home')
     const listed = await socketCall<{ tools: { name: string; parameters: { type: string } }[] }>(connection, 'tools.list')
-    expect(listed.tools.map((tool) => tool.name)).toEqual(['history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'wiki_search', 'wiki_read', 'wiki_list', 'skill_load', 'plugin_propose', 'mcp_list_tools', 'mcp_call_tool', 'web_search', 'web_fetch', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs', 'page_notes_list', 'page_notes_read'])
+    expect(listed.tools.map((tool) => tool.name)).toEqual(['history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'wiki_search', 'wiki_read', 'wiki_list', 'skill_load', 'plugin_propose', 'artifact_list', 'artifact_read', 'artifact_create', 'artifact_update', 'artifact_import_web', 'artifact_comment', 'mcp_list_tools', 'mcp_call_tool', 'web_search', 'web_fetch', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs'])
     expect(listed.tools[0].parameters.type).toBe('object')
     // Account calls exist, but only the session's extension holds the key that unlocks them.
     await expect(socketCall(connection, 'accounts.list')).rejects.toMatchObject({ code: 'unauthorized' })

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { ensureSharedDir, sharedDir } from '../accounts/env'
 import { invalid, notFound } from '../core/errors'
 import { readJson } from '../core/fs'
+import { receiptPackageSource } from '../hub/receipts'
 import { hubReceiptSchema } from '../hub/schema'
 import { findProject } from '../core/projects'
 import type { Harness } from '../harness'
@@ -70,11 +71,10 @@ export async function list(harness: Harness, scope: PluginScope = {}): Promise<P
   const receipts = readJson<unknown[]>(join(harness.env.root, 'hub', 'installed.json')) ?? []
   for (const value of receipts) {
     const parsed = hubReceiptSchema.safeParse(value)
-    if (!parsed.success || parsed.data.entry.delivery.kind !== 'pi-package') continue
+    if (!parsed.success) continue
     const receipt = parsed.data
-    const delivery = receipt.entry.delivery
-    if (delivery.kind !== 'pi-package') continue
-    const source = delivery.source
+    const source = receiptPackageSource(harness.env.root, receipt)
+    if (!source) continue
     if (plugins.some(plugin => plugin.install?.source === source)) continue
     const preferred = receipt.resourceIds[0]
     const id = preferred && !plugins.some(plugin => plugin.id === preferred)

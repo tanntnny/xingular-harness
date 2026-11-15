@@ -273,19 +273,21 @@ describe('session turns on Pi', () => {
     expect(observed).toEqual({ images: [{ type: 'image', mimeType: 'image/png', data: 'cGl4ZWxz' }] })
   })
 
-  it('saves the context update in native history before the request, without another model turn', async () => {
+  it('saves the context update and the request context as hidden messages before the request', async () => {
     const delivered: unknown[] = []
     const { run, events, harness } = setup(async ({ gate, params }) => ({
       ...fakeSession(async () => undefined, gate),
-      sendCustomMessage: async (message, options) => void delivered.push({ type: message.customType, display: message.display, options, snapshot: Object.keys(message.details as object) }),
+      sendCustomMessage: async (message, options) => void delivered.push({ type: message.customType, content: message.content, display: message.display, options, snapshot: Object.keys(message.details as object) }),
       prompt: async (text) => void delivered.push({ text, system: params.system.startsWith('# Xingular Agent context\n') })
     }))
     const started = await run('context-run', { preamble: '[Group context]', text: 'The user request' })
     await tick()
     expect(started).toEqual({ runId: 'context-run', nativeSessionId: 'native-1' })
     expect(delivered).toEqual([
-      { type: 'xingular-context', display: false, options: { triggerTurn: false }, snapshot: ['xingularContext'] },
-      { text: '[Group context]\n\nThe user request', system: true }
+      { type: 'xingular-context', content: expect.any(String), display: false, options: { triggerTurn: false }, snapshot: ['xingularContext'] },
+      { type: 'xingular-preamble', content: '[Harness context update — not a user message]\n\n[Group context]', display: false, options: { triggerTurn: false }, snapshot: [] },
+      // The preamble never joins the person's own message.
+      { text: 'The user request', system: true }
     ])
     expect(events.filter((event) => event.type === 'usage.updated')).toHaveLength(0)
     expect(events.at(-1)?.type).toBe('completed')
@@ -595,6 +597,23 @@ describe('session turns on Pi', () => {
     expect(blockReason).toMatch(/user denied this action/i)
   })
 
+  it('uses the saved outside-project grant for eligible writes and explicit shell scopes', async () => {
+    const results: Array<string | null | boolean | undefined> = []
+    let outsidePath = ''
+    const { events, run, harness } = setup(async ({ gate }) => fakeSession(async () => {
+      results.push(await gate.check('write', { path: outsidePath }))
+      results.push(await gate.requestWorkspaceWriteScope?.('bash', { command: 'touch ../outside.txt', workspaceWriteScope: 'outside' }, 'Outside scope requested.'))
+    }, gate))
+    outsidePath = join(harness.env.root, '..', 'outside-workspace.txt')
+    harness.approvals.setOutsideWorkspace(true)
+    await run('run-outside-remembered')
+    await tick()
+    expect(results).toEqual([null, true])
+    expect(events.filter(event => event.type === 'approval.resolved').map(event => (event.payload as { automatic?: string }).automatic)).toEqual(['remembered', 'remembered'])
+    harness.approvals.setOutsideWorkspace(false)
+    expect(harness.approvals.read().outsideWorkspace).toBeUndefined()
+  })
+
   it('bypasses the Bash workspace boundary only with Full Permission on interactive user runs', async () => {
     const bypasses: boolean[] = []
     const { run, harness } = setup(async ({ gate }) => {
@@ -639,6 +658,39 @@ describe('session turns on Pi', () => {
     harness.runs.resolveApproval('run-explicit-outside-scope', request.approvalId, 'approved')
     await tick()
     expect(approved).toBe(true)
+  })
+
+  it('does not use a saved outside grant when the host marks a reply read-only', async () => {
+    let result: boolean | undefined
+    const policy: ToolPolicy = { approval: async () => ({ readOnly: true }) }
+    const { events, run, harness } = setup(async ({ gate }) => fakeSession(async () => {
+      result = await gate.requestWorkspaceWriteScope?.('bash', { command: 'touch ../outside.txt', workspaceWriteScope: 'outside' }, 'Outside scope requested.')
+    }, gate), policy)
+    harness.approvals.setOutsideWorkspace(true)
+    await run('run-outside-readonly')
+    await tick()
+    const request = events.find(event => event.type === 'approval.requested')!.payload as { approvalId: string }
+    expect(request).not.toHaveProperty('automatic')
+    harness.runs.resolveApproval('run-outside-readonly', request.approvalId, 'denied')
+    await tick()
+    expect(result).toBe(false)
+  })
+
+  it('does not use the saved outside grant for a host scope that requires a fresh decision', async () => {
+    let result: boolean | undefined
+    const policy: ToolPolicy = { scope: async () => ({ allowed: false, requiresApproval: true }) }
+    const { events, run, harness } = setup(async ({ gate }) => fakeSession(async () => {
+      result = await gate.requestWorkspaceWriteScope?.('bash', { command: 'touch ../outside.txt', workspaceWriteScope: 'outside' }, 'Outside scope requested.')
+    }, gate), policy)
+    harness.approvals.setOutsideWorkspace(true)
+    await run('run-outside-host-decision')
+    await tick()
+    const request = events.find(event => event.type === 'approval.requested')!.payload as { approvalId: string }
+    expect(request).toMatchObject({ rememberOutside: false })
+    expect(request).not.toHaveProperty('automatic')
+    harness.runs.resolveApproval('run-outside-host-decision', request.approvalId, 'denied')
+    await tick()
+    expect(result).toBe(false)
   })
 
   it('rechecks host hard denials after an outside Bash approval', async () => {
@@ -877,7 +929,7 @@ describe('session turns on Pi', () => {
     expect(received!.allow).not.toContain(ASK_USER)
     expect(received!.allow).toEqual(expect.arrayContaining(['history_search', 'wiki_search', 'wiki_read', 'skill_load', 'trajectory_read']))
     expect(received!.allow).not.toContain('wiki_write')
-    expect(received!.tools.map((tool) => tool.name)).toEqual(['get_capabilities', 'history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'wiki_search', 'wiki_read', 'wiki_list', 'wiki_write', 'skill_load', 'plugin_propose', 'request_capability', 'todo_write', 'session_name', 'spawn_subagent', 'wait_subagents', 'web_search', 'web_fetch', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs', 'page_notes_list', 'page_notes_read', 'react'])
+    expect(received!.tools.map((tool) => tool.name)).toEqual(['get_capabilities', 'history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'case_save', 'cases_list', 'cases_read', 'wiki_search', 'wiki_read', 'wiki_list', 'wiki_write', 'skill_load', 'plugin_propose', 'request_capability', 'artifact_list', 'artifact_read', 'artifact_create', 'artifact_update', 'artifact_import_web', 'artifact_comment', 'todo_write', 'monitor', 'monitor_wait', 'monitor_stop', 'session_name', 'spawn_subagent', 'wait_subagents', 'web_search', 'web_fetch', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs', 'react'])
     expect(await received!.tools.find((tool) => tool.name === 'skill_load')!.execute({})).toContain('plugin-authoring')
     expect(received!.params.system).toContain('# Xingular Agent context')
   })

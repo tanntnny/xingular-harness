@@ -65,7 +65,7 @@ describe('Harness diagnostics integration', () => {
   it('inspects model availability offline and never switches the pinned account', async () => {
     const { harness, context } = setup()
     const account = harness.accounts.create('Doctor test', 'apiKey').accounts[0]
-    const inspect = vi.spyOn(harness.accounts, 'inspect').mockResolvedValue({ credentials: 1, models: [{ id: 'test/model', name: 'Test', provider: 'test', supportsImages: true, reasoning: false }] })
+    const inspect = vi.spyOn(harness.accounts, 'inspect').mockResolvedValue({ credentials: 1, models: [{ id: 'test/model', name: 'Test', provider: 'test', supportsImages: true, reasoning: false, efforts: ['off'] }] })
     const runtime = vi.spyOn(harness.accounts, 'runtime').mockRejectedValue(new Error('Must not refresh authentication'))
     const report = await wait(harness, harness.doctor.start({ context: { ...context, accountId: account.id, model: 'test/model' }, checks: ['account', 'model'] }))
     expect(report.findings.every(item => item.status === 'pass')).toBe(true)

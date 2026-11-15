@@ -1,7 +1,7 @@
 import type { Theme } from '@earendil-works/pi-coding-agent'
 import { matchesKey, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 
-import { CHROME_PAD, headerRow, neutralRule, padded, type TabInfo } from '../chrome'
+import { CHROME_PAD, padded, type TabInfo } from '../chrome'
 import { FilterList, type ListRow, type RowTone } from '../list'
 import type { TerminalPage } from '../page'
 import { ACTIVE_SUBAGENT_STATUSES, terminalSubagentDuration, type TerminalSubagentActivity } from '../../subagentMonitor'
@@ -9,6 +9,7 @@ import { profileColor, opentuiTheme } from '../../opentui/theme'
 import { subagentTasks } from '../../opentui/subagentsWidget'
 import { formatTokenCount } from '../status'
 import { getWorkingSpinnerFrames, SPINNER_INTERVAL_MS, spinnerFrameAt } from '../workingStatus'
+import { statusMark } from '../glyphs'
 
 export interface SubagentsPageOptions {
   theme(): Theme
@@ -29,12 +30,12 @@ function statusGlyph(item: TerminalSubagentActivity, now: number): string {
     return spinnerFrameAt(now - (Number.isFinite(started) ? started : now), getWorkingSpinnerFrames(process.env.TERM), SPINNER_INTERVAL_MS)
   }
   switch (item.status) {
-    case 'queued': return '○'
+    case 'queued': return statusMark('waiting').char
     case 'waiting_for_approval':
-    case 'waiting_for_input': return '●'
-    case 'completed': return '✓'
-    case 'failed': return '✕'
-    case 'interrupted': return '!'
+    case 'waiting_for_input': return statusMark('live').char
+    case 'completed': return statusMark('done').char
+    case 'failed': return statusMark('failed').char
+    case 'interrupted': return statusMark('stopped').char
   }
 }
 
@@ -89,7 +90,7 @@ export class SubagentsPage implements TerminalPage {
 
   constructor(private readonly options: SubagentsPageOptions) {
     this.list = new FilterList({
-      theme: options.theme, search: 'always', noun: ['subagent', 'subagents'], rowGap: 1,
+      theme: options.theme, search: 'always', rowGap: 1,
       empty: 'No subagents have started in the latest run'
     })
   }
@@ -97,6 +98,8 @@ export class SubagentsPage implements TerminalPage {
   get focused(): boolean { return this.list.focused }
   set focused(value: boolean) { this.list.focused = value }
 
+  private summary?: string
+  meta(): string | undefined { return this.summary }
   tabs(): readonly TabInfo[] { return TABS }
   activeTab(): string { return 'subagents' }
   hint(): string { return '↑↓ select · type to search' }
@@ -135,16 +138,16 @@ export class SubagentsPage implements TerminalPage {
     const children = items.filter(item => item.data?.relation !== 'main')
     const active = children.filter(item => item.data && ACTIVE_SUBAGENT_STATUSES.has(item.data.status)).length
     const selected = this.list.selected?.data
-    const header = headerRow('Subagents', `${active} active · ${children.length} total`, width, this.options.theme())
-    const bodyRows = Math.max(0, rows - 7)
+    this.summary = `${active} active · ${children.length} total`
+    const bodyRows = Math.max(0, rows - 4)
     const listRows = Math.max(1, Math.min(this.list.height, Math.floor(bodyRows * 0.6)))
-    const output = [header, '', ...this.list.render(width, listRows), '']
+    const output = [...this.list.render(width, listRows), '']
     if (selected) {
       const theme = this.options.theme()
       const detailIndent = ' '.repeat(CHROME_PAD * 2)
       const detailLines = (text: string) => wrapTextWithAnsi(theme.fg('text', clean(text)), Math.max(1, width - detailIndent.length))
         .map(line => `${detailIndent}${line}`)
-      output.push(neutralRule(width, theme))
+      output.push('')
       output.push(padded(theme.fg('muted', `Profile: ${clean(selected.profile?.name ?? '') || 'copy of the parent'}`), width))
       output.push(padded(theme.fg('accent', 'Task'), width))
       output.push(...detailLines(selected.goal || (selected.relation === 'main' ? 'Main agent' : 'Subagent')))

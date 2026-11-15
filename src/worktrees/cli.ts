@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 
 import { Worktrees } from './service'
 import type { WorktreeRecord } from './types'
+import { PROFILE_DIRECTORY } from '../core/interactiveProfile'
 
 export const WORKTREE_USAGE = `Usage: xagent worktree <command> [--state <dir>]
 
@@ -50,7 +51,7 @@ export async function runWorktreeCli(argv: string[], dependencies: Dependencies 
   const write = dependencies.write ?? ((text: string) => void process.stdout.write(text))
   const cwd = resolve(dependencies.cwd ?? process.cwd())
   const args: string[] = []
-  let stateDir = join(dependencies.home ?? homedir(), '.xingular-harness', 'state')
+  let stateDir = join(dependencies.home ?? homedir(), PROFILE_DIRECTORY, 'state')
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === '--state') stateDir = resolve(argv[++index] ?? stateDir)
     else args.push(argv[index])

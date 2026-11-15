@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { listProfiles, parsePackageProfile, resolveProfile } from '../agents/profiles'
-import { packageProfiles } from './discover'
+import { packageProfiles, withoutInstallScripts } from './discover'
 import { packageManifest } from './manifest'
 
 function folder(files: Record<string, string>): string {
@@ -17,6 +17,21 @@ function folder(files: Record<string, string>): string {
 }
 
 describe('a package written for other agent harnesses', () => {
+  it('keeps install scripts disabled until all overlapping installs finish', async () => {
+    const original = process.env.npm_config_ignore_scripts
+    let finishFirst!: () => void
+    let finishSecond!: () => void
+    const first = withoutInstallScripts(() => new Promise<void>(resolve => { finishFirst = resolve }))
+    const second = withoutInstallScripts(() => new Promise<void>(resolve => { finishSecond = resolve }))
+    expect(process.env.npm_config_ignore_scripts).toBe('true')
+    finishFirst()
+    await first
+    expect(process.env.npm_config_ignore_scripts).toBe('true')
+    finishSecond()
+    await second
+    expect(process.env.npm_config_ignore_scripts).toBe(original)
+  })
+
   it('is named and described by its plugin.json when it has no package.json name', () => {
     const plugin = folder({ 'plugin.json': JSON.stringify({ name: 'egm', version: '0.1.0', description: 'Spec reviews.' }) })
     expect(packageManifest(plugin)).toMatchObject({ name: 'egm', description: 'Spec reviews.', version: '0.1.0', agents: 'agents' })
@@ -44,7 +59,10 @@ describe('a package written for other agent harnesses', () => {
       name: 'egm-design', description: 'Design critic.', color: 'blue', instructions: 'Review it.',
       tools: ['read', 'grep', 'find'], plugins: null, variant: null, model: null, effort: null, source: 'plugin', path: '/p/design_critic.md'
     })
-    expect(parsePackageProfile('---\nname: a\ndescription: x\ntools: [Task]\n---\n', '/a.md').tools).toEqual(['read', 'grep', 'find', 'ls'])
+    expect(parsePackageProfile('---\nname: a\ndescription: x\ntools: [Task]\n---\n', '/a.md').tools).toEqual([])
+    expect(parsePackageProfile('---\nname: a\ndescription: x\ntools: [Read, Bash, Edit]\ndisallowedTools: [Bash, Edit]\n---\n', '/a.md').tools).toEqual(['read'])
+    expect(() => parsePackageProfile('---\nname: a\ndescription: x\ndisallowedTools: [Bash]\n---\n', '/a.md')).toThrow('disallowedTools cannot be enforced')
+    expect(() => parsePackageProfile('---\nname: a\ndescription: x\ntools: [Read, Bash]\ndisallowedTools: ["Bash(rm *)"]\n---\n', '/a.md')).toThrow('disallowedTools cannot be enforced')
     expect(parsePackageProfile('---\nname: a\ndescription: x\nmodel: openai/gpt\n---\n', '/a.md')).toMatchObject({ tools: null, model: 'openai/gpt' })
     expect(() => parsePackageProfile('---\nname: main\ndescription: x\n---\n', '/m.md')).toThrow('reserved')
     expect(() => parsePackageProfile('---\nname: Bad Name\ndescription: x\n---\n', '/b.md')).toThrow('lowercase')

@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -127,6 +127,67 @@ async function live(policy: ToolPolicy = {}, extra: Partial<HarnessOptions> = {}
 const local = { name: 'Fixture', kind: 'local', command: process.execPath, args: [fixture], enabled: true, global: true, env: { MCP_FIXTURE_VALUE: 'personal task outside repo' } }
 
 describe('connected apps for a session', () => {
+  it.skipIf(!builtin.tldrawLauncher())('reads a saved drawing through the scoped tldraw connector after approval', async () => {
+    const { harness, granted, events } = await live()
+    const drawing = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'tldraw-valid.tldr')
+    const records = JSON.parse(readFileSync(drawing, 'utf8')).records
+    const choices = loadAttachments(harness.env.root)
+    setAttachment(choices, ['tldraw'], { agentId: 'agent-1' }, true, false)
+    saveAttachments(harness.env.root, choices)
+    const frozen = harness.apps.grant({ sessionId: 'session-1', runId: 'run-1', caller: { agentId: 'agent-1' }, readOnly: false, depth: 0, capabilities: { version: 1, tools: [], connectors: [], contributions: [] } })
+    expect((await harness.apps.list(frozen)).tools).toEqual([])
+    const listed = await harness.apps.list(granted)
+    expect(listed.errors).toEqual([])
+    expect(listed.tools.map(item => item.tool).sort()).toEqual(['tldraw_get_shapes', 'tldraw_list', 'tldraw_read', 'tldraw_search'])
+    const tool = listed.tools.find(item => item.tool === 'tldraw_read')!
+    expect(tool).toBeDefined()
+    const call = harness.apps.invoke(granted, tool.name, { path: drawing })
+    await vi.waitFor(() => expect(events.some(event => event.type === 'approval.requested')).toBe(true))
+    const approval = events.find(event => event.type === 'approval.requested')!.payload as { approvalId: string; target: string }
+    expect(approval.target).toBe('tldraw')
+    harness.runs.resolveApproval('run-1', approval.approvalId, 'approved')
+    const result = await call as { content: Array<{ text: string }> }
+    expect(JSON.parse(result.content[0]!.text).records).toEqual(records)
+    setAttachment(choices, ['tldraw'], { agentId: 'agent-1' }, false, false)
+    saveAttachments(harness.env.root, choices)
+    harness.bus.emit({ type: 'plugins.changed' })
+    await expect(harness.apps.invoke(granted, tool.name, { path: drawing })).rejects.toMatchObject({ code: 'mcp_tool_unavailable' })
+  })
+  it.skipIf(!builtin.tldrawLauncher())('refuses a tldraw call revoked while its client starts even if REA remains enabled', async () => {
+    const { harness, granted, events } = await live()
+    const choices = loadAttachments(harness.env.root)
+    setAttachment(choices, ['tldraw', 'rea'], { agentId: 'agent-1' }, true, false)
+    saveAttachments(harness.env.root, choices)
+    const listed = await harness.apps.list(granted)
+    const tool = listed.tools.find(item => item.tool === 'tldraw_read')!
+    expect(tool).toBeDefined()
+    const manager = (harness.apps as unknown as { manager: McpManager }).manager
+    const original = manager.client.bind(manager)
+    let proceed!: () => void
+    let waiting!: () => void
+    const blocked = new Promise<void>(resolve => { proceed = resolve })
+    const started = new Promise<void>(resolve => { waiting = resolve })
+    let calls = 0
+    const client = vi.spyOn(manager, 'client').mockImplementation(async (...args) => {
+      if (++calls === 2) { waiting(); await blocked }
+      return original(...args)
+    })
+    const drawing = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'tldraw-valid.tldr')
+    const call = harness.apps.invoke(granted, tool.name, { path: drawing })
+    const rejected = expect(call).rejects.toMatchObject({ code: 'mcp_access_denied' })
+    await vi.waitFor(() => expect(events.some(event => event.type === 'approval.requested')).toBe(true))
+    const approval = events.find(event => event.type === 'approval.requested')!.payload as { approvalId: string }
+    harness.runs.resolveApproval('run-1', approval.approvalId, 'approved')
+    await started
+    setAttachment(choices, ['tldraw'], { agentId: 'agent-1' }, false, false)
+    saveAttachments(harness.env.root, choices)
+    harness.bus.emit({ type: 'plugins.changed' })
+    proceed()
+    await rejected
+    client.mockRestore()
+    expect(harness.apps.runContext('run-1').at(-1)).toMatchObject({ tool: 'tldraw_read', ok: false })
+  }, 60_000)
+
   it.skipIf(!builtin.reaRuntimeSupported() || !builtin.reaLauncher())('analyzes a JavaScript application through the bundled REA broker after approval', async () => {
     const target = mkdtempSync(join(tmpdir(), 'harness-rea-app-'))
     try {
@@ -229,7 +290,7 @@ describe('connected apps for a session', () => {
       const manager = (harness.apps as unknown as { manager: McpManager }).manager
       const close = vi.spyOn(manager, 'close')
       harness.bus.emit({ type: 'plugins.changed' })
-      expect(close).not.toHaveBeenCalled()
+      expect(close).not.toHaveBeenCalledWith('builtin-rea', 'session-1')
       const binarySession = tools.find(tool => tool.tool === 'binary_session')!
       expect(binarySession).toBeDefined()
       const call = harness.apps.invoke(granted, binarySession.name, {})
@@ -287,6 +348,76 @@ describe('connected apps for a session', () => {
     expect(harness.apps.connections.allowTool(saved.id, 'change_record').readTools).toEqual(['read_record', 'change_record'])
     expect(await harness.apps.invoke(granted, change.name, {})).toMatchObject({ content: [{ type: 'text', text: 'changed' }] })
     expect(harness.apps.connections.find(saved.id).checkedAt).toBe(tested.checkedAt)
+  })
+
+  it('requires a fresh human decision for each workspace apply despite standing grants', async () => {
+    const { harness, granted, events } = await live()
+    const saved = await harness.apps.save({ ...local, name: 'Workspace fixture', kind: 'workspace', readTools: ['x_workspace_mutation_apply', 'x_workspace_mutation_preview'] })
+    harness.approvals.setAuto('pi', true)
+    harness.approvals.setAuto('chat', true)
+    harness.approvals.allowTool('pi', saved.name)
+    harness.approvals.remember('session-1', saved.name)
+    harness.approvals.setOutsideWorkspace(true)
+    let token = 0
+    const callTool = vi.fn(async ({ name }: { name: string }) => name === 'x_workspace_mutation_preview'
+      ? { structuredContent: { data: { approvalToken: `token-${++token}`, expiresAt: '2999-01-01T00:00:00.000Z', change: 'rename task' } } }
+      : { content: [{ type: 'text', text: 'applied' }] })
+    const client = { listTools: async () => ({ tools: ['x_workspace_mutation_preview', 'x_workspace_mutation_apply', 'x_workspace_status'].map(name => ({ name, inputSchema: { type: 'object' } })) }), getServerCapabilities: () => ({}), callTool }
+    const manager = (harness.apps as unknown as { manager: McpManager }).manager
+    vi.spyOn(manager, 'client').mockResolvedValue(client as never)
+    const listed = (await harness.apps.list(granted)).tools
+    const alias = (name: string) => listed.find(tool => tool.tool === name)!.name
+    const preview = async () => {
+      const result = await harness.apps.invoke(granted, alias('x_workspace_mutation_preview'), {}) as { structuredContent: { data: { approvalToken: string } } }
+      return result.structuredContent.data.approvalToken
+    }
+    await harness.apps.invoke(granted, alias('x_workspace_status'), {})
+    const first = await preview()
+    const apply = harness.apps.invoke(granted, alias('x_workspace_mutation_apply'), { approvalToken: first })
+    await vi.waitFor(() => expect(events.filter(event => event.type === 'approval.requested')).toHaveLength(1))
+    const request = events.find(event => event.type === 'approval.requested')!.payload as { approvalId: string; action: string; automatic?: string }
+    expect(request.automatic).toBeUndefined()
+    expect(request.action).toContain('rename task')
+    expect(callTool.mock.calls.filter(([input]) => input.name === 'x_workspace_mutation_apply')).toHaveLength(0)
+    harness.runs.resolveApproval('run-1', request.approvalId, 'approved')
+    await apply
+    const second = await preview()
+    const denied = harness.apps.invoke(granted, alias('x_workspace_mutation_apply'), { approvalToken: second })
+    const rejection = expect(denied).rejects.toMatchObject({ code: 'mcp_denied' })
+    await vi.waitFor(() => expect(events.filter(event => event.type === 'approval.requested')).toHaveLength(2))
+    const next = events.filter(event => event.type === 'approval.requested')[1]!.payload as { approvalId: string; automatic?: string }
+    expect(next.automatic).toBeUndefined()
+    expect(next.approvalId).not.toBe(request.approvalId)
+    harness.runs.resolveApproval('run-1', next.approvalId, 'denied')
+    await rejection
+    expect(callTool.mock.calls.filter(([input]) => input.name === 'x_workspace_mutation_apply')).toHaveLength(1)
+    await expect(harness.apps.invoke(granted, alias('x_workspace_mutation_apply'), { approvalToken: second })).rejects.toMatchObject({ code: 'mcp_preview_required' })
+  })
+
+  it('keeps workspace previews bound to session, run and connection and refuses read-only mutations', async () => {
+    const { harness, granted, events } = await live()
+    await harness.apps.save({ ...local, name: 'Workspace one', kind: 'workspace', readTools: ['x_workspace_mutation_apply', 'x_workspace_mutation_preview'] })
+    await harness.apps.save({ ...local, name: 'Workspace two', kind: 'workspace', readTools: ['x_workspace_mutation_apply', 'x_workspace_mutation_preview'] })
+    let token = 0
+    const callTool = vi.fn(async () => ({ structuredContent: { data: { approvalToken: `bound-${++token}`, expiresAt: '2999-01-01T00:00:00.000Z' } } }))
+    const client = { listTools: async () => ({ tools: ['x_workspace_mutation_preview', 'x_workspace_mutation_apply', 'x_workspace_status'].map(name => ({ name, inputSchema: { type: 'object' } })) }), getServerCapabilities: () => ({}), callTool }
+    vi.spyOn((harness.apps as unknown as { manager: McpManager }).manager, 'client').mockResolvedValue(client as never)
+    const tools = (await harness.apps.list(granted)).tools
+    const name = (connection: string, tool: string) => tools.find(item => item.description?.startsWith(connection + ':') && item.tool === tool)!.name
+    const preview = async () => (await harness.apps.invoke(granted, name('Workspace one', 'x_workspace_mutation_preview'), {}) as { structuredContent: { data: { approvalToken: string } } }).structuredContent.data.approvalToken
+    const readOnly = harness.apps.grant({ ...granted, readOnly: true })
+    await harness.apps.invoke(readOnly, name('Workspace one', 'x_workspace_status'), {})
+    await expect(harness.apps.invoke(readOnly, name('Workspace one', 'x_workspace_mutation_preview'), {})).rejects.toMatchObject({ code: 'mcp_read_only' })
+    const readToken = await preview()
+    await expect(harness.apps.invoke(readOnly, name('Workspace one', 'x_workspace_mutation_apply'), { approvalToken: readToken })).rejects.toMatchObject({ code: 'mcp_read_only' })
+    const otherSession = harness.apps.grant({ ...granted, sessionId: 'session-2' })
+    await expect(harness.apps.invoke(otherSession, name('Workspace one', 'x_workspace_mutation_apply'), { approvalToken: await preview() })).rejects.toMatchObject({ code: 'mcp_preview_required' })
+    await expect(harness.apps.invoke(granted, name('Workspace two', 'x_workspace_mutation_apply'), { approvalToken: await preview() })).rejects.toMatchObject({ code: 'mcp_preview_required' })
+    const revokedToken = await preview()
+    harness.apps.revokeRun('run-1', 'session-1')
+    const regranted = harness.apps.grant({ ...granted })
+    await expect(harness.apps.invoke(regranted, name('Workspace one', 'x_workspace_mutation_apply'), { approvalToken: revokedToken })).rejects.toMatchObject({ code: 'mcp_preview_required' })
+    expect(events.filter(event => event.type === 'approval.requested')).toHaveLength(0)
   })
 
   it('offers the two broker tools and the application\'s own tools through them', async () => {

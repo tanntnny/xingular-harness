@@ -37,11 +37,17 @@ import { GOAL_EXTENSION, goalLoop, goalNotice } from './goalLoop'
 import { SESSION_NAME, deriveSessionName, sessionNameTool } from '../tools/sessionName'
 import { DEFAULT_TOOL_NAMES } from '../tools/definitions'
 import { GET_CAPABILITIES, getCapabilitiesTool } from '../tools/getCapabilities'
+import { RENDER_UI } from '../tools/openui'
+import { OFFICE_TOOL_NAMES } from '../office/tools'
+import { ARTIFACT_TOOL_NAMES } from '../artifacts/tools'
+import type { ArtifactStore } from '../artifacts/store'
 import type { ToolProvider, ToolSession, ToolSpec } from '../tools/types'
 import type { DispatchEnv } from '../tools/dispatch'
 import { isActiveStatus, stopCodeOf, type RunRecord } from './contracts'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS, subagentDepth, subagentHistory, subagentNesting, type SubagentInput, type SubagentOptions } from './subagents'
 import type { Subagents } from './subagentService'
+import { MONITOR, MONITOR_TOOLS, Monitors, type MonitorHost } from '../monitor/monitors'
+import { createWorkspaceBashOperations, runWithWorkspaceWriteScope } from '../core/workspaceSandbox'
 import { selectHistory } from './history'
 import { runLineageJoin } from './lineageJoin'
 import { latestSessionName, type SessionState } from './sessionState'
@@ -51,7 +57,7 @@ import type { ToolPolicy } from './policy'
 import type { ActiveRun, RunRegistry } from './registry'
 import { piSessionFactory, runTurn, summarize, type Effort, type PiSessionLike, type SessionCommand, type SessionFactory, type ToolGate, type TurnParams } from './runner'
 import { loadRun, readEvents, runDir, saveRun, updateRun } from './runStore'
-import { livePin, LiveSessions, type LiveSessionStatus } from './live'
+import { livePin, LiveSessions, followUpContext, type LiveSessionStatus } from './live'
 import { combineWorkspaceScope, inspectRunWorkspaceWrite } from './workspaceBoundary'
 import { PLAN_INSTRUCTIONS, PLAN_RESEARCH_SUBAGENT_INSTRUCTIONS, planModeTools, planRefusal, planSection } from './planMode'
 import { CONTINUATION_SECTION_ID, continuationOf, continuationSection, type Continuation } from './continuation'
@@ -60,7 +66,7 @@ import { profileSection } from '../agents/profiles'
 import type { WorkSliceSettingsStore } from './workSliceSettings'
 
 /** The fields of a run record the caller decides; the harness fills in the rest. */
-export type RunFields = Pick<RunRecord, 'id' | 'sessionId'> & Partial<Pick<RunRecord, 'mode' | 'harness' | 'sessionType' | 'projectId' | 'agentId' | 'trigger' | 'goal' | 'attachmentCount' | 'resumedFromRunId' | 'parentRunId' | 'relation' | 'worktreeId' | 'handoffId' | 'profile' | 'title'>>
+export type RunFields = Pick<RunRecord, 'id' | 'sessionId'> & Partial<Pick<RunRecord, 'mode' | 'preset' | 'harness' | 'sessionType' | 'projectId' | 'agentId' | 'trigger' | 'goal' | 'attachmentCount' | 'resumedFromRunId' | 'parentRunId' | 'relation' | 'worktreeId' | 'handoffId' | 'profile' | 'title'>>
 
 export interface SessionRunInput {
   run: RunFields
@@ -87,6 +93,10 @@ export interface SessionRunInput {
   images?: { mediaType: string; data: string }[]
   /** Reject a resolved model that cannot inspect image content. */
   requiresImageInput?: boolean
+  /**
+   * Context saved as hidden messages before the request, never as the person's words: the app's own
+   * notes, and the context note a client attached to a follow-up.
+   */
   preamble?: string | null
   /** Unattended: no project extensions, no context files, nothing may ask a person. */
   automatic?: boolean
@@ -125,6 +135,12 @@ export interface SessionRunInput {
    * `<proposed_plan>` block. Other calls are refused at the gate; the system prompt stays stable.
    */
   plan?: boolean
+  /**
+   * Super Agent mode (`FW-0001`): the main conversational session acts as a responsive, non-blocking
+   * parent session. Subagents spawned by this run execute in the background (`background: true`) by
+   * default so the parent turn completes immediately while child runs continue asynchronously.
+   */
+  superMode?: boolean
   /**
    * A goal (ADR-0072): the run keeps working on this objective, continuing in place after each
    * reply, until the model's completion claim is checked and holds, a brake stops it, or its
@@ -190,6 +206,12 @@ function checkCommand(command: SessionCommand, historyFile: string | null, input
 
 const CONTINUE_TEXT = 'Continue from where you stopped.'
 
+/** The session's own preamble, then the note this follow-up carries; null when neither says anything. */
+function mergePreamble(preamble: string | null | undefined, context: string | null): string | null {
+  const parts = [preamble?.trim(), context].filter((part): part is string => Boolean(part))
+  return parts.length ? parts.join('\n\n') : null
+}
+
 /** Fills a continuing run's input from the run it continues, refusing anything that would differ. */
 function continueInput(root: string, input: SessionRunInput): Continuation {
   const continuation = continuationOf(root, input.continueFrom!, input.sessionDir)
@@ -223,6 +245,10 @@ export interface SessionBroker {
 
 export interface SessionsOptions {
   subagents: Subagents
+  /** Background commands of the runs (ADR-0097); a default one serves a host that gives none. */
+  monitors?: Monitors
+  /** The shared artifact store behind the `artifact_*` tools. */
+  artifacts?: ArtifactStore
   env: DispatchEnv
   accounts: Accounts
   runs: RunRegistry
@@ -260,6 +286,7 @@ function firstPartyFor(root: string, contributions: readonly string[]): InlineEx
 
 export class Sessions {
   private readonly providers: ToolProvider[] = []
+  private readonly monitors: Monitors
   private readonly factory: SessionFactory
   /** Pi sessions kept open between the runs of a conversation (ADR-0083). */
   readonly live: LiveSessions
@@ -274,6 +301,7 @@ export class Sessions {
 
   constructor(private readonly options: SessionsOptions) {
     this.factory = options.factory ?? piSessionFactory
+    this.monitors = options.monitors ?? new Monitors()
     this.live = new LiveSessions({
       idleMs: options.liveIdleMs,
       record: (runId) => {
@@ -283,7 +311,7 @@ export class Sessions {
           return null
         }
       },
-      followUp: async (sessionId, lastRunId, text) => {
+      followUp: async (sessionId, lastRunId, text, context) => {
         const pending = this.capabilityFollowUps.get(sessionId)
         if (pending && pending.text === text) {
           this.capabilityFollowUps.delete(sessionId)
@@ -291,10 +319,10 @@ export class Sessions {
           let completed = false
           try { completed = pending.runId === lastRunId && loadRun(this.env.root, lastRunId).status === 'completed' } catch { /* the run is gone */ }
           if (!completed) return
-          await this.runFollowUp(sessionId, text, (runId) => this.capabilityFollowUpRuns.add(runId))
+          await this.runFollowUp(sessionId, text, context, (runId) => this.capabilityFollowUpRuns.add(runId))
           return
         }
-        await this.runFollowUp(sessionId, text)
+        await this.runFollowUp(sessionId, text, context)
       },
       log: (message) => log(message)
     })
@@ -307,14 +335,15 @@ export class Sessions {
 
   /**
    * Sends a message as the next run of a live session: now when it is idle, or after its active
-   * run settles. The run repeats the last live run's input with this text.
+   * run settles. The run repeats the last live run's input with this text. A context note the client
+   * attached reaches that run as hidden context, not as part of the person's message.
    */
-  async followUp(sessionId: string, text: string): Promise<{ runId: string } | { queued: number }> {
+  async followUp(sessionId: string, text: string, context?: string | null): Promise<{ runId: string } | { queued: number }> {
     if (typeof sessionId !== 'string' || !sessionId) throw invalid('A follow-up needs a session id.')
     if (typeof text !== 'string') throw invalid('A follow-up needs text.')
-    const queued = this.live.queue(sessionId, text)
+    const queued = this.live.queue(sessionId, text, context)
     if ('queued' in queued) return queued
-    return { runId: await this.runFollowUp(sessionId, text) }
+    return { runId: await this.runFollowUp(sessionId, text, followUpContext(context)) }
   }
 
   /** Closes a live session now, or as soon as its active run settles. */
@@ -327,12 +356,13 @@ export class Sessions {
   /** Closes every live session; the harness calls it when it shuts down. */
   close(): void {
     this.live.closeAll()
+    this.monitors.close()
     this.liveInputs.clear()
     this.capabilityFollowUps.clear()
     this.capabilityFollowUpRuns.clear()
   }
 
-  private async runFollowUp(sessionId: string, text: string, started?: (runId: string) => void): Promise<string> {
+  private async runFollowUp(sessionId: string, text: string, context: string | null, started?: (runId: string) => void): Promise<string> {
     const template = this.liveInputs.get(sessionId)
     if (!template) throw new HarnessError('not_found', 'This session has no live run to follow.')
     const status = this.live.status(sessionId)
@@ -340,6 +370,8 @@ export class Sessions {
       ...structuredClone(template),
       run: { ...template.run, id: randomUUID(), resumedFromRunId: null },
       text,
+      // The client's note is context for this run, merged after the session's own preamble, never its message text.
+      preamble: mergePreamble(template.preamble, context),
       // The follow-up continues exactly the history the live session writes, once it has a file.
       resume: status?.sessionFile ? { sessionFile: status.sessionFile, nativeSessionId: status.nativeSessionId } : template.resume ?? null,
       live: true
@@ -352,8 +384,14 @@ export class Sessions {
     next.continueFrom = null
     next.goal = undefined
     next.workSlice = template.workSlice
-    const { runId } = await this.run(next)
-    return runId
+    try {
+      const { runId } = await this.run(next)
+      return runId
+    } finally {
+      // The note was for this follow-up only: the next one starts from the session's own preamble.
+      const held = this.liveInputs.get(sessionId)
+      if (held) held.preamble = template.preamble ?? null
+    }
   }
 
   /** `request_capability` for one run: the Harness's answers, plus one follow-up when this reply ends. */
@@ -443,7 +481,8 @@ export class Sessions {
           action: boundaryAction,
           operation: { tool, args: (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown> },
           rememberable: scope.allowed && !scope.humanOnly,
-          standing: scope.humanOnly ? (scope.allowGlobalApproval ? 'switch' : 'none') : undefined
+          rememberOutside: inspection.outside && hostScope.allowed && scope.allowGlobalApproval === true,
+          standing: scope.humanOnly ? (scope.allowGlobalApproval ? (inspection.outside ? (hostScope.allowed ? 'workspace' : 'none') : 'switch') : 'none') : undefined
         })
         if (decision !== 'approved') return { code: 'approval_denied', reason: 'The user denied this action. Do not repeat it or ask for permission in a message; choose another approach or report what is blocked.' }
         try {
@@ -469,7 +508,7 @@ export class Sessions {
         }
       },
       requestWorkspaceWriteScope: async (tool, args, reason) => {
-        if (diagnostic || automatic || tool.toLowerCase() !== 'bash') return false
+        if (diagnostic || automatic || (tool.toLowerCase() !== 'bash' && tool !== MONITOR)) return false
         const record = loadRun(this.env.root, run.runId)
         if (!isActiveStatus(record.status) || (record.trigger != null && record.trigger !== 'user')) return false
         const operationArgs = (args && typeof args === 'object' && !Array.isArray(args) ? args : {}) as Record<string, unknown>
@@ -487,7 +526,8 @@ export class Sessions {
           action: `${reason}\n\nCommand to be run once after approval:\n${formatBashCommandForApproval(operationArgs.command)}`,
           operation: { tool, args: operationArgs },
           rememberable: false,
-          standing: 'none'
+          rememberOutside: scope.allowed && (!scope.humanOnly || scope.allowGlobalApproval === true),
+          standing: scope.allowed && (!scope.humanOnly || scope.allowGlobalApproval === true) ? 'workspace' : 'none'
         })
         if (decision !== 'approved') return false
         const currentRecord = loadRun(this.env.root, run.runId)
@@ -680,9 +720,12 @@ export class Sessions {
     const canRequestCapability = harnessToolsEnabled && !!this.options.capabilityRequests && !input.automatic
       && !input.run.relation && (input.depth ?? 0) === 0 && (input.run.trigger == null || input.run.trigger === 'user')
       && this.options.capabilityRequests.descriptors().length > 0
+    const presetTools = input.run.preset === 'office' || input.run.preset === 'chat' || input.run.preset === 'workbench'
+      ? [RENDER_UI, ...OFFICE_TOOL_NAMES]
+      : []
     const requestedTools = [...new Set([
       ...input.tools.allow.filter((name) => name !== SPAWN_SUBAGENT && name !== WAIT_SUBAGENTS && (name !== ASK_USER || canAskUser) && (name !== REQUEST_CAPABILITY || canRequestCapability)),
-      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...DEFAULT_TOOL_NAMES] : []),
+      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...presetTools, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...DEFAULT_TOOL_NAMES, ...MONITOR_TOOLS] : []),
       ...(goalWanted ? GOAL_TOOLS : []),
       ...(broker?.toolNames ?? []),
       ...(canSpawn ? [SPAWN_SUBAGENT, WAIT_SUBAGENTS] : [])
@@ -720,7 +763,8 @@ export class Sessions {
       id: runId,
       projectId: input.run.projectId ?? caller.projectId ?? null,
       mode: input.run.mode ?? 'chat',
-      effectiveMode: input.plan ? 'plan' : 'normal',
+      ...(input.run.preset ? { preset: input.run.preset } : {}),
+      effectiveMode: input.plan ? 'plan' : input.superMode ? 'super' : 'normal',
       harness: input.run.harness ?? 'pi',
       sessionType: input.run.sessionType ?? 'structured',
       sessionId: input.run.sessionId,
@@ -861,7 +905,15 @@ export class Sessions {
     // The goal's instructions are the harness's, not the person's: they ride as a hidden note and the
     // person's own message stays the only visible text (ADR-0089). Who set the goal comes with them.
     const goalNote = goalState ? `${provenanceText('set', goalState)}\n\n${continuationPrompt(goalState)}` : null
-    const hiddenNotes = goalNote && !input.command ? [{ customType: GOAL_CUSTOM_TYPE, content: goalNote }, ...(input.hiddenNotes ?? [])] : input.hiddenNotes
+    const superNote = input.superMode && !input.command
+      ? 'Super Agent Mode is active for this turn. Stay responsive as the main session: answer direct questions immediately, and delegate substantial multi-step research, coding, or document generation tasks to background subagents via `spawn_subagent` with `background: true` (and `wait: false`). Once background subagents are launched, summarize their run IDs and assigned tasks so your turn completes without blocking the user.'
+      : null
+    const extraNotes = [
+      ...(goalNote && !input.command ? [{ customType: GOAL_CUSTOM_TYPE, content: goalNote }] : []),
+      ...(superNote ? [{ customType: 'super-agent-mode', content: superNote }] : []),
+      ...(input.hiddenNotes ?? [])
+    ]
+    const hiddenNotes = extraNotes.length ? extraNotes : undefined
     const run = this.options.runs.start(input.run.sessionId, runId)
     if (run.finished) return { runId, nativeSessionId: null }
     if (variant?.untrustedPlugins.length) {
@@ -883,6 +935,18 @@ export class Sessions {
     try {
       // `skill_load` finds the skills Pi was given, not only the variant's and the shipped ones.
       const skillPaths = harnessToolsEnabled && allow.includes('skill_load') && loadPlugins ? (await loadPlugins()).skillPaths : []
+      // A monitor runs through the same sandboxed shell as bash. A command outside the sandbox is
+      // approved once, before it starts, by the same human-only request bash uses.
+      const monitorShell = createWorkspaceBashOperations(workspaceRoot, {
+        requestWorkspaceWriteScope: () => Promise.resolve(true),
+        workspaceWriteScope: () => input.plan ? 'read-only' : undefined
+      })
+      const monitorHost: MonitorHost = {
+        runId,
+        emit: (type, payload) => run.emit(type, payload),
+        exec: (command, scope, options) => runWithWorkspaceWriteScope(scope, () => monitorShell.exec(command, input.cwd, options)),
+        approveOutside: (command, reason) => gate.requestWorkspaceWriteScope?.(MONITOR, { command, workspaceWriteScope: 'outside' }, reason) ?? Promise.resolve(false)
+      }
       const tools: ToolSpec[] = [
         ...(harnessToolsEnabled && allow.includes(GET_CAPABILITIES) ? [getCapabilitiesTool(() => ({
           capabilities,
@@ -900,7 +964,10 @@ export class Sessions {
           allowedTools: allow,
           harnessTools: harnessToolsEnabled,
           subagents: this.options.subagents,
+          monitors: this.monitors,
+          monitorHost,
           sessionName: naming,
+          ...(this.options.artifacts ? { artifacts: this.options.artifacts } : {}),
           capabilityRequests: canRequestCapability ? this.capabilityPort(input, runId, caller) : null,
           ...(broker ? { connectionTools: () => broker.tools(session, { readOnly: typeof input.connections === 'object' && input.connections.readOnly === true }) } : {})
         }),
@@ -939,6 +1006,7 @@ export class Sessions {
         ...(input.initialBashCommand !== undefined && input.initialBashCommand !== null ? { initialBashCommand: input.initialBashCommand, initialBashAvailable: capabilities.tools.includes('bash') } : {}),
         ...(input.initialBashContext !== undefined && input.initialBashContext !== null ? { initialBashContext: input.initialBashContext } : {}),
         gate,
+        monitorWaits: () => this.monitors.parkedDeadlines(runId),
         onRefusal: (toolCallId, name, refusal) => run.emit('tool.refused', { toolCallId, name, ...refusal, reason: refusal.reason.slice(0, 2000) }),
         restrictTools: input.run.relation === 'subagent',
         ...(input.plan ? { plan: true } : {}),
@@ -962,6 +1030,7 @@ export class Sessions {
           ...firstPartyFor(root, capabilities.contributions),
           runLineageJoin(root, runId),
           this.options.subagents.extension(runId),
+          this.monitors.extension(runId),
           { name: 'image-pruning', factory: imagePruning() },
           { name: COMPACTION_CHECKPOINT_EXTENSION, factory: compactionCheckpoint({ initialTodo: continuation?.todo, planInstructions: checkpointPlanInstructions }) },
           ...(sliceEnabled ? [{ name: WORK_SLICE_EXTENSION, factory: workSliceGuard({ policy: slicePolicy, state: sliceState, preserveCompactionsOnStart: carriedCompactions !== undefined, onRefuse: (event, reason) => { if (typeof event.toolCallId === 'string') run.emit('tool.refused', { toolCallId: event.toolCallId, name: event.toolName, code: 'work_slice', reason: reason.slice(0, 2000) }) } }) }] : []),

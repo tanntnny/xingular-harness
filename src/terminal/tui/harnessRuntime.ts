@@ -657,7 +657,7 @@ export async function createHarnessTerminalRuntime(args: string[], host: Termina
     snapshot(): TerminalSnapshot {
       const usage = session.getContextUsage()
       return Object.freeze({
-        sessionId: session.sessionId, sessionFile: sessionFile ?? undefined, name: sessionName, cwd, account,
+        sessionId: session.sessionId, sessionFile: sessionFile ?? undefined, nativeSessionId: sessionFile ? headerId(sessionFile) ?? undefined : undefined, name: sessionName, cwd, account,
         model: model ? Object.freeze({ id: model.id, provider: model.provider, name: model.name, reasoning: model.reasoning, contextWindow: model.contextWindow }) : undefined,
         thinkingLevel, isStreaming: streaming, idle: !streaming,
         hasUserMessages: messages.some((message) => message.role === 'user'),
@@ -746,6 +746,13 @@ export async function createHarnessTerminalRuntime(args: string[], host: Termina
       await announce()
     },
     goal,
+    async startGoal(objective: string) {
+      const current = goal.get()
+      if (!current) throw new Error('Set a goal with /goal <objective> first.')
+      await startRun(objective, { goal: { objective: current.objective, rounds: current.limits.rounds, hours: current.limits.hours } })
+    },
+    // The goal text is the harness's own: a hidden steer, so no surface shows it as the person's.
+    goalSteer: async content => { await controlCall('terminal.live.steer', { text: content, hidden: true }) },
     async interrupt() {
       if (goal.active() && streaming) goal.pause()
       trace(`interrupt asked streaming=${streaming}`)

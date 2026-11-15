@@ -5,10 +5,11 @@
  */
 import { describePlugin, optionalBadge, surfaceBadge } from '../../../plugins/surfaces'
 import type { Theme } from '@earendil-works/pi-coding-agent'
-import { matchesKey, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 
-import type { Plugin, PluginSetting } from '../../../plugins/types'
+import type { ContributionKind, Plugin, PluginSetting, PluginSource } from '../../../plugins/types'
 import type { Proposal } from '../../../plugins/proposals'
+import { receiptPackageSource } from '../../../hub/receipts'
 import type { HubOverview } from '../../../hub/schema'
 import { HubPage } from './hubPage'
 import { BACK, applyPluginAction, menuRows, rowActions, type MenuCall, type MenuRow, type MenuUi } from '../../pluginMenu'
@@ -17,11 +18,14 @@ import type { TabInfo } from '../chrome'
 import type { TerminalPage } from '../page'
 import { FilterList, type ListRow } from '../list'
 import type { TerminalMouseInput } from '../mouse'
+import { statusMark } from '../glyphs'
 
 const SECTIONS = [
-  { id: 'discovery', title: 'Discovery' },
+  { id: 'discovery', title: 'Discover' },
   { id: 'installed', title: 'Installed' },
-  { id: 'marketplaces', title: 'Marketplaces' }
+  { id: 'marketplaces', title: 'Marketplaces' },
+  { id: 'errors', title: 'Errors' },
+  { id: 'stats', title: 'Stats' }
 ] as const
 type PluginSection = typeof SECTIONS[number]['id'] | 'trust' | 'proposals'
 
@@ -36,15 +40,18 @@ export interface PluginsPageOptions {
 
 type Setting = PluginSetting & { value: number }
 
-const SETTINGS_ROW = 'settings:'
-const PACKAGE_ROW = 'package:'
 const INSTALL_PACKAGE = 'action:install-package'
+const PLUGIN_SETTINGS = 'Settings…'
 const HUB_RECEIPT = 'receipt:'
 const isSwitch = (setting: PluginSetting): boolean => setting.min === 0 && setting.max === 1
 const settingValueText = (setting: Setting): string => isSwitch(setting)
   ? setting.value === 1 ? 'on' : 'off'
   : `${setting.value.toLocaleString('en-US')}${setting.value === setting.default ? ' · default' : ''}`
 const settingsOf = (plugin: Plugin): Setting[] => plugin.settings ?? []
+// Where a plugin came from, in a word a person reads in the Source column.
+const SOURCE_WORD: Record<PluginSource, string> = { builtin: 'built-in', application: 'app', pi: 'Pi', yours: 'yours', shared: 'shared', package: 'package', project: 'project', home: 'home' }
+const BUILTIN_SOURCES: ReadonlySet<PluginSource> = new Set(['builtin', 'application', 'pi'])
+const TYPE_WORD: Record<ContributionKind, string> = { instruction: 'Instruction', skill: 'Skill', command: 'Command', agent: 'Agent', tool: 'Tool', connection: 'MCP', code: 'Extension', theme: 'Theme' }
 // Never execute or silently hide terminal controls in code being reviewed.
 const reviewText = (line: string): string => line.replace(/[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 
@@ -80,11 +87,11 @@ export class PluginsPage implements TerminalPage {
       navigate: page => options.navigate?.(page)
     })
     this.list = new FilterList<string>({
-      theme: options.theme, search: 'always', noun: ['item', 'items'], empty: 'There is nothing to switch or trust here yet.',
+      theme: options.theme, search: 'always', empty: 'There is nothing to switch or trust here yet.',
       onActivate: row => { void this.open(row.id) }
     })
     this.settingsList = new FilterList<string>({
-      theme: options.theme, search: 'always', noun: ['setting', 'settings'], empty: 'This plugin has no settings.',
+      theme: options.theme, search: 'always', empty: 'This plugin has no settings.',
       onActivate: row => { void this.change(row.id) },
       onCancel: () => this.back()
     })
@@ -114,12 +121,15 @@ export class PluginsPage implements TerminalPage {
   }
 
   activeTab(): string { return this.settingsPlugin() ? 'settings' : this.section }
+  title(): string { return 'Plugins' }
 
   hint(): string {
     if (this.preview) return this.preview.status === 'pending' ? '↑↓ scroll · PgUp/PgDn page · Enter decide · Esc back' : '↑↓ scroll · PgUp/PgDn page · Esc back'
     if (this.settingsPlugin()) return this.settingsList.query ? 'Enter change · Esc clear' : 'Enter change · Esc back'
     if (this.section === 'discovery') return this.discoveryPage.hint()
     if (this.section === 'marketplaces') return 'Enter manage marketplace sources · type to search'
+    if (this.section === 'errors') return this.list.query ? 'Enter open what failed · Esc clear' : 'Enter open what failed · type to search'
+    if (this.section === 'stats') return 'Tab sections · read-only counts'
     return this.list.query ? 'Enter actions · Esc clear' : 'Enter actions · type to search'
   }
 
@@ -144,7 +154,7 @@ export class PluginsPage implements TerminalPage {
       try {
         const overview = await call<HubOverview>('hub.list')
         this.hubOverview = overview
-        const sources = new Set(overview.installed.flatMap(receipt => receipt.entry.delivery.kind === 'pi-package' ? [receipt.entry.delivery.source] : []))
+        const sources = new Set(overview.installed.flatMap(receipt => receiptPackageSource(overview.dataRoot, receipt) ?? []))
         this.hubManagedIds = new Set(this.plugins.filter(plugin => plugin.install && sources.has(plugin.install.source)).map(plugin => plugin.id))
       } catch { this.hubOverview = undefined /* Package actions still go through the receipt-aware Harness service. */ }
     } catch (error) {
@@ -168,62 +178,164 @@ export class PluginsPage implements TerminalPage {
 
   /** Switch, trust, settings and package actions stay grouped under their owning plugin. */
   private rows(): ListRow<string>[] {
+    if (this.section === 'stats') return []
+    if (this.section === 'errors') {
+      const errors = this.errorRows()
+      return errors.length ? errors : [{ id: 'action:none', label: 'No plugin errors: every part loaded.', disabled: true, searchText: '' }]
+    }
     if (this.section === 'proposals') return this.proposals.map(proposal => ({
       id: `proposal:${proposal.id}`, label: safeText(proposal.name), detail: proposal.status,
       tone: proposal.status === 'pending' ? 'warning' as const : 'muted' as const,
       searchText: `${proposal.name} ${proposal.description} ${proposal.status}`
     }))
     if (this.section === 'discovery') return []
-    if (this.section === 'marketplaces') return [
-      { id: 'marketplace:hub', group: 'Built-in', label: 'Xingular Hub', detail: 'Refresh in Discovery', tone: 'muted', searchText: 'Xingular Hub official community catalog' },
-      ...(this.hubOverview?.marketplaces ?? []).map(marketplace => ({ id: `marketplace:${marketplace.id}`, group: 'Imported', label: safeText(marketplace.name), detail: marketplace.error ? 'Needs attention' : `${marketplace.pluginCount} plugins`, tone: marketplace.error ? 'warning' as const : 'muted' as const, searchText: `${marketplace.name} ${marketplace.source}` })),
-      { id: 'marketplace:add', group: 'Actions', label: 'Add marketplace…', detail: 'Claude Code', tone: 'accent' as const }
-    ]
+    if (this.section === 'marketplaces') {
+      const state = (marketplace: NonNullable<HubOverview['marketplaces']>[number]): string => marketplace.error ? 'Needs attention' : marketplace.refreshedAt ? `${marketplace.pluginCount} plugins` : 'Not refreshed yet'
+      const row = (marketplace: NonNullable<HubOverview['marketplaces']>[number]): ListRow<string> => ({
+        id: `marketplace:${marketplace.id}`, group: marketplace.builtin ? 'Built-in' : 'Imported', label: safeText(marketplace.name), detail: state(marketplace),
+        tone: marketplace.error ? 'warning' as const : 'muted' as const, searchText: `${marketplace.name} ${marketplace.source} Claude Code`
+      })
+      const marketplaces = this.hubOverview?.marketplaces ?? []
+      const hidden = this.hubOverview?.hiddenDefaults ?? []
+      return [
+        { id: 'marketplace:hub', group: 'Built-in', label: 'Xingular Hub', detail: 'Refresh in Discover', tone: 'muted', searchText: 'Xingular Hub official community catalog' },
+        ...marketplaces.filter(item => item.builtin).map(row),
+        ...marketplaces.filter(item => !item.builtin).map(row),
+        ...(hidden.length ? [{ id: 'marketplace:restore', group: 'Actions', label: 'Restore built-in marketplaces…', detail: hidden.join(', '), tone: 'accent' as const, searchText: 'restore built-in default marketplaces' }] : []),
+        { id: 'marketplace:add', group: 'Actions', label: 'Add marketplace…', detail: 'Claude Code', tone: 'accent' as const }
+      ]
+    }
     if (this.section === 'trust') return this.menu().map(row => this.toRow(row))
-    const out: ListRow<string>[] = []
-    const placed = new Set<string>()
-    const settingsRow = (plugin: Plugin): ListRow<string> => {
-      const count = settingsOf(plugin).length
-      placed.add(plugin.id)
-      return { id: `${SETTINGS_ROW}${plugin.id}`, group: safeText(plugin.title), label: 'Settings', detail: `${count} ${count === 1 ? 'setting' : 'settings'} ›`, tone: 'muted', searchText: `${plugin.title} settings ${settingsOf(plugin).map(setting => setting.label).join(' ')}` }
-    }
-    const menu = this.menu()
-    menu.forEach((row, index) => {
-      out.push(this.toRow(row))
-      const last = menu[index + 1]?.plugin.id !== row.plugin.id
-      if (last && settingsOf(row.plugin).length) out.push(settingsRow(row.plugin))
-    })
-    for (const plugin of this.plugins ?? []) {
-      if (settingsOf(plugin).length && !placed.has(plugin.id)) out.push(settingsRow(plugin))
-      if (plugin.install) {
-        const missing = plugin.source === 'package' && plugin.path === null
-        const source = plugin.install.kind === 'folder' ? 'local folder' : 'package'
-        const hub = this.hubManagedIds.has(plugin.id)
-        out.push({
-          id: `${PACKAGE_ROW}${plugin.id}`, group: safeText(plugin.title), label: missing ? 'Needs attention' : 'Manage package',
-          detail: missing ? 'Package could not be discovered · Enter to manage' : `${source} · ${hub ? 'Marketplace' : 'local'} · ${plugin.version ?? plugin.install.source}`,
-          tone: missing ? 'warning' : 'muted', searchText: `${plugin.title} ${plugin.install.source} ${plugin.version ?? ''} package ${hub ? 'Marketplace Hub' : 'local'} ${missing ? 'incomplete' : ''}`
-        })
+    return this.installedRows()
+  }
+
+  /**
+   * Installed, in three groups: what needs attention first, then the person's own plugins, then the
+   * built-in ones. A row is a whole plugin or one switchable part; Type and Source are its columns.
+   */
+  private installedRows(): ListRow<string>[] {
+    const attention: ListRow<string>[] = []
+    const user: ListRow<string>[] = []
+    const builtin: ListRow<string>[] = []
+    for (const row of this.menu()) {
+      const plugin = row.plugin
+      const part = row.whole ? undefined : plugin.contributions.find(entry => entry.id === row.id)
+      const failed = Boolean(part?.problem)
+      const unsafe = row.whole ? plugin.trust === 'untrusted' || (plugin.source === 'package' && plugin.path === null) : part?.state === 'untrusted'
+      const item: ListRow<string> = {
+        id: this.key(row),
+        label: row.whole ? safeText(plugin.title) : safeText(row.name),
+        glyph: failed ? statusMark('failed') : unsafe ? statusMark('attention') : statusMark(row.on ? 'on' : 'off'),
+        cells: [
+          { text: row.whole ? 'Plugin' : TYPE_WORD[part?.kind ?? 'instruction'], tone: 'muted' },
+          { text: row.whole ? this.sourceWord(plugin) : `in ${safeText(plugin.title)}` }
+        ],
+        searchText: `${row.name} ${plugin.title} ${row.note}`
       }
+      if (failed || unsafe) attention.push({ ...item, group: 'Needs attention', groupTone: 'warning' })
+      else if (BUILTIN_SOURCES.has(plugin.source)) builtin.push({ ...item, group: 'Built-in' })
+      else user.push({ ...item, group: 'User' })
     }
-    out.push({ id: INSTALL_PACKAGE, group: 'Install', label: 'Install package…', detail: 'Folder, npm or Git', tone: 'accent', searchText: 'install add package plugin npm Git folder' })
-    out.push({ id: 'action:trust', group: 'Review', label: 'Review code trust…', tone: 'muted', searchText: 'review trust code' })
-    out.push({ id: 'action:proposals', group: 'Review', label: 'Review proposals…', detail: `${this.proposals.filter(proposal => proposal.status === 'pending').length} pending`, tone: 'muted', searchText: 'review proposals' })
     for (const receipt of this.hubOverview?.installed ?? []) {
-      if (receipt.entry.delivery.kind === 'pi-package') continue
-      out.push({
-        id: `${HUB_RECEIPT}${receipt.entry.id}@${receipt.entry.version}`, group: `${safeText(receipt.entry.channel)} receipt`, label: safeText(receipt.entry.title),
-        detail: `${receipt.entry.version} · ${receipt.state ?? 'installed'}`, tone: receipt.state === 'installed' ? 'success' : 'warning',
+      if (receiptPackageSource(this.hubOverview?.dataRoot ?? null, receipt)) continue
+      user.push({
+        id: `${HUB_RECEIPT}${receipt.entry.id}@${receipt.entry.version}`, group: 'User', label: safeText(receipt.entry.title),
+        glyph: receipt.state === 'installed' ? statusMark('on') : statusMark('attention'),
+        cells: [{ text: 'Plugin', tone: 'muted' }, { text: `${safeText(receipt.entry.channel)} · ${receipt.entry.version}` }],
         searchText: `${receipt.entry.title} ${receipt.entry.id} ${receipt.entry.category} ${receipt.entry.channel} receipt ${receipt.state ?? ''}`
       })
     }
-    return out
+    const actions: ListRow<string>[] = [
+      { id: INSTALL_PACKAGE, group: 'Actions', label: 'Install package…', cells: [{ text: '' }, { text: 'Folder, npm or Git' }], tone: 'muted', searchText: 'install add package plugin npm Git folder' },
+      { id: 'action:trust', group: 'Actions', label: 'Review code trust…', tone: 'muted', searchText: 'review trust code' },
+      { id: 'action:proposals', group: 'Actions', label: 'Review proposals…', cells: [{ text: '' }, { text: `${this.proposals.filter(proposal => proposal.status === 'pending').length} pending` }], tone: 'muted', searchText: 'review proposals' }
+    ]
+    return [...attention, ...user, ...builtin, ...actions]
+  }
+
+  private sourceWord(plugin: Plugin): string {
+    const word = this.hubManagedIds.has(plugin.id) ? 'marketplace' : (SOURCE_WORD[plugin.source] ?? '')
+    return plugin.version ? `${word} · ${plugin.version}` : word
+  }
+
+  /** Everything that failed to load: plugin parts, the catalog, marketplaces and proposals. */
+  private errorRows(): ListRow<string>[] {
+    const rows: ListRow<string>[] = []
+    for (const plugin of this.plugins ?? []) {
+      for (const part of plugin.contributions) {
+        if (!part.problem) continue
+        const labelParts = [
+          { text: safeText(plugin.title) },
+          { text: ` · ${safeText(part.name)}`, tone: 'muted' as const },
+          { text: ` · ${TYPE_WORD[part.kind]}`, tone: 'muted' as const }
+        ]
+        rows.push({
+          id: `error:part:${part.id}`, label: labelParts.map(part => part.text).join(''), labelParts,
+          subtitle: `  ${safeText(part.problem)}`, glyph: statusMark('failed'),
+          searchText: `${plugin.title} ${part.name} ${TYPE_WORD[part.kind]} ${part.problem}`
+        })
+      }
+    }
+    if (this.hubOverview?.error) rows.push({ id: 'error:catalog', label: 'Xingular Hub', labelParts: [{ text: 'Xingular Hub', tone: 'muted' as const }], subtitle: `  ${safeText(this.hubOverview.error)}`, glyph: statusMark('attention'), searchText: `catalog ${this.hubOverview.error}` })
+    for (const marketplace of this.hubOverview?.marketplaces ?? []) {
+      if (!marketplace.error) continue
+      rows.push({ id: `error:marketplace:${marketplace.id}`, label: safeText(marketplace.name), subtitle: `  ${safeText(marketplace.error)}`, glyph: statusMark('attention'), searchText: `${marketplace.name} ${marketplace.error}` })
+    }
+    if (this.proposalError) rows.push({ id: 'error:proposals', label: 'Proposals', subtitle: `  ${safeText(this.proposalError)}`, glyph: statusMark('attention'), searchText: `proposals ${this.proposalError}` })
+    return rows
+  }
+
+  /** The plugin manager's inventory, as read-only counts. */
+  private renderStats(width: number, rows: number): string[] {
+    const theme = this.options.theme()
+    const plugins = this.plugins ?? []
+    const parts = plugins.flatMap(plugin => plugin.contributions)
+    const line = (label: string, value: string): string => {
+      const room = Math.max(1, width - 2)
+      const name = truncateToWidth(safeText(label), Math.max(1, room - visibleWidth(value) - 2), '…')
+      const gap = ' '.repeat(Math.max(2, room - visibleWidth(name) - visibleWidth(value)))
+      return `  ${name}${gap}${theme.fg('muted', safeText(value))}`
+    }
+    const kindCounts = (['instruction', 'skill', 'command', 'agent', 'tool', 'connection', 'code', 'theme'] as const)
+      .map(kind => [kind, parts.filter(part => part.kind === kind)] as const)
+      .filter(([, items]) => items.length > 0)
+    const sources = [...new Set(plugins.map(plugin => plugin.source))]
+    const lines: string[] = []
+    const section = (title: string, entries: [string, string][]): void => {
+      if (lines.length) lines.push('')
+      lines.push(theme.bold(theme.fg('muted', title)))
+      for (const [label, value] of entries) lines.push(line(label, value))
+    }
+    section('Overview', [
+      ['Plugins', plugins.length.toLocaleString('en-US')],
+      ['Parts', parts.length.toLocaleString('en-US')],
+      ['Parts on', `${parts.filter(part => part.state === 'on').length.toLocaleString('en-US')} of ${parts.length.toLocaleString('en-US')}`],
+      ['Untrusted code', plugins.filter(plugin => plugin.trust === 'untrusted').length.toLocaleString('en-US')],
+      ['Packages', plugins.filter(plugin => plugin.install).length.toLocaleString('en-US')]
+    ])
+    if (kindCounts.length) section('Parts by kind', kindCounts.map(([kind, items]) => [TYPE_WORD[kind], `${items.filter(part => part.state === 'on').length} on · ${items.length}`]))
+    if (sources.length) section('Sources', sources.map(source => [SOURCE_WORD[source] ?? String(source ?? 'unknown'), `${plugins.filter(plugin => plugin.source === source).length} plugins`]))
+    section('Marketplace', [
+      ['Catalog entries', (this.hubOverview?.entries.length ?? 0).toLocaleString('en-US')],
+      ['Marketplaces', (this.hubOverview?.marketplaces?.length ?? 0).toLocaleString('en-US')],
+      ['Receipts', (this.hubOverview?.installed.length ?? 0).toLocaleString('en-US')],
+      ['Catalog status', this.hubOverview?.error ? 'refresh failed' : this.hubOverview?.refreshedAt ? `refreshed ${this.hubOverview.refreshedAt}` : 'not refreshed']
+    ])
+    return lines.slice(0, rows).map(text => truncateToWidth(text, width, ''))
   }
 
   private menu(): MenuRow[] {
     const rows = menuRows(this.plugins ?? [], this.projectId)
     if (this.section === 'trust') return rows.filter(row => row.whole && Boolean(row.plugin.code))
-    if (this.section === 'installed') return rows.filter(row => rowActions(row, this.projectId).some(action => action.startsWith('Switch ')))
+    if (this.section === 'installed') {
+      const switchable = rows.filter(row => rowActions(row, this.projectId).some(action => action.startsWith('Switch ')))
+      // A package or a plugin with settings is a row of its own, even when nothing in it can be switched.
+      const placed = new Set(switchable.map(row => row.plugin.id))
+      const own = (this.plugins ?? [])
+        .filter(plugin => !placed.has(plugin.id) && (plugin.install || settingsOf(plugin).length))
+        .map((plugin): MenuRow => ({ id: plugin.id, plugin, whole: true, on: false, name: plugin.title, note: plugin.install ? 'package' : '', label: plugin.title }))
+      return [...switchable, ...own]
+    }
     return []
   }
 
@@ -239,11 +351,26 @@ export class PluginsPage implements TerminalPage {
   }
 
   private async open(id: string): Promise<void> {
+    if (id.startsWith('error:')) {
+      if (id.startsWith('error:part:')) {
+        const partId = id.slice('error:part:'.length)
+        const plugin = (this.plugins ?? []).find(candidate => candidate.contributions.some(part => part.id === partId))
+        if (plugin) { this.selectTab('installed'); this.list.select(`plugin:${plugin.id}`) }
+        return
+      }
+      if (id.startsWith('error:marketplace:')) { this.selectTab('marketplaces'); return }
+      if (id === 'error:catalog') { this.selectTab('discovery'); return }
+      if (id === 'error:proposals') { this.selectTab('proposals'); return }
+      return
+    }
     if (id === 'action:trust' || id === 'action:proposals') { this.selectTab(id === 'action:trust' ? 'trust' : 'proposals'); return }
     if (this.section === 'marketplaces' && id.startsWith('marketplace:')) {
       if (id === 'marketplace:hub') return
       try {
-        if (id === 'marketplace:add') {
+        if (id === 'marketplace:restore') {
+          if (!await this.options.ui.confirm('Restore built-in marketplaces?', `Show ${(this.hubOverview?.hiddenDefaults ?? []).join(', ')} again and read their catalogs. No plugin will be installed.`)) return
+          await this.options.call('hub.marketplaces.restoreDefaults', {})
+        } else if (id === 'marketplace:add') {
           const source = await this.options.ui.input('Add Claude Code marketplace', 'GitHub owner/repo, marketplace URL, or local folder')
           if (!source?.trim()) return
           if (!await this.options.ui.confirm('Add marketplace?', `Import the catalog from ${source.trim()}? Its contents are untrusted and no plugin will be installed.`)) return
@@ -252,9 +379,10 @@ export class PluginsPage implements TerminalPage {
           const marketplaceId = id.slice('marketplace:'.length)
           const marketplace = this.hubOverview?.marketplaces?.find(item => item.id === marketplaceId)
           if (!marketplace) return
-          const action = await this.options.ui.select(`${marketplace.name} · ${marketplace.source}`, ['Refresh marketplace', 'Remove marketplace', BACK])
+          const removeLabel = marketplace.builtin ? 'Hide marketplace' : 'Remove marketplace'
+          const action = await this.options.ui.select(`${marketplace.name} · ${marketplace.source}`, ['Refresh marketplace', removeLabel, BACK])
           if (action === 'Refresh marketplace') await this.options.call('hub.marketplaces.refresh', { id: marketplaceId })
-          else if (action === 'Remove marketplace' && await this.options.ui.confirm(`Remove ${marketplace.name}?`, 'This removes the catalog source. Installed plugins and their records remain.')) await this.options.call('hub.marketplaces.remove', { id: marketplaceId })
+          else if (action === removeLabel && await this.options.ui.confirm(`${marketplace.builtin ? 'Hide' : 'Remove'} ${marketplace.name}?`, marketplace.builtin ? 'This hides the built-in marketplace until you restore it here. Installed plugins and their records remain.' : 'This removes the catalog source. Installed plugins and their records remain.')) await this.options.call('hub.marketplaces.remove', { id: marketplaceId })
           else return
         }
         await this.reload()
@@ -279,26 +407,26 @@ export class PluginsPage implements TerminalPage {
       finally { this.busy = false; this.options.changed() }
       return
     }
-    if (id.startsWith(SETTINGS_ROW)) {
-      this.settingsFor = id.slice(SETTINGS_ROW.length)
-      this.saved = false
-      this.fill()
-      this.options.changed()
-      return
-    }
     if (id === INSTALL_PACKAGE) { await this.installPackage(); return }
-    if (id.startsWith(PACKAGE_ROW)) {
-      const plugin = this.plugins?.find(candidate => candidate.id === id.slice(PACKAGE_ROW.length))
-      if (plugin?.install) await this.managePackage(plugin)
-      return
-    }
     const row = this.menu().find(candidate => this.key(candidate) === id)
     if (!row || this.busy) return
+    const plugin = row.plugin
+    // A whole plugin's menu also carries its settings and its package actions, so one menu does everything.
+    const hubManaged = this.hubManagedIds.has(plugin.id)
+    const packageActions = row.whole && plugin.install ? [
+      ...(hubManaged || plugin.install.kind === 'folder' ? [] : ['Update package']),
+      hubManaged ? 'Uninstall Marketplace version' : 'Remove package'
+    ] : []
+    const extras = row.whole ? [...(settingsOf(plugin).length ? [PLUGIN_SETTINGS] : []), ...packageActions] : []
+    const actions = [...rowActions(row, this.projectId).filter(action => action !== BACK), ...extras, BACK]
+    let action: string | undefined
     this.busy = true
     try {
-      const action = await this.options.ui.select(`${row.plugin.title}: ${describePlugin(row.plugin)}`, rowActions(row, this.projectId))
-      if (action && action !== BACK && await applyPluginAction(this.options.ui, this.options.call, row, action)) this.restart = true
+      action = await this.options.ui.select(`${plugin.title}: ${describePlugin(plugin)}`, actions)
+      if (action && action !== BACK && action !== PLUGIN_SETTINGS && !packageActions.includes(action) && await applyPluginAction(this.options.ui, this.options.call, row, action)) this.restart = true
     } finally { this.busy = false }
+    if (action === PLUGIN_SETTINGS) { this.openSettings(plugin.id); return }
+    if (action && packageActions.includes(action)) { await this.managePackage(plugin, action); return }
     await this.reload()
   }
 
@@ -343,18 +471,12 @@ export class PluginsPage implements TerminalPage {
     }
   }
 
-  private async managePackage(plugin: Plugin): Promise<void> {
+  /** The package action the person chose from the plugin's menu, confirmed before anything changes. */
+  private async managePackage(plugin: Plugin, action: string): Promise<void> {
     if (this.busy || !plugin.install) return
     const hubManaged = this.hubManagedIds.has(plugin.id)
-    const actions = [
-      ...(hubManaged || plugin.install.kind === 'folder' ? [] : ['Update package']),
-      hubManaged ? 'Uninstall Marketplace version' : 'Remove package',
-      BACK
-    ]
     this.busy = true
     try {
-      const action = await this.options.ui.select(`${plugin.title}: ${plugin.install.source}`, actions)
-      if (!action || action === BACK) return
       if (action === 'Update package') {
         const confirmed = await this.options.ui.confirm(`Update ${plugin.title}?`, 'Fetches a newer package version without running its scripts. Changed code remains subject to trust review.')
         if (!confirmed) return
@@ -377,6 +499,13 @@ export class PluginsPage implements TerminalPage {
       this.busy = false
       if (!this.disposed) this.options.changed()
     }
+  }
+
+  private openSettings(pluginId: string): void {
+    this.settingsFor = pluginId
+    this.saved = false
+    this.fill()
+    this.options.changed()
   }
 
   private back(): void {
@@ -459,11 +588,7 @@ export class PluginsPage implements TerminalPage {
 
   private selectedPlugin(): Plugin | undefined {
     const selectedId = this.list.selected?.id
-    return selectedId?.startsWith(SETTINGS_ROW)
-      ? this.plugins?.find(candidate => `${SETTINGS_ROW}${candidate.id}` === selectedId)
-      : selectedId?.startsWith(PACKAGE_ROW)
-        ? this.plugins?.find(candidate => `${PACKAGE_ROW}${candidate.id}` === selectedId)
-        : this.menu().find(candidate => this.key(candidate) === selectedId)?.plugin
+    return this.menu().find(candidate => this.key(candidate) === selectedId)?.plugin
   }
 
   private pluginInspector(plugin: Plugin | undefined, width: number, rows: number): string[] {
@@ -509,6 +634,7 @@ export class PluginsPage implements TerminalPage {
       this.previewOffset = Math.min(this.previewOffset, Math.max(0, content.length - this.previewRows))
       return [theme.bold(`Proposal preview · ${this.previewOffset + 1}/${Math.max(1, content.length)}`), ...content.slice(this.previewOffset, this.previewOffset + this.previewRows)].slice(0, rows).map(line => truncateToWidth(line, width, ''))
     }
+    if (this.section === 'stats') return this.renderStats(width, rows)
     if (this.section === 'proposals' && this.proposalError) return [theme.fg('error', `Could not read proposals: ${safeText(this.proposalError)}`)]
     if (!this.plugins) {
       this.pointerLayout = undefined
@@ -517,7 +643,7 @@ export class PluginsPage implements TerminalPage {
     const plugin = this.settingsPlugin()
     if (plugin) return this.renderSettings(plugin, width, rows)
     const note = this.restart ? [theme.fg('warning', 'Saved. Changes apply when this session restarts.')] : []
-    const paneWidth = inspectorListWidth(width)
+    const paneWidth = this.section === 'installed' ? undefined : inspectorListWidth(width)
     if (paneWidth !== undefined) {
       const bodyRows = Math.max(0, rows - note.length)
       const rightWidth = Math.max(0, width - paneWidth - 3)

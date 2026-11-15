@@ -1,5 +1,6 @@
 import type { Theme } from '@earendil-works/pi-coding-agent'
-import { matchesKey } from '@earendil-works/pi-tui'
+import { matchesKey, stripTerminalSequences } from '@earendil-works/pi-tui'
+import { GLYPH } from '../glyphs'
 import { isPrimaryClick } from '../mouse'
 import type { TabInfo } from '../chrome'
 import type { FollowUpQueueEditor, FollowUpQueueEntry } from '../commands'
@@ -51,9 +52,10 @@ export class FollowUpQueuePage implements TerminalPage {
       if (!group.length) result.push('  (empty)')
       for (const entry of group) {
         const index = entries.indexOf(entry)
-        const marker = index === this.selected ? '›' : ' '
+        const selected = index === this.selected
         const kind = entry.kind === 'steering' ? 'Steer' : 'Follow-up'
-        result.push(`${marker} ${kind}${entry.hasImages ? ' · images' : ''}  ${entry.text.replace(/\s+/g, ' ')}`)
+        const line = `${selected ? GLYPH.pointer : ' '} ${kind}${entry.hasImages ? ' · images' : ''}  ${entry.text.replace(/\s+/g, ' ')}`
+        result.push(selected ? this.options.theme().fg('accent', line) : line)
       }
       result.push('')
     }
@@ -96,7 +98,8 @@ export class FollowUpQueuePage implements TerminalPage {
     const displayed = [...entries.filter(entry => entry.kind === 'steering'), ...entries.filter(entry => entry.kind === 'followUp')]
     let index = 0
     for (let row = 0; row < rendered.length; row++) {
-      if (rendered[row]!.startsWith('› ') || rendered[row]!.startsWith('  Steer') || rendered[row]!.startsWith('  Follow-up')) {
+      const lineText = stripTerminalSequences(rendered[row]!)
+      if (lineText.startsWith(`${GLYPH.pointer} `) || lineText.startsWith('  Steer') || lineText.startsWith('  Follow-up')) {
         if (row === line) { this.selected = entries.indexOf(displayed[index]!); this.options.changed(); return { handled: true, render: true } }
         index++
       }

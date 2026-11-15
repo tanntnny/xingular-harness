@@ -5,7 +5,7 @@ import type { Theme } from '@earendil-works/pi-coding-agent'
 import { matchesKey, parseColor, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 
 import type { ContextAttribution, ContextGroup, ContextRow } from '../../../context/types'
-import { CHROME_PAD, padded, selectedRow, type TabInfo } from '../chrome'
+import { CHROME_PAD, padded, type TabInfo } from '../chrome'
 import type { TerminalPage } from '../page'
 import { SERIES_COLORS } from '../theme'
 
@@ -515,8 +515,7 @@ export class ContextPage implements TerminalPage {
     const rest = extras.join('  ')
     const gap = Math.max(1, inner - visibleWidth(left) - visibleWidth(tail) - (rest ? visibleWidth(rest) + 2 : 0))
     const line = `${left}${' '.repeat(gap)}${rest ? theme.fg('dim', rest) + '  ' : ''}${tail}`
-    if (selected) return selectedRow(padded(line, width), width, theme)
-    return padded(line, width)
+    return padded(selected ? theme.bold(line) : line, width)
   }
 
   private growthBody(width: number, theme: Theme): string[] {

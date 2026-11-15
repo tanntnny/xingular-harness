@@ -1,3 +1,4 @@
+import { questionAnswerProblem } from '../../sessions/contracts'
 import type { QuestionAnswer } from '../../sessions/registry'
 import type { TerminalDecision } from '../tui/runtime'
 
@@ -18,6 +19,7 @@ export interface QuestionDockOptionView extends QuestionOption {
 }
 
 export interface QuestionDockView {
+  questionId: string
   question: string
   summary: string
   tabs: { label: string; index: number; active: boolean }[]
@@ -62,6 +64,37 @@ function questionLabel(question: QuestionDockQuestion): string {
   return source.split(/\s+/u).filter(Boolean).slice(0, 2).join(' ') || 'Question'
 }
 
+export interface QuestionAnswerRefusal {
+  message: string
+  /** Position of the question the refusal is about, so the dock can open it. */
+  index: number
+}
+
+/**
+ * The same rule the server applies, checked before the answer leaves the terminal. The message says
+ * which question it is about and, for a choice that belongs elsewhere, which question owns it.
+ */
+export function questionAnswerRefusal(questions: readonly QuestionDockQuestion[], answers: QuestionDockAnswers): QuestionAnswerRefusal | undefined {
+  for (const { questionId, answer } of answers) {
+    const index = questions.findIndex(item => item.requestId === questionId)
+    const question = questions[index]
+    if (!question) continue
+    const problem = questionAnswerProblem(question, answer)
+    if (!problem) continue
+    const place = `question ${index + 1} of ${questions.length}`
+    const foreign = problem.field === 'selection'
+      ? answer.selected.find(label => !question.options.some(option => option.label === label))
+      : undefined
+    const ownerIndex = foreign === undefined ? -1 : questions.findIndex((item, at) => at !== index && item.options.some(option => option.label === foreign))
+    if (foreign !== undefined && ownerIndex >= 0) {
+      const owner = questions[ownerIndex]!.summary?.trim() || `question ${ownerIndex + 1}`
+      return { index, message: `${problem.message} It belongs to question ${ownerIndex + 1} "${owner}". Choose again on ${place}.` }
+    }
+    return { index, message: `${problem.message} (${place})` }
+  }
+  return undefined
+}
+
 export class QuestionDockState {
   private resultPromise: Promise<QuestionDockAnswers | undefined>
   private readonly drafts: AnswerDraft[]
@@ -86,8 +119,9 @@ export class QuestionDockState {
   /** Resolves on each submit attempt; a refused answer resolves nothing and re-arms after `fail`. */
   get result(): Promise<QuestionDockAnswers | undefined> { return this.resultPromise }
 
-  /** Sends the form back to editing with the refusal reason; no draft is changed. */
-  fail(message: string): void {
+  /** Sends the form back to editing with the refusal reason; no draft is changed. A refusal about one question opens that question. */
+  fail(message: string, questionIndex?: number): void {
+    if (questionIndex !== undefined) this.selectQuestion(questionIndex)
     this.errorValue = message
     this.submittingValue = false
     this.settled = false
@@ -105,6 +139,7 @@ export class QuestionDockState {
     const allOtherQuestionsAnswered = this.drafts.every((answer, index) => index === this.activeIndex || this.isAnswered(index, answer))
     const action = this.hasAnswer(this.activeIndex, draft) ? 'Continue' : 'Skip'
     return {
+      questionId: question.requestId,
       question: question.question ?? 'Question',
       summary: questionLabel(question),
       tabs: this.questions.map((item, index) => ({ label: questionLabel(item), index, active: index === this.activeIndex })),

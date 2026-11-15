@@ -2,7 +2,7 @@
 import type { ExtensionUIContext, ExtensionUIDialogOptions, KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent'
 import { Editor, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type Focusable, type OverlayHandle, type OverlayOptions, type SelectListTheme, type TUI, type TuiMouseEventResult } from '@earendil-works/pi-tui'
 
-import { CENTER_DIALOG_PAD, CHROME_ROWS, blockFrame, centerDialogChromeRows, centerDialogContentWidth, centerDialogFrame, centerDialogVerticalPad, contentWidth, pageFrame, safeText, selectionText } from './chrome'
+import { CENTER_DIALOG_CHROME_ROWS, CHROME_ROWS, blockFrame, centerDialogContentWidth, centerDialogFrame, contentWidth, pageFrame, pageHeader, safeText } from './chrome'
 import { centeredDialogHost, dialogFits, pageOverlayOptions, pageRows } from './dialogGeometry'
 import { FilterList } from './list'
 import { searchFieldRowsFor } from './search'
@@ -19,7 +19,7 @@ export type TerminalDialogOptions = ExtensionUIDialogOptions & { page?: boolean 
 export type DialogVariant = 'block' | 'page'
 export function selectTheme(theme: Theme): SelectListTheme {
   return {
-    selectedPrefix: text => selectionText(theme, text), selectedText: text => selectionText(theme, text.replace(/^→/, '❯')),
+    selectedPrefix: text => theme.fg('accent', text.replace(/^→/, '❯')), selectedText: text => theme.fg('accent', text.replace(/^→/, '❯')),
     description: text => theme.fg('muted', text), scrollInfo: text => theme.fg('dim', text),
     noMatch: text => theme.fg('warning', text.replace('commands', 'options'))
   }
@@ -50,7 +50,6 @@ export class SearchableSelect implements Component, Focusable {
       theme, search,
       rows: this.labels.map((label, index) => ({ id: String(index), label, ...(groups?.[index] ? { group: groups[index] } : {}), data: index })),
       limit: () => this.windowRows(),
-      noun: ['option', 'options'],
       onActivate: row => this.select(row.data ?? 0),
       onCancel: cancel
     })
@@ -59,10 +58,9 @@ export class SearchableSelect implements Component, Focusable {
   set focused(value: boolean) { this.focusedValue = value; this.list.focused = value }
   get pinnedRows(): number { return this.list.pinnedRows }
   private contentRows(): number {
-    const centered = centeredDialogHost(this.tui)
+    const centered = centeredDialogHost(this.tui) && dialogFits(this.tui.terminal.columns, this.tui.terminal.rows)
     const maxRows = centered ? pageRows(this.tui) : Math.max(3, Math.floor(this.tui.terminal.rows * 0.8))
-    const chromeRows = centered ? centerDialogChromeRows(maxRows) : CHROME_ROWS
-    return Math.max(1, maxRows - chromeRows)
+    return Math.max(1, maxRows - (centered ? CENTER_DIALOG_CHROME_ROWS : CHROME_ROWS))
   }
   private searchRows(): number { return searchFieldRowsFor(this.contentRows()) }
   private windowRows(): number {
@@ -110,8 +108,7 @@ export class DialogPanel implements Component, Focusable {
       this.handleInput(key)
       return { handled: true, render: true }
     }
-    if (event.type !== 'move' && event.type !== 'click') return undefined
-    if (event.type === 'click' && event.button !== 'left') return undefined
+    if (event.type !== 'click' || event.button !== 'left') return undefined
     const row = this.mouseContentRows[event.y - this.mouseBodyStart]
     if (row === undefined) return undefined
     const mouseAware = this.content as Component
@@ -133,10 +130,9 @@ export class DialogPanel implements Component, Focusable {
       ? wrapTextWithAnsi(stripTerminalSequences(this.message).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').replace(/\t/g, '    '), inner)
       : []
     const content = this.content.render(inner)
-    const frameRows = this.centered ? CENTER_DIALOG_PAD * 2 + 2 : CHROME_ROWS
+    const frameRows = this.centered ? CENTER_DIALOG_CHROME_ROWS : CHROME_ROWS
     const maxHeight = this.maxRows ? Math.max(3, Math.floor(this.maxRows())) : details.length + content.length + frameRows
-    const chromeRows = this.centered ? centerDialogChromeRows(maxHeight) : CHROME_ROWS
-    const budget = Math.max(0, maxHeight - chromeRows)
+    const budget = Math.max(0, maxHeight - frameRows)
     // Keep choices mounted even when an approval contains a large command or path.
     const minContent = Math.min(content.length, Math.min(2, budget))
     const detailBudget = Math.min(details.length, Math.max(0, budget - Math.max(minContent, Math.min(content.length, budget))))
@@ -155,17 +151,17 @@ export class DialogPanel implements Component, Focusable {
     body.push(...content.slice(0, pinned), ...scrolling.slice(first, first + room))
     this.mouseContentRows.push(...Array.from({ length: pinned }, (_, index) => index))
     this.mouseContentRows.push(...Array.from({ length: Math.min(room, scrolling.length - first) }, (_, index) => pinned + first + index))
-    const height = this.centered ? body.length + centerDialogChromeRows(body.length + chromeRows) : maxHeight
-    this.mouseBodyStart = this.centered ? centerDialogVerticalPad(height) + 2 : 2
+    const height = this.centered ? body.length + frameRows : maxHeight
+    this.mouseBodyStart = 3 // the top row, header and blank row sit above the body
     const seconds = this.deadline === undefined ? undefined : `${Math.max(0, Math.ceil((this.deadline - Date.now()) / 1000))}s`
     let footer = this.hint
     if (details.length > detailBudget) {
       footer = `PgUp/PgDn details ${this.detailOffset + 1}-${this.detailOffset + detailBudget}/${details.length} · ${footer}`
       if (visibleWidth(footer) > inner) footer = 'PgUp/PgDn details · Enter · Esc'
     }
-    const frame = { title: this.title, meta: seconds, body, footer, width, theme }
-    if (this.centered) return centerDialogFrame({ title: this.title, body, width, rows: height, theme })
-    return (this.variant === 'page' && this.maxRows ? pageFrame({ ...frame, rows: height }) : blockFrame(frame)).slice(0, height)
+    const header = pageHeader({ title: this.title, meta: seconds, tabs: [], activeId: '', width: inner, theme })
+    if (this.centered) return centerDialogFrame({ header, body, footer, width, rows: height, theme })
+    return (this.variant === 'page' && this.maxRows ? pageFrame({ header, body, footer, width, rows: height, theme }) : blockFrame({ header, body, footer, width, theme })).slice(0, height)
   }
 }
 

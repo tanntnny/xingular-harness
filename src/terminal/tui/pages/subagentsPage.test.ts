@@ -29,7 +29,7 @@ describe('SubagentsPage', () => {
     const output = plain(page)
     const lines = output.split('\n')
     expect(lines.findIndex(line => line.includes('main  Fix the login'))).toBeLessThan(lines.findIndex(line => line.includes('Inspect auth flow')))
-    expect(output).toContain('1 active · 1 total')
+    expect(page.meta()).toBe('1 active · 1 total')
     expect(output).toContain('Profile: main')
     expect(output).toContain('Fix the login bug')
     expect(output).toContain('acct Main · model openai/gpt-5 · eff low')

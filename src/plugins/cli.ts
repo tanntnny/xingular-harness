@@ -9,6 +9,8 @@ import { Harness, type HarnessOptions } from '../harness'
 import * as api from './api'
 import * as install from './install'
 import type { Plugin } from './types'
+import { PROFILE_DIRECTORY } from '../core/interactiveProfile'
+import { statusMark } from '../terminal/tui/glyphs'
 
 export const PLUGINS_USAGE = `Usage: xagent plugins <command> [options]
 
@@ -23,8 +25,8 @@ export const PLUGINS_USAGE = `Usage: xagent plugins <command> [options]
   untrust <plugin id>          Stop trusting its code
 
 Options:
-  --data <dir>       Data directory (default: ~/.xingular-harness/data)
-  --state <dir>      State directory (default: ~/.xingular-harness/state)
+  --data <dir>       Data directory (default: ~/.xagent/data)
+  --state <dir>      State directory (default: ~/.xagent/state)
   --cwd <dir>        Also list what this working folder brings
   --project <id>     attach/detach for one project instead of everywhere
   --agent <id>       attach/detach for one agent instead of everywhere
@@ -67,7 +69,7 @@ function describe(plugin: Plugin): string {
   const lines = [`${plugin.title} (${plugin.id})`, `  ${plugin.description || 'No description.'}`, `  Source: ${plugin.source}${plugin.version ? ` ${plugin.version}` : ''}${plugin.path ? ` · ${plugin.path}` : ''}`, `  State: ${stateOf(plugin)}`]
   if (plugin.extends.length) lines.push(`  Extends: ${plugin.extends.join(', ')}`)
   if (plugin.code) lines.push(`  Code (${plugin.trust}), fingerprint ${plugin.code.hash.slice(0, 12)}:`, ...plugin.code.files.map((file) => `    ${file}`))
-  for (const entry of plugin.contributions) lines.push(`  ${entry.state === 'on' ? '●' : '○'} ${entry.kind} ${entry.name} (${entry.id})${entry.scope ? ` · ${entry.scope}` : ''}${entry.problem ? ` · last run failed: ${entry.problem}` : ''}`)
+  for (const entry of plugin.contributions) lines.push(`  ${statusMark(entry.state === 'on' ? 'on' : 'off').char} ${entry.kind} ${entry.name} (${entry.id})${entry.scope ? ` · ${entry.scope}` : ''}${entry.problem ? ` · last run failed: ${entry.problem}` : ''}`)
   return lines.join('\n')
 }
 
@@ -86,7 +88,7 @@ export async function runPluginsCli(argv: string[], dependencies: PluginsCliDepe
     return command ? 0 : 2
   }
   const base = dependencies.cwd ?? process.cwd()
-  const root = join(dependencies.home ?? homedir(), '.xingular-harness')
+  const root = join(dependencies.home ?? homedir(), PROFILE_DIRECTORY)
   const options: HarnessOptions = { dataRoot: parsed.values.data ? resolve(base, parsed.values.data) : join(root, 'data'), stateDir: parsed.values.state ? resolve(base, parsed.values.state) : join(root, 'state'), productName: DEFAULT_PRODUCT_NAME }
   // Built without opening the data root: a plugin command must not settle runs or migrate a Wiki
   // that another process may be using.

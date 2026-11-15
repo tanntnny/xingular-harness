@@ -19,7 +19,7 @@ beforeAll(async () => {
   }
   if (browser) page = await browser.newPage()
 }, 60_000)
-afterAll(async () => { await browser?.close() })
+afterAll(async () => { await browser?.close() }, 30_000)
 
 const run = async <T>(operation: Parameters<typeof pageCall>[0]): Promise<T> => pageReply<T>(await page.evaluate(pageCall(operation)))
 
@@ -145,6 +145,329 @@ describe('the page helper in a real page', () => {
     expect(await page.locator('[data-harness-annotation-overlay]').count()).toBe(0)
     await page.click('#go')
     expect(await page.evaluate(() => (globalThis as any).clicked)).toBe(1)
+  }, 60_000)
+
+  it('delivers a comment and a later toolbar action in order without dropping either', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main><button id="target">Save</button></main>')
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'ordered' })
+    await page.click('#target')
+    await page.keyboard.type('Make this primary')
+    await page.keyboard.press('Alt+Enter')
+    await page.locator('#target').focus()
+    await page.keyboard.press('Alt+A')
+    const first = await run<{ result: { body: string } | null; command: unknown }>({ operation: 'next', captureId: 'ordered' })
+    const second = await run<{ result: unknown; command: { kind: string; active: boolean } | null }>({ operation: 'next', captureId: 'ordered' })
+    expect(first.result?.body).toBe('Make this primary')
+    expect(first.command).toBeNull()
+    expect(second.result).toBeNull()
+    expect(second.command).toEqual({ kind: 'pick', active: false })
+    await run({ operation: 'cancel', captureId: 'ordered' })
+  }, 60_000)
+
+  it('refuses new toolbar actions instead of dropping queued actions when full', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main><button id="target">Save</button></main>')
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'full' })
+    await page.locator('#target').focus()
+    for (let index = 0; index < 51; index++) await page.keyboard.press('Alt+A')
+    const events: Array<{ command: { kind: string; active: boolean } | null }> = []
+    for (let index = 0; index < 51; index++) events.push(await run({ operation: 'next', captureId: 'full' }))
+    expect(events.slice(0, 50).map(event => event.command?.active)).toEqual(Array.from({ length: 50 }, (_, index) => index % 2 !== 0))
+    expect(events[50].command).toBeNull()
+    await run({ operation: 'cancel', captureId: 'full' })
+  }, 60_000)
+
+  it('retargets a pick to its parent and back, by chip and by keyboard, without sending anything', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main><section id="card"><div id="inner"><button id="go">Save draft</button></div></section></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    type Next = { active: boolean; result: null | { action: string; body: string; target: { kind: string; tag?: string; selector?: string } } }
+    const popover = async () => page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      return {
+        label: root.querySelector('.what').textContent,
+        row: (globalThis as any).getComputedStyle(root.querySelector('.retarget')).display,
+        parentDisabled: root.querySelector('[data-retarget="parent"]').disabled,
+        childDisabled: root.querySelector('[data-retarget="child"]').disabled
+      }
+    })
+    const clickRetarget = (direction: string) => page.evaluate((which: string) => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      root.querySelector('[data-retarget="' + which + '"]').click()
+    }, direction)
+
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'r1' })
+    await page.click('#go')
+    await page.waitForTimeout(50)
+    // The click lands on the innermost element, and moving up starts available while going back does not.
+    const picked = await popover()
+    expect(picked.label).toContain('<button>')
+    expect(picked.row).toBe('flex')
+    expect(picked.parentDisabled).toBe(false)
+    expect(picked.childDisabled).toBe(true)
+
+    await clickRetarget('parent')
+    const parent = await popover()
+    expect(parent.label).toContain('<div>')
+    expect(parent.childDisabled).toBe(false)
+    // Retargeting is not an action: nothing has been submitted yet.
+    expect((await run<Next>({ operation: 'next', captureId: 'r1' })).result).toBeNull()
+
+    await page.keyboard.type('Tighten this card')
+    await page.keyboard.press('Alt+ArrowUp')
+    expect((await popover()).label).toContain('<section>')
+    await page.keyboard.press('Alt+ArrowDown')
+    expect((await popover()).label).toContain('<div>')
+
+    await page.keyboard.press('Control+Enter')
+    const note = (await run<Next>({ operation: 'next', captureId: 'r1' })).result
+    expect(note).toMatchObject({ action: 'send', body: 'Tighten this card', target: { kind: 'element', tag: 'div' } })
+    expect(note?.target.selector).toContain('inner')
+    // The retargeted parent is a target the store accepts, pins and reveal included.
+    expect(validateTarget(note!.target)).toEqual(note!.target)
+    await run({ operation: 'cancel', captureId: 'r1' })
+  }, 60_000)
+
+  it('steps over zero-size wrappers and stops at the top of the page', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main><div style="display:contents"><section id="wrap"><div id="outer"><button id="go">Save</button></div></section></div></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    const popover = async () => page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      return {
+        label: root.querySelector('.what').textContent,
+        toast: root.querySelector('.toast').textContent,
+        parentDisabled: root.querySelector('[data-retarget="parent"]').disabled
+      }
+    })
+
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'r2' })
+    await page.click('#go')
+    await page.waitForTimeout(50)
+    await page.keyboard.press('Alt+ArrowUp')
+    expect((await popover()).label).toContain('<div>')
+    await page.keyboard.press('Alt+ArrowUp')
+    expect((await popover()).label).toContain('<section>')
+    // A display:contents wrapper has nothing to outline, so it is stepped over in one move.
+    await page.keyboard.press('Alt+ArrowUp')
+    expect((await popover()).label).toContain('<main>')
+    // There is nothing left above main: the target stays and the reason is shown.
+    await page.keyboard.press('Alt+ArrowUp')
+    const top = await popover()
+    expect(top.toast).toMatch(/top of the page/i)
+    expect(top.label).toContain('<main>')
+    expect(top.parentDisabled).toBe(true)
+    await run({ operation: 'cancel', captureId: 'r2' })
+  }, 60_000)
+
+  it('offers no retarget for a text selection', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main><p id="plain">The quick brown fox jumps.</p></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    type Next = { active: boolean; result: null | { target: { kind: string; tag?: string } } }
+    const popover = async () => page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      return {
+        label: root.querySelector('.what').textContent,
+        row: (globalThis as any).getComputedStyle(root.querySelector('.retarget')).display
+      }
+    })
+
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'r3' })
+    await page.waitForTimeout(50)
+
+    // A text selection has no element to walk up from, so the row is not offered.
+    const box = (await page.locator('#plain').boundingBox())!
+    await page.mouse.move(box.x + 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2, { steps: 5 })
+    await page.mouse.up()
+    await page.waitForTimeout(50)
+    expect((await popover()).row).toBe('none')
+    await page.keyboard.press('Escape')
+    expect((await run<Next>({ operation: 'next', captureId: 'r3' })).result).toBeNull()
+    await run({ operation: 'cancel', captureId: 'r3' })
+  }, 60_000)
+
+  it('mounts the floating bottom toolbar, lets the page receive clicks when Pick is off, queues prompt batches, and drives Before/After review', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main><h1>Title</h1><button id="go" onclick="window.routed=(window.routed||0)+1">Navigate</button></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    type Next = {
+      active: boolean
+      pickActive?: boolean
+      result: null | { action: string; body: string; target: { kind: string; tag?: string } }
+      command?: null | { kind: string; pickActive?: boolean; prompt?: string; view?: string }
+    }
+    await run({
+      operation: 'begin',
+      kind: 'inspect',
+      captureId: 'bar1',
+      pickActive: true,
+      sync: {
+        queued: [{ id: 'n1', label: 'button "Navigate"', body: 'Make it primary', url: 'about:blank', target: { kind: 'element', tag: 'button', role: 'button', name: 'Navigate', text: 'Navigate', context: '', selector: '#go' } }],
+        review: null
+      }
+    })
+    expect(await page.evaluate(() => {
+      const host = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]')
+      return host?.shadowRoot?.querySelector('[data-bar-action="toggle-queue"]')?.textContent ?? ''
+    })).toBe('1 queued')
+
+    // Turn Pick off in the floating bottom toolbar: clicking #go now fires the page's own handler while the toolbar stays mounted.
+    await page.evaluate(() => {
+      const host = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]')
+      host.shadowRoot.querySelector('[data-bar-action="toggle-pick"]').click()
+    })
+    const pickOff = await run<Next>({ operation: 'next', captureId: 'bar1' })
+    expect(pickOff).toMatchObject({ active: true, pickActive: false, command: { kind: 'pick', active: false } })
+    await page.click('#go')
+    expect(await page.evaluate(() => (globalThis as any).routed)).toBe(1)
+    expect(await page.locator('[data-harness-annotation-overlay]').count()).toBe(1)
+
+    // Submit an inline prompt + queued batch from the toolbar.
+    await page.evaluate(() => {
+      const host = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]')
+      const input = host.shadowRoot.querySelector('.bar-prompt')
+      input.value = 'Use brand blue'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      host.shadowRoot.querySelector('[data-bar-action="send-batch"]').click()
+    })
+    const batch = await run<Next>({ operation: 'next', captureId: 'bar1' })
+    expect(batch.command).toMatchObject({ kind: 'sendBatch', prompt: 'Use brand blue' })
+
+    // Sync a completed review and test Before / Apply actions in the floating toolbar.
+    await run({
+      operation: 'sync',
+      sync: {
+        queued: [],
+        review: { status: 'review', view: 'after', canToggle: true, changedFiles: 2, noteCount: 1 }
+      }
+    })
+    await page.evaluate(() => {
+      const host = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]')
+      host.shadowRoot.querySelector('[data-bar-action="view-before"]').click()
+    })
+    expect((await run<Next>({ operation: 'next', captureId: 'bar1' })).command).toEqual({ kind: 'reviewPreview', view: 'before' })
+
+    await page.evaluate(() => {
+      const host = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]')
+      host.shadowRoot.querySelector('[data-bar-action="review-apply"]').click()
+    })
+    expect((await run<Next>({ operation: 'next', captureId: 'bar1' })).command).toEqual({ kind: 'reviewApply' })
+    await run({ operation: 'cancel', captureId: 'bar1' })
+  }, 60_000)
+
+  it('draws a frosted tray with icon controls, and glides one outline rectangle between components', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main style="font:16px system-ui"><h1 style="margin:40px">Title</h1><button id="go" style="margin:40px;padding:10px 16px">Navigate</button><p id="tail" style="margin:40px">Tail paragraph</p></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    await run({
+      operation: 'begin',
+      kind: 'inspect',
+      captureId: 'look1',
+      pickActive: true,
+      sync: {
+        queued: [{ id: 'n1', label: 'button "Navigate"', body: 'Make it primary', url: 'about:blank', target: { kind: 'element', tag: 'button', role: 'button', name: 'Navigate', text: 'Navigate', context: '', selector: '#go' } }],
+        review: null
+      }
+    })
+
+    const look = await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const bar = root.querySelector('.bar')
+      const style = (globalThis as any).getComputedStyle(bar)
+      const buttons = [...root.querySelectorAll('.bar [data-bar-action]')]
+      // The Before/After toggle is a two-state preview switch, so it carries labels only.
+      const actions = buttons.filter(button => !button.closest('.seg-group'))
+      return {
+        radius: style.borderTopLeftRadius,
+        border: style.borderTopWidth,
+        backdrop: style.backdropFilter || style.webkitBackdropFilter,
+        alpha: Number((style.backgroundColor.match(/[\d.]+\)$/) ?? ['0)'])[0].replace(')', '')),
+        controlRadius: (globalThis as any).getComputedStyle(root.querySelector('[data-bar-action="toggle-pick"]')).borderTopLeftRadius,
+        primaryBackground: (globalThis as any).getComputedStyle(root.querySelector('[data-bar-action="send-batch"]')).backgroundColor,
+        primaryForeground: (globalThis as any).getComputedStyle(root.querySelector('[data-bar-action="send-batch"]')).color,
+        outlineColor: (globalThis as any).getComputedStyle(root.querySelector('.box')).borderTopColor,
+        buttons: buttons.length,
+        actions: actions.length,
+        withIcon: actions.filter(button => button.querySelector('svg[aria-hidden="true"]')).length,
+        unnamed: buttons.filter(button => !(button.textContent.trim() || button.getAttribute('aria-label'))).length,
+        queueText: root.querySelector('[data-bar-action="toggle-queue"]').textContent
+      }
+    })
+    // Gently rounded, not a pill, borderless, frosted, with the Workspace blue as its accent.
+    expect(look.radius).toBe('14px')
+    expect(look.border).toBe('0px')
+    expect(look.primaryBackground).toBe('rgb(179, 185, 244)')
+    expect(look.primaryForeground).toBe('rgb(29, 34, 82)')
+    expect(look.outlineColor).toBe('rgb(179, 185, 244)')
+    expect(look.controlRadius).toBe('9px')
+    expect(look.backdrop).toContain('blur')
+    expect(look.alpha).toBeGreaterThan(0.3)
+    expect(look.alpha).toBeLessThan(0.9)
+    expect(look.buttons).toBeGreaterThan(3)
+    expect(look.actions).toBeGreaterThan(5)
+    expect(look.withIcon).toBe(look.actions)
+    expect(look.unnamed).toBe(0)
+    expect(look.queueText).toBe('1 queued')
+
+    type Box = { count: number; top: number; left: number; opacity: string; transition: string; background: string; backgroundImage: string }
+    const box = async (): Promise<Box> => page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const boxes = [...root.querySelectorAll('.box')]
+      const rect = boxes[0].getBoundingClientRect()
+      const style = (globalThis as any).getComputedStyle(boxes[0])
+      return { count: boxes.length, top: rect.top, left: rect.left, opacity: style.opacity, transition: style.transitionDuration, background: style.backgroundColor, backgroundImage: style.backgroundImage }
+    })
+    const hover = async (selector: string) => {
+      const rect = await page.locator(selector).boundingBox()
+      await page.mouse.move(rect!.x + rect!.width / 2, rect!.y + rect!.height / 2, { steps: 4 })
+      await page.waitForTimeout(220)
+      const target = await page.locator(selector).boundingBox()
+      return { top: target!.y, left: target!.x, width: target!.width }
+    }
+
+    // One rectangle is reused: hovering another component moves it instead of adding a node.
+    const first = await hover('#go')
+    const before = await box()
+    expect(before.count).toBe(1)
+    expect(before.opacity).toBe('1')
+    expect(before.transition).toContain('0.14s')
+    // Border only: the outline never tints what is under it.
+    expect(before.backgroundImage).toBe('none')
+    expect(before.background).toBe('rgba(0, 0, 0, 0)')
+    expect(Math.abs(before.top - first.top)).toBeLessThan(3)
+    expect(Math.abs(before.left - first.left)).toBeLessThan(3)
+
+    const second = await hover('#tail')
+    const after = await box()
+    expect(after.count).toBe(1)
+    expect(Math.abs(after.top - second.top)).toBeLessThan(3)
+    expect(Math.abs(after.left - second.left)).toBeLessThan(3)
+    expect(Math.abs(after.top - before.top)).toBeGreaterThan(10)
+
+    // The glide is presentation only: reduced motion keeps the outline, without the travel.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    expect((await box()).transition).toBe('0s')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await run({ operation: 'cancel', captureId: 'look1' })
   }, 60_000)
 })
 
@@ -294,3 +617,91 @@ describe('the page helper inside web components', () => {
     expect(() => validateTarget({ ...legacy, tree: 'flat' })).toThrow()
   }, 60_000)
 })
+
+describe('Annotate live: alternatives in the toolbar', () => {
+  const VARIANTS = '<main><h1>Title</h1><div id="hero" data-annotate-variants><div data-annotate-variant="1">One</div><div data-annotate-variant="2" hidden>Two</div><div data-annotate-variant="3" hidden>Three</div></div></main>'
+  type Next = { active: boolean; command?: { kind: string; alternatives?: boolean; variant?: number } | null }
+  const openRoot = async () => {
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+  }
+  const click = (action: string) => page.evaluate((name) => {
+    const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+    root.querySelector(`[data-bar-action="${name}"]`).click()
+  }, action)
+  const visible = () => page.evaluate(() => [...(globalThis as any).document.querySelectorAll('[data-annotate-variant]')].filter((node: any) => !node.hidden && node.style.display !== 'none').map((node: any) => node.textContent))
+  const bar = () => page.evaluate(() => {
+    const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+    const shown = (selector: string) => (globalThis as any).getComputedStyle(root.querySelector(selector)).display !== 'none'
+    return { steer: shown('.steer-group'), variants: shown('.variants-group'), pressed: [1, 2, 3].map(n => root.querySelector(`[data-bar-action="variant-${n}"]`).getAttribute('aria-pressed')), alt: root.querySelector('[data-bar-action="toggle-alternatives"]').getAttribute('aria-pressed') }
+  })
+
+  it('sends the three-options choice with the batch, once', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent(VARIANTS)
+    await openRoot()
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'alt1', pickActive: false, sync: { queued: [{ id: 'n1', label: 'x', body: 'Bolder', url: 'about:blank', target: { kind: 'page' } }] } })
+    expect((await bar()).alt).toBe('false')
+    await click('toggle-alternatives')
+    expect((await bar()).alt).toBe('true')
+    await click('send-batch')
+    expect((await run<Next>({ operation: 'next', captureId: 'alt1' })).command).toMatchObject({ kind: 'sendBatch', alternatives: true })
+    // It applies to one batch: the next send is a plain fix again.
+    expect((await bar()).alt).toBe('false')
+  })
+
+  it('shows one variant at a time in the page, by button and by keyboard, and sends nothing until Use this', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent(VARIANTS)
+    await openRoot()
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'alt2', pickActive: false, sync: { queued: [], variants: { batchId: 'b1', count: 3 } } })
+    expect(await bar()).toMatchObject({ steer: false, variants: true, pressed: ['true', 'false', 'false'] })
+    expect(await visible()).toEqual(['One'])
+    await click('variant-2')
+    expect(await visible()).toEqual(['Two'])
+    await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      root.querySelector('.variants-group').dispatchEvent(new (globalThis as any).KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(await visible()).toEqual(['Three'])
+    expect((await bar()).pressed).toEqual(['false', 'false', 'true'])
+    expect((await run<Next>({ operation: 'next', captureId: 'alt2' })).command ?? null).toBeNull()
+    await click('variant-accept')
+    expect((await run<Next>({ operation: 'next', captureId: 'alt2' })).command).toMatchObject({ kind: 'variantAccept', variant: 3 })
+    expect((await bar()).variants).toBe(false)
+  })
+
+  it('keeps the chosen variant showing when the app re-renders its own markup', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent(VARIANTS)
+    await openRoot()
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'alt3', pickActive: false, sync: { queued: [], variants: { batchId: 'b1', count: 3 } } })
+    await click('variant-2')
+    // A hot reload puts the original markup back; the next toolbar sync re-applies the person's choice.
+    await page.evaluate(() => { (globalThis as any).document.getElementById('hero').outerHTML = '<div id="hero" data-annotate-variants><div data-annotate-variant="1">One</div><div data-annotate-variant="2">Two</div><div data-annotate-variant="3">Three</div></div>' })
+    await run({ operation: 'sync', sync: { variants: { batchId: 'b1', count: 3 } } })
+    expect(await visible()).toEqual(['Two'])
+  })
+
+  it('stays usable on a narrow screen', async (context) => {
+    if (!browser) context.skip()
+    await page.setViewportSize({ width: 360, height: 640 })
+    await page.setContent(VARIANTS)
+    await openRoot()
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'alt4', pickActive: false, sync: { queued: [], variants: { batchId: 'b1', count: 3 } } })
+    const box = await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const rect = root.querySelector('.bar').getBoundingClientRect()
+      const accept = root.querySelector('[data-bar-action="variant-accept"]').getBoundingClientRect()
+      return { left: rect.left, right: rect.right, width: (globalThis as any).innerWidth, acceptRight: accept.right, acceptLeft: accept.left }
+    })
+    expect(box.left).toBeGreaterThanOrEqual(0)
+    expect(box.right).toBeLessThanOrEqual(box.width)
+    expect(box.acceptLeft).toBeGreaterThanOrEqual(0)
+    expect(box.acceptRight).toBeLessThanOrEqual(box.width)
+    await page.setViewportSize({ width: 1280, height: 720 })
+  })
+})
+

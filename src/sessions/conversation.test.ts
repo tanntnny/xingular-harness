@@ -316,4 +316,19 @@ describe('a whole reply, with a scripted model', () => {
     await expect(call('runs.steer', { runId: id, text: 'Too late.' })).rejects.toMatchObject({ code: 'run_not_active' })
     expect(of(id).some((event) => event.type === 'message.steered')).toBe(false)
   })
+
+  it('delivers a hidden steer to the model without showing it as the person\'s message', async () => {
+    const { harness, model, call, start, until, settled, of } = await setup()
+    model.script([model.calls(['bash', { command: 'ls' }]), model.says('Noted.')])
+    const id = await start({ tools: { allow: ['read', 'bash'], gated: ['bash'] } })
+    await until(() => of(id).some((event) => event.type === 'approval.requested'))
+    const approval = of(id).find((event) => event.type === 'approval.requested')!.payload as { approvalId: string }
+    await call('runs.steer', { runId: id, text: 'The active thread goal objective was edited by the user.', hidden: true })
+    harness.runs.resolveApproval(id, approval.approvalId, 'denied')
+    await until(() => settled(id))
+    // ADR-0089: the harness's own text reaches the model, never a surface's message list.
+    expect(of(id).some((event) => event.type === 'message.steered')).toBe(false)
+    expect(model.lastUserTexts().at(-1)).toContain('objective was edited')
+    expect(of(id).at(-1)?.type).toBe('completed')
+  })
 })

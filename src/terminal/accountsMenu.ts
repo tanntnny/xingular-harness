@@ -4,6 +4,7 @@
 // without a terminal. The app's Accounts screen does the same things (see App/src/modes/accounts).
 import type { AccountsOverview, AccountView, Limit } from '../accounts/store'
 import type { MenuUi } from './pluginMenu'
+import { statusMark } from './tui/glyphs'
 
 export interface AccountsUi extends MenuUi {
   input(title: string, placeholder?: string): Promise<string | undefined>
@@ -101,7 +102,7 @@ export function resetIn(resetsAt: string, now = Date.now()): string {
 /** One line per account, numbered so two accounts with the same name stay distinct in the menu. */
 export function accountRows(overview: AccountsOverview, session: SessionAccount | null): { label: string; account: AccountView }[] {
   return overview.accounts.map((account, index) => {
-    const mark = account.isDefault ? '●' : '○'
+    const mark = account.isDefault ? statusMark('on').char : statusMark('off').char
     const here = session?.accountId === account.id ? ' · this session' : ''
     return { account, label: `${index + 1}. ${mark} ${account.label} · ${HEALTH[account.state.health] ?? HEALTH.unknown}${here}` }
   })

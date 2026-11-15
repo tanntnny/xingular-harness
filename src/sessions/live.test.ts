@@ -9,6 +9,7 @@ import { memorySecretStore } from '../accounts/secrets'
 import { resolveWorkspaceRoot } from '../core/workspace'
 import { createHarness, type Harness } from '../harness'
 import type { RunEvent } from './contracts'
+import { MAX_FOLLOW_UP_CONTEXT_CHARS } from './live'
 import { piSessionFactory, type PiEvent, type PiSessionLike, type SessionFactory, type SessionFactoryInput, type TurnParams } from './runner'
 import { loadRun } from './runStore'
 import type { SessionRunInput } from './sessions'
@@ -24,12 +25,29 @@ afterEach(async () => {
   for (const harness of open.splice(0)) await harness.close()
 })
 
+/** What a fake session was given: a prompt's text, or a hidden message saved before it. */
+type Call =
+  | { kind: 'prompt'; text: string }
+  | { kind: 'custom'; customType: string; content: string; display: boolean }
+
 interface Fake extends PiSessionLike {
   disposed: boolean
   rebinds: SessionFactoryInput[]
+  /** Everything the session received, in order. */
+  calls: Call[]
   /** Holds the next prompt until `finish` is called. */
   hold: boolean
   finish?: () => void
+}
+
+/** The hidden messages saved before the nth prompt of a fake session, and that prompt's own text. */
+function deliveredBefore(session: Fake, prompt: number): { notes: Array<Extract<Call, { kind: 'custom' }>>; text: string } {
+  const prompts = session.calls.flatMap((call, at) => call.kind === 'prompt' ? [at] : [])
+  const index = prompts[prompt]
+  if (index === undefined) throw new Error(`The session never received prompt ${prompt + 1}.`)
+  const previous = prompts[prompt - 1] ?? -1
+  const notes = session.calls.slice(previous + 1, index).filter((call): call is Extract<Call, { kind: 'custom' }> => call.kind === 'custom')
+  return { notes, text: (session.calls[index] as Extract<Call, { kind: 'prompt' }>).text }
 }
 
 /** A fake Pi session that can be reused, as `piSessionFactory` builds one. */
@@ -40,18 +58,20 @@ function reusableFactory(made: Fake[], options: { failPrompt?: () => boolean } =
       sessionId: `native-${made.length + 1}`,
       disposed: false,
       rebinds: [],
+      calls: [],
       hold: false,
       subscribe: (fn) => {
         listener = fn
         return () => { listener = () => undefined }
       },
       prompt: async (text) => {
+        session.calls.push({ kind: 'prompt', text })
         if (session.hold) await new Promise<void>((resolve) => { session.finish = resolve })
         if (options.failPrompt?.()) throw new Error('provider down')
         listener({ type: 'message_start', message: { role: 'assistant' } })
         listener({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: `reply to ${text}` }] } })
       },
-      sendCustomMessage: async () => undefined,
+      sendCustomMessage: async (message) => { session.calls.push({ kind: 'custom', customType: message.customType, content: message.content, display: message.display }) },
       abort: async () => { session.finish?.() },
       dispose: () => { session.disposed = true },
       rebind: async (input) => { session.rebinds.push(input) }
@@ -170,6 +190,76 @@ describe('live sessions', () => {
     await run('r3')
     await until(() => events.filter((event) => event.type === 'message.completed').length === 2)
     expect(events.filter((event) => event.type === 'message.completed').map((event) => (event.payload as { text: string }).text)).toEqual(['reply to hello r3', 'reply to parked'])
+  })
+
+  it("carries a follow-up's context note into that run as hidden context, never as its message text", async () => {
+    const made: Fake[] = []
+    const { harness, run, events } = setup(reusableFactory(made))
+    await run('r1', { preamble: '[Session note]' })
+    await tick()
+    await harness.sessions.followUp('agent-1', 'and then this', 'The header uses the shared button.')
+    await tick()
+
+    const followUp = deliveredBefore(made[0], 1)
+    expect(followUp.text).toBe('and then this')
+    // The session's own preamble is kept, and the client's note follows it as context data.
+    const preamble = followUp.notes.at(-1)!
+    expect(preamble).toMatchObject({ customType: 'xingular-preamble', display: false })
+    expect(preamble.content).toContain('[Session note]')
+    expect(preamble.content).toContain('The header uses the shared button.')
+    expect(preamble.content).toContain('not a user message')
+    expect(followUp.notes.filter((note) => note.customType === 'xingular-preamble')).toHaveLength(1)
+    expect(events.some((event) => event.type === 'message.completed' && (event.payload as { text?: string }).text?.includes('shared button'))).toBe(false)
+
+    // The note belonged to that follow-up: the next one starts from the session's own preamble again.
+    await harness.sessions.followUp('agent-1', 'and one more')
+    await tick()
+    const next = deliveredBefore(made[0], 2)
+    expect(next.text).toBe('and one more')
+    const nextPreamble = next.notes.find((note) => note.customType === 'xingular-preamble')!
+    expect(nextPreamble.content).toContain('[Session note]')
+    expect(nextPreamble.content).not.toContain('shared button')
+  })
+
+  it('refuses a context note longer than its bound and leaves the queue untouched', async () => {
+    const made: Fake[] = []
+    const { harness, run } = setup(reusableFactory(made))
+    await run('r1')
+    await tick()
+    made[0].hold = true
+    await run('r2')
+    await tick()
+    await expect(harness.sessions.followUp('agent-1', 'next', 'x'.repeat(MAX_FOLLOW_UP_CONTEXT_CHARS + 1))).rejects.toMatchObject({ code: 'invalid_request', message: expect.stringContaining(`${MAX_FOLLOW_UP_CONTEXT_CHARS} characters`) })
+    expect(harness.sessions.liveSessions()[0].followUps).toEqual([])
+    expect(await harness.sessions.followUp('agent-1', 'next', 'x'.repeat(MAX_FOLLOW_UP_CONTEXT_CHARS))).toEqual({ queued: 1 })
+    made[0].hold = false
+    made[0].finish?.()
+    await until(() => harness.sessions.liveSessions()[0]?.followUps.length === 0)
+  })
+
+  it("keeps each queued follow-up's context and sends it with that message, in order", async () => {
+    const made: Fake[] = []
+    const { harness, run } = setup(reusableFactory(made))
+    await run('r1')
+    await tick()
+    made[0].hold = true
+    await run('r2')
+    await tick()
+    expect(await harness.sessions.followUp('agent-1', 'first note', 'Context for the first.')).toEqual({ queued: 1 })
+    expect(await harness.sessions.followUp('agent-1', 'second note', 'Context for the second.')).toEqual({ queued: 2 })
+    expect(harness.sessions.liveSessions()[0].followUps).toEqual(['first note', 'second note'])
+    made[0].hold = false
+    made[0].finish?.()
+    await until(() => made[0].calls.filter((call) => call.kind === 'prompt').length === 4 && harness.sessions.liveSessions()[0]?.activeRunId === null)
+
+    const first = deliveredBefore(made[0], 2)
+    expect(first.text).toBe('first note')
+    expect(first.notes.filter((note) => note.customType === 'xingular-preamble').map((note) => note.content)).toEqual([expect.stringContaining('Context for the first.')])
+    expect(first.notes.some((note) => note.content.includes('Context for the second.'))).toBe(false)
+    const second = deliveredBefore(made[0], 3)
+    expect(second.text).toBe('second note')
+    expect(second.notes.filter((note) => note.customType === 'xingular-preamble').map((note) => note.content)).toEqual([expect.stringContaining('Context for the second.')])
+    expect(second.notes.some((note) => note.content.includes('Context for the first.'))).toBe(false)
   })
 
   it('closes an idle session on request and every session when the harness closes', async () => {

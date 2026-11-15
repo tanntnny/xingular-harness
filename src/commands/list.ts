@@ -8,6 +8,10 @@ import { CORE_COMMANDS, type ListedCommand } from './registry'
 import { commandRoutes, promptCommandAvailable, type CommandRoute } from './routes'
 
 export function listCommands(plugins: readonly Plugin[]): ListedCommand[] {
+  const pluginCommandEnabled = (pluginId: string, name: string): boolean => {
+    const contribution = plugins.find(plugin => plugin.id === pluginId)?.contributions.find(item => item.kind === 'command' && item.name === name)
+    return contribution?.state !== 'off'
+  }
   const out = new Map<string, ListedCommand>()
   const taken = new Set<string>()
   for (const command of CORE_COMMANDS) {
@@ -26,14 +30,14 @@ export function listCommands(plugins: readonly Plugin[]): ListedCommand[] {
   }
 
   for (const command of BUILTIN_PLUGIN_REGISTRY.commands()) {
-    if (command.rootOnly) continue
+    if (command.rootOnly || !pluginCommandEnabled(command.pluginId, command.name)) continue
     const name = `${command.prefix}:${command.name}`
     out.set(name, { name, description: command.description, group: 'Plugins', source: 'plugin', owner: command.pluginId })
   }
   for (const module of BUILTIN_PLUGIN_REGISTRY.modules) {
     const prefix = module.commandPrefix ?? module.descriptor.id
     const fallback = BUILTIN_PLUGIN_REGISTRY.defaultCommand(prefix)
-    if (fallback) out.set(`${prefix}:`, { name: `${prefix}:`, description: fallback.description, group: 'Plugins', source: 'plugin', owner: module.descriptor.id })
+    if (fallback && pluginCommandEnabled(module.descriptor.id, fallback.name)) out.set(`${prefix}:`, { name: `${prefix}:`, description: fallback.description, group: 'Plugins', source: 'plugin', owner: module.descriptor.id })
   }
 
   const extensions: (CommandRoute & { listed: ListedCommand })[] = []

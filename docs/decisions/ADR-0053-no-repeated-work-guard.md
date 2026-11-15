@@ -4,6 +4,7 @@ title: No repeated-work guard in the work slice
 status: Accepted
 created: 2026-10-28
 supersedes: ADR-0039 (targeted protections only)
+superseded_by: ADR-0093 (fixed compaction threshold only)
 ---
 
 # ADR-0053: No repeated-work guard in the work slice
@@ -15,9 +16,10 @@ reply is no longer refused for calling the same tool with the same arguments thr
 running a Bash check that failed twice, or for more than four successful `edit`/`write` results on
 one path. Nothing ends a reply as `stuck`.
 
-The bounds that remain are the configured tool-call, minute and new-token budget and the
-third-compaction thrash rule, both of which still ask for a checkpoint handoff and end the reply on
-further calls. A budget-ended reply is `interrupted` with terminal reason `slice_complete` in both
+The bounds that remain are the configured tool-call, minute and new-token budgets and the separate
+compaction guard. ADR-0093 replaces its fixed third-compaction threshold with four events by default,
+configurable through the shared Harness setting; zero disables only that threshold. Both kinds of
+limit ask for a checkpoint handoff and end the reply on further calls. A budget-ended reply is `interrupted` with terminal reason `slice_complete` in both
 surfaces. Slice continuation, the plan-research child bound and the model-written `blocked`
 checkpoint gate are unchanged.
 

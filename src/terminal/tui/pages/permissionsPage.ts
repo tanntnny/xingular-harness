@@ -6,10 +6,12 @@ import type { Theme } from '@earendil-works/pi-coding-agent'
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 
 import type { TabInfo } from '../chrome'
+import { statusMark } from '../glyphs'
 import type { TerminalPage } from '../page'
 import { FilterList, type ListRow } from '../list'
 import type { TerminalMouseInput } from '../mouse'
 import type { TerminalPermissionState } from '../runtime'
+import { toolApprovalGroup, toolGroupGrant } from '../../../sessions/toolGroups'
 
 export interface PermissionsPageOptions {
   theme: () => Theme
@@ -28,6 +30,7 @@ const SECTIONS = [
   { id: 'tools', title: 'Tools' }
 ] as const
 const FULL = 'full'
+const OUTSIDE = 'outside-workspace'
 const NOTE = 'Applies to future approvals only. Hard denials and disabled tools still apply.'
 const FULL_WARNING = 'Automatically approve eligible future requests in every Pi terminal session sharing this local Harness state. Hard denials and disabled tools still apply; human-only requests stay manual unless the host explicitly opts them in. Requests already waiting are not approved.'
 
@@ -41,7 +44,7 @@ export class PermissionsPage implements TerminalPage {
 
   constructor(private readonly options: PermissionsPageOptions) {
     this.list = new FilterList<string>({
-      theme: options.theme, search: 'always', noun: ['tool', 'tools'], empty: 'No tools to show',
+      theme: options.theme, search: 'always', empty: 'No tools to show',
       onActivate: row => { void this.toggle(row.id) },
       onToggle: row => { void this.toggle(row.id) }
     })
@@ -76,21 +79,25 @@ export class PermissionsPage implements TerminalPage {
     const state = this.state
     if (!state) return []
     if (this.section === 'overview') {
-      return [{ id: FULL, label: 'Full Permission', group: 'Mode', detail: state.full ? 'ON' : 'OFF', tone: state.full ? 'warning' : 'muted', searchText: 'full permission approve everything' }]
+      return [
+        { id: FULL, label: 'Full Permission', group: 'Mode', detail: state.full ? 'ON' : 'OFF', tone: state.full ? 'warning' : 'muted', searchText: 'full permission approve everything' },
+        { id: OUTSIDE, label: 'Outside-project writes', group: 'Saved permissions', detail: state.outsideWorkspace ? 'ON' : 'OFF', tone: state.outsideWorkspace ? 'warning' : 'muted', searchText: 'outside project workspace writes' }
+      ]
     }
     const granted = new Set(state.globalTools)
     const active = this.options.activeTools()
-    const inactive = [...granted].filter(tool => !active.includes(tool))
-    const byName = (left: string, right: string) => left.localeCompare(right)
-    const tool = (name: string, group: string): ListRow<string> => ({
-      id: 'tool:' + name, label: name, group,
-      detail: granted.has(name) ? '● allowed everywhere' : '○ asks each time',
-      tone: granted.has(name) ? 'success' : 'muted'
+    const groups = new Set(active.map(toolApprovalGroup))
+    for (const target of granted) groups.add(target.startsWith('group:') ? target.slice(6) : toolApprovalGroup(target))
+    return [...groups].sort((a, b) => a.localeCompare(b)).map(name => {
+      const enabled = granted.has(toolGroupGrant(name))
+      const legacy = [...granted].some(target => !target.startsWith('group:') && toolApprovalGroup(target) === name)
+      return {
+        id: 'group:' + name, label: name + '_*', group: active.some(tool => toolApprovalGroup(tool) === name) ? 'Tools in this session' : 'Granted, not active here',
+        detail: enabled ? `${statusMark('on').char} allowed everywhere` : legacy ? 'some tools allowed' : `${statusMark('off').char} asks each time`,
+        tone: enabled ? 'success' : 'muted',
+        searchText: [name, ...active.filter(tool => toolApprovalGroup(tool) === name)].join(' ')
+      }
     })
-    return [
-      ...[...active].sort(byName).map(name => tool(name, 'Tools in this session')),
-      ...inactive.sort(byName).map(name => tool(name, 'Granted, not active here'))
-    ]
   }
 
   private async toggle(id: string): Promise<void> {
@@ -101,12 +108,26 @@ export class PermissionsPage implements TerminalPage {
         const desired = !this.state.full
         const latest = await this.options.permissions()
         if (latest.full !== desired && (!desired || await this.options.confirm('Enable Full Permission?', FULL_WARNING))) await this.options.setFullPermission(desired)
-      } else {
-        const tool = id.slice('tool:'.length)
-        if (!tool) return
-        const desired = !this.state.globalTools.includes(tool)
+      } else if (id === OUTSIDE) {
+        const desired = !this.state.outsideWorkspace
         const latest = await this.options.permissions()
-        if (latest.globalTools.includes(tool) !== desired) await this.options.setGlobalTool(tool, desired)
+        if (Boolean(latest.outsideWorkspace) !== desired && (!desired || await this.options.confirm('Allow outside-project writes?', 'Allow eligible filesystem writes outside every project across sessions sharing this local Harness state. Hard denials and restricted modes still apply.'))) {
+          await this.options.setGlobalTool('permission:outside-workspace', desired)
+        }
+      } else {
+        const group = id.slice('group:'.length)
+        if (!group) return
+        const target = toolGroupGrant(group)
+        const hasLegacy = this.state.globalTools.some(item => !item.startsWith('group:') && toolApprovalGroup(item) === group)
+        const desired = !this.state.globalTools.includes(target) && !hasLegacy
+        const latest = await this.options.permissions()
+        if (latest.globalTools.includes(target) !== desired) {
+          if (desired && !await this.options.confirm('Allow tool group?', `Always allow ${group}_* tools, including tools added to this group later, in future eligible requests. Other safety restrictions still apply.`)) return
+          await this.options.setGlobalTool(target, desired)
+        }
+        if (!desired) {
+          for (const legacy of latest.globalTools.filter(item => !item.startsWith('group:') && toolApprovalGroup(item) === group)) await this.options.setGlobalTool(legacy, false)
+        }
       }
     } catch (error) {
       this.options.notify(error instanceof Error ? error.message : String(error), 'error')

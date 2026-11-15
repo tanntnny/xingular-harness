@@ -3,6 +3,26 @@ import type { Download } from '../session'
 import type { BrowserToolElement, BrowserToolLocator, BrowserToolPage, BrowserToolSession, BrowserToolTab } from '../tools'
 import type { BrowserExtensionBridge } from './bridge'
 
+/** What a browser that answers named operations looks like: the Brave extension's bridge, or a host application's own browser. */
+export interface RemoteBrowser {
+  request(operation: Record<string, unknown>): Promise<unknown>
+}
+
+export interface RemoteBrowserSessionOptions {
+  bridge: RemoteBrowser
+  network: NetworkPolicy
+  idleMs: number
+  onIdle: () => void
+  /** Said to the model after a page opens, naming whose browser this is and what it can reach. */
+  profileNote?: string | null
+  /** Starts every tab id this session makes, so ids from two backends never collide. */
+  idPrefix?: string
+  /** Names the remote in errors: "The Brave extension returned an invalid response." */
+  remoteName?: string
+  /** Names a tab in errors: "Brave tab b7 is no longer available." */
+  tabName?: string
+}
+
 interface RemoteTab {
   tabId: number
   url: string
@@ -27,17 +47,22 @@ const escaped = (value: string): string => value.replace(/[&<>]/g, char => ({ '&
 const quote = (value: string): string => JSON.stringify(value.slice(0, 240))
 const ACTIONABLE = new Set(['button', 'link', 'textbox', 'combobox', 'checkbox', 'radio', 'menuitem', 'tab', 'switch', 'option'])
 
-export class BraveBrowserSession implements BrowserToolSession {
+export class RemoteBrowserSession implements BrowserToolSession {
   private readonly tabs = new Map<string, RemoteTabState>()
   private current: string | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private idle: NodeJS.Timeout | null = null
   private readonly idleMs: number
   readonly downloads: Download[] = []
-  readonly profileNote = 'Brave is using your existing profile. Only normal tabs on sites you allowed in the extension are available; Incognito tabs are never exposed.'
+  readonly profileNote: string | null
+  private readonly remoteName: string
+  private readonly tabName: string
 
-  constructor(private readonly options: { bridge: BrowserExtensionBridge; network: NetworkPolicy; idleMs: number; onIdle: () => void }) {
+  constructor(private readonly options: RemoteBrowserSessionOptions) {
     this.idleMs = options.idleMs
+    this.profileNote = options.profileNote ?? null
+    this.remoteName = options.remoteName ?? 'browser'
+    this.tabName = options.tabName ?? 'Browser tab'
   }
 
   run<T>(work: () => Promise<T>): Promise<T> {
@@ -55,18 +80,18 @@ export class BraveBrowserSession implements BrowserToolSession {
 
   async invoke<T>(operation: Record<string, unknown>): Promise<T> {
     const response = await this.options.bridge.request(operation)
-    if (!isRecord(response) || typeof response.ok !== 'boolean') throw new Error('The Brave extension returned an invalid response.')
-    if (!response.ok) throw new Error(typeof response.error === 'string' ? response.error : 'The Brave extension could not complete the operation.')
+    if (!isRecord(response) || typeof response.ok !== 'boolean') throw new Error(`The ${this.remoteName} returned an invalid response.`)
+    if (!response.ok) throw new Error(typeof response.error === 'string' ? response.error : `The ${this.remoteName} could not complete the operation.`)
     return response.value as T
   }
 
   private idFor(tabId: number): string {
-    return `b${tabId.toString(36)}`
+    return `${this.options.idPrefix ?? 'r'}${tabId.toString(36)}`
   }
 
   private async refreshTabs(): Promise<void> {
     const remote = await this.invoke<RemoteTab[]>({ op: 'tabs.list' })
-    if (!Array.isArray(remote)) throw new Error('The Brave extension returned an invalid tab list.')
+    if (!Array.isArray(remote)) throw new Error(`The ${this.remoteName} returned an invalid tab list.`)
     const live = new Set<string>()
     this.current = null
     for (const entry of remote) {
@@ -100,7 +125,7 @@ export class BraveBrowserSession implements BrowserToolSession {
   async refreshOne(id: string): Promise<RemoteTabState> {
     await this.refreshTabs()
     const tab = this.tabs.get(id)
-    if (!tab) throw new Error(`Brave tab ${id} is no longer available. The tab may have closed, or the page may have moved to a site you have not allowed.`)
+    if (!tab) throw new Error(`${this.tabName} ${id} is no longer available. The tab may have closed, or the page may have moved to a site you have not allowed.`)
     return tab
   }
 
@@ -123,10 +148,10 @@ export class BraveBrowserSession implements BrowserToolSession {
 
   async open(): Promise<RemoteTabState> {
     const tabId = await this.invoke<number>({ op: 'tabs.create' })
-    if (!Number.isInteger(tabId)) throw new Error('The Brave extension did not return the new tab.')
+    if (!Number.isInteger(tabId)) throw new Error(`The ${this.remoteName} did not return the new tab.`)
     await this.refreshTabs()
     const tab = this.tabs.get(this.idFor(tabId))
-    if (!tab) throw new Error('Brave created a tab but it is not available yet. Try browser_tabs again.')
+    if (!tab) throw new Error(`The ${this.remoteName} created a tab but it is not available yet. Try browser_tabs again.`)
     this.current = tab.id
     return tab
   }
@@ -158,6 +183,15 @@ export class BraveBrowserSession implements BrowserToolSession {
   }
 }
 
+const BRAVE_NOTE = 'Brave is using your existing profile. Only normal tabs on sites you allowed in the extension are available; Incognito tabs are never exposed.'
+
+/** The person's own Brave, through the extension. */
+export class BraveBrowserSession extends RemoteBrowserSession {
+  constructor(options: { bridge: BrowserExtensionBridge; network: NetworkPolicy; idleMs: number; onIdle: () => void }) {
+    super({ ...options, profileNote: BRAVE_NOTE, idPrefix: 'b', remoteName: 'Brave extension', tabName: 'Brave tab' })
+  }
+}
+
 interface RemoteTabState extends BrowserToolTab {
   remote: RemoteTab
 }
@@ -165,7 +199,7 @@ interface RemoteTabState extends BrowserToolTab {
 class BravePage implements BrowserToolPage {
   private readonly refs = new Map<string, { backendDOMNodeId: number; generation: number }>()
 
-  constructor(private readonly session: BraveBrowserSession, private readonly id: string) {}
+  constructor(private readonly session: RemoteBrowserSession, private readonly id: string) {}
 
   private get tab(): RemoteTabState {
     return this.session.get(this.id)

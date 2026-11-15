@@ -26,11 +26,17 @@ export const runEventTypeSchema = z.enum([
   'reaction.added',
   'agent.message',
   'todo.updated',
+  'monitor.started',
+  'monitor.output',
+  'monitor.parked',
+  'monitor.resumed',
+  'monitor.ended',
   // Written before the rename; accepted so stored run logs keep their lists. Never written now.
   'checklist.updated',
   'checkpoint',
   'heartbeat',
   'artifact.added',
+  'artifact.updated',
   'file.changed',
   'usage.updated',
   'account.status',
@@ -141,6 +147,7 @@ const approvalRequestedPayload = z.object({
   operation: z.object({ tool: z.string(), args: z.unknown() }).optional(),
   /** A tool the user may choose to always allow for this session. */
   rememberable: z.boolean().optional(),
+  rememberOutside: z.boolean().optional(),
   /** Set when the request was granted as it was made, so nobody is waiting on it. */
   automatic: approvalAutomaticSchema.optional()
 })
@@ -236,6 +243,7 @@ const questionBatchRefinement = <T extends { batchId?: string; batchIndex?: numb
 }
 const questionRequestedPayload = z.object({
   questionId: z.string(),
+  kind: z.enum(['question', 'capability']).optional(),
   question: z.string().min(1),
   summary: z.string().min(1).max(100).optional(),
   uiSketch: z.literal(true).optional(),
@@ -334,7 +342,18 @@ const heartbeatPayload = z.object({
   /** How long the oldest of them has been running. */
   oldestToolMs: z.number().nonnegative().optional()
 }).strict()
-const artifactPayload = z.object({ artifactId: z.string(), name: z.string(), file: z.unknown().optional() })
+const artifactPayload = z.object({
+  artifactId: z.string(),
+  name: z.string(),
+  kind: z.string().optional(),
+  preset: z.enum(['chat', 'workbench', 'office', 'code']).optional(),
+  file: z.unknown().optional(),
+  openui: z.unknown().optional(),
+  /** Set for an artifact in the shared artifact store: its type, head revision and record. */
+  type: z.string().optional(),
+  revision: z.string().optional(),
+  artifact: z.unknown().optional()
+})
 const fileChangedPayload = z.object({ path: z.string(), change: z.enum(['added', 'modified', 'deleted']) })
 /** Where a cost figure comes from: Pi reported it, or the tokens were priced at list rates. */
 export const costSourceSchema = z.enum(['harness', 'estimate', 'mixed'])
@@ -423,7 +442,7 @@ export const runStopCodeSchema = z.enum([
   'user_abort',
   /** The reply reached its work-slice budget and handed off. */
   'slice_budget',
-  /** Three compactions in one reply ended it. */
+  /** The configured compaction guard threshold ended the reply. */
   'compaction_thrash',
   /** A goal stopped for the person (ADR-0072). */
   'needs_person',
@@ -455,6 +474,15 @@ export const stopCodeOf = (code: string): RunStopCode => {
 }
 const statusPayload = z.object({ status: runStatusSchema, reason: z.string().optional(), code: runStopCodeSchema.optional() })
 const failedPayload = z.object({ code: z.string(), message: z.string() })
+// A monitor is a background command the model started (ADR-0097). Its lines are batched and bounded:
+// the run log keeps what the model was told, not every byte the command wrote.
+export const MONITOR_END_REASONS = ['exit', 'timeout', 'stopped', 'run_ended', 'too_noisy', 'error'] as const
+export const MONITOR_RESUME_REASONS = ['exited', 'matched', 'timed_out', 'stopped', 'interrupted'] as const
+const monitorStartedPayload = z.object({ monitorId: z.string().max(64), title: z.string().max(200), command: z.string().max(500), timeoutSeconds: z.number().positive() })
+const monitorOutputPayload = z.object({ monitorId: z.string().max(64), lines: z.array(z.string().max(1000)).max(100), dropped: z.number().int().nonnegative().optional() })
+const monitorParkedPayload = z.object({ monitorIds: z.array(z.string().max(64)).max(32), resumeOn: z.enum(['exit', 'match']), deadline: z.string() })
+const monitorResumedPayload = z.object({ monitorIds: z.array(z.string().max(64)).max(32), reason: z.enum(MONITOR_RESUME_REASONS) })
+const monitorEndedPayload = z.object({ monitorId: z.string().max(64), reason: z.enum(MONITOR_END_REASONS), exitCode: z.number().int().nullable().optional(), message: z.string().max(500).optional() })
 const emptyPayload = z.object({}).passthrough()
 
 /** Payload schema per discriminant. */
@@ -479,10 +507,16 @@ export const runEventPayloadSchemas = {
   'reaction.added': reactionAddedPayload,
   'agent.message': agentMessagePayload,
   'todo.updated': todoPayload,
+  'monitor.started': monitorStartedPayload,
+  'monitor.output': monitorOutputPayload,
+  'monitor.parked': monitorParkedPayload,
+  'monitor.resumed': monitorResumedPayload,
+  'monitor.ended': monitorEndedPayload,
   'checklist.updated': todoPayload,
   checkpoint: checkpointPayload,
   heartbeat: heartbeatPayload,
   'artifact.added': artifactPayload,
+  'artifact.updated': artifactPayload,
   'file.changed': fileChangedPayload,
   'usage.updated': usagePayloadSchema,
   'account.status': accountStatusPayload,
@@ -556,8 +590,10 @@ export interface RunRecord {
   id: string
   projectId: string | null
   mode: string
-  /** Execution mode, distinct from the host's session mode. */
-  effectiveMode?: 'plan' | 'normal'
+  /** Domain preset, including legacy `office`, orthogonal to `effectiveMode`. */
+  preset?: 'chat' | 'workbench' | 'office' | 'code' | null
+  /** Execution mode, distinct from the host's session mode and domain preset. */
+  effectiveMode?: 'plan' | 'normal' | 'goal' | 'super'
   harness: string
   sessionType: string
   sessionId: string
@@ -615,7 +651,8 @@ export const runRecordSchema = z.object({
   id: z.string(),
   projectId: text,
   mode: z.string(),
-  effectiveMode: z.enum(['plan', 'normal']).optional(),
+  preset: z.enum(['chat', 'workbench', 'office', 'code']).nullish().transform((value) => value ?? null).optional(),
+  effectiveMode: z.enum(['plan', 'normal', 'goal', 'super']).optional(),
   harness: z.string(),
   sessionType: z.string(),
   sessionId: z.string(),

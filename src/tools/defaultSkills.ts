@@ -50,7 +50,7 @@ export function registerBuiltinSkills(plugins: readonly { id: string; skills?: r
 
 /** Variant skills win on a name collision, without modifying a pinned variant. */
 export function defaultSkillPaths(variantDir: string | null | undefined, contributions: readonly string[] = []): string[] {
-  const names = ['plugin-authoring', ...[...BUILTIN_SKILLS].filter(([id]) => contributions.includes(id)).map(([, folder]) => folder)]
+  const names = ['plugin-authoring', 'web-artifacts-builder', ...[...BUILTIN_SKILLS].filter(([id]) => contributions.includes(id)).map(([, folder]) => folder)]
   return names.filter(name => !variantDir || !existsSync(join(variantDir, 'skills', name, 'SKILL.md'))).map(name => defaultSkillPath(name))
 }
 

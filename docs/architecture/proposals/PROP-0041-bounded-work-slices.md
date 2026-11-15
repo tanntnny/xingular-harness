@@ -128,15 +128,15 @@ A foundation extension (`src/sessions/workSlice.ts`), registered where the compa
   - the same Bash check failing twice;
   - four successful native `edit`/`write` results on one path without an intervening passing check;
     the next edit attempt is refused, and a further trigger ends the slice;
-  - context-compaction thrash at the third compaction.
+  - context-compaction thrash at the configured threshold (default four events per reply; 0 disables only this check).
 - Only a `tool_result` with `isError === false` and a path counts as a successful edit or write. A
   failed or blocked attempt consumes no edit-churn allowance. A successful edit/write clears failed
   check counts, exact-repeat counts for Bash check calls, and the pending nudge so that a fixed check
   may run against changed code. It leaves per-file edit counts and exact-repeat counts for other
   calls intact. A passing check clears edit churn and the reply's repetition state.
 - There is no general 25-call file-change/check no-progress trigger. The work-slice call/time budget
-  and the targeted repeated-call, repeated-failing-check, edit-churn and compaction-thrash protections
-  remain. `todo_write` is excluded from repeated-call detection and does not reset loop state, but it
+  and the targeted repeated-call, repeated-failing-check, edit-churn and configurable
+  compaction-thrash protections remain. `todo_write` is excluded from repeated-call detection and does not reset loop state, but it
   remains subject to the tool-call budget. Counts and the nudge start fresh in each reply, because
   each reply is one slice.
 - With `checkpoint_write`, the first targeted trigger is refused with a bounded nudge; repeating the
@@ -162,8 +162,9 @@ A foundation extension (`src/sessions/workSlice.ts`), registered where the compa
 - Before Pi compacts, drop the oldest tool results beyond a character budget through the existing
   `context` projection (the mechanism PROP-0033 already uses), keeping every path and command line.
   This is the cheapest lever and the one these runs lacked with `output-trim` off.
-- Count compactions per run. At the third, do not compact again: force a checkpoint and end the slice,
-  naming the largest tool results as the cause (Claude Code's documented thrash guard).
+- Count context-compaction events per reply, including failed attempts. When the configured maximum
+  is reached, end the reply on its next tool call and force a checkpoint; the foundation default is
+  four, while zero disables only this compaction threshold (ADR-0093).
 - Where Pi exposes its summariser prompt, the foundation sets the same requirements the checkpoint
   has: paths with line ranges, failing command lines, and decisions survive.
 

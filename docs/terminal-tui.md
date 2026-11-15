@@ -44,8 +44,8 @@ history shortcuts from anywhere. History includes
 user messages and Bash commands from the active Pi session; recalled Bash commands return to `!`
 mode. Executed slash commands from this terminal instance are included too, across session switches.
 `/new` and `/session` (also `/resume`) switch the saved-message and Bash history to that session.
-Modified Enter shortcuts depend on the terminal reporting the modifier distinctly; Cmd may require
-the kitty keyboard protocol. In the composer, `Tab` opens up to eight matching filesystem entries for the path token at the cursor, or current-folder entries when the token is empty. The list has no heading or hint row. Up/Down select; Enter or Tab inserts the selection; Escape closes the list. Directories end in `/`, and Bash mode escapes shell-special characters. Use `/effort` or Shift+Up/Down to change effort. The command palette opens above the composer under a muted (`dim`) top rule, and has no other border. Its rows align slash commands and descriptions in two columns: the command column sizes to the widest visible name, bounded to preserve description space, and both columns wrap instead of truncating. The plan-choice rule, question block's top-only divider, and `/btw` block's top rule use the same muted color as the normal composer divider. The console has no background of its own: the renderer, root surface
+The `/session` page marks each conversation that is working, waiting, paused, interrupted or failed at the row's right edge (an open idle one reads `○ open`); `Ctrl+P` pauses the reply the selected session is working on, and `Ctrl+E` pressed twice ends the session. Enter on a paused or interrupted conversation reopens its history and says so; send a message such as "continue" to pick it up.
+The terminal requests the kitty keyboard protocol when supported so modified keys can be distinguished. On macOS, Option shortcuts in terminals without that protocol require configuring Option to send Escape (in Apple Terminal: Settings → Profiles → Keyboard → Use Option as Meta key; in iTerm2: Profiles → Keys → Left/Right Option Key → Esc+). This changes Option's normal text-entry behavior. Cmd shortcuts work only when the terminal forwards them; Cmd+Backspace deletes from the cursor to the start of the current composer line when reported, and Ctrl+U provides the same editing action otherwise. Modified Enter shortcuts likewise depend on the terminal reporting the modifier distinctly. In the composer, `Tab` opens up to eight matching filesystem entries for the path token at the cursor, or current-folder entries when the token is empty. The list has no heading or hint row. Up/Down select; Enter or Tab inserts the selection; Escape closes the list. Directories end in `/`, and Bash mode escapes shell-special characters. Use `/effort` or Shift+Up/Down to change effort. The command palette opens above the composer under a muted (`dim`) top rule, and has no other border. Its rows align slash commands and descriptions in two columns: the command column sizes to the widest visible name, bounded to preserve description space, and both columns wrap instead of truncating. The plan-choice rule, question block's top-only divider, and `/btw` block's top rule use the same muted color as the normal composer divider. The console has no background of its own: the renderer, root surface
 and transcript are transparent, so the terminal's own background shows through, while panels,
 dialogs and the scrim stay opaque. The composer has no panel background: it is bounded by a top and
 a bottom rule, with the working status and spinner above it and a wrapping status bar below it. Its
@@ -71,9 +71,8 @@ the `select`, `confirm`, `input` and `editor` dialogs (such as `/effort` and the
 take 80% of the terminal, capped at 100 columns by 30 rows, on a flat panel in the console's panel
 colour. A full-screen scrim dims the console behind the panel so the transcript stays faintly
 visible. Centered Harness dialogs fit their rendered content, capped by the available dialog
-height, with four columns of horizontal padding and two rows of vertical padding to account for
-the terminal's taller-than-wide cells. They use a plain title with a muted `Esc` hint and
-omit divider rules and footer hints. Shortcut behavior remains available. Bracketed paste and the
+height, with two columns of horizontal padding. They have no top rule, and the muted key hint
+has one blank row above and below it. Shortcut behavior remains available. Bracketed paste and the
 clipboard-paste shortcut insert text into the active dialog input or search field, using that
 component's input semantics; images and file attachments remain composer-only. Searchable lists share
 the same glyph, placeholder, spacing, and muted result note, with search context included on that
@@ -99,9 +98,9 @@ welcome, product label, accent colors and `/help` transition. Run
 and a user bubble, enabled-skill colors in the composer (leading and after text), unknown-token and argument colors,
 explicit-newline and soft-wrap checks of both prompt gutters, and normal/plan/Bash mode exclusivity.
 Run it with `--sizes 40x20,80x24,120x40` for compact through wide layouts. Use `--dialog-paste-only` to verify bracketed paste into a centered
-input dialog, `--file-completion-only` for filesystem completion and insertion,
+input dialog, `--file-completion-only` for filesystem completion, insertion and pointer-motion invariance,
 `--history-only` for active-session history across `/new` and `/session`, `--resume-only` for the full-screen searchable, unnumbered two-line saved-session picker, `--help-only` for `/help` replacing the welcome screen with grouped two-column output that wraps without per-command gaps, `--questions-only` for multi-select marker glyphs, recommended choices,
-selected-row and Continue/Submit colors, `--jump-latest-only` for scroll-away badge visibility and click-to-latest (screen-level click assertions use optional `pyte`), and choice-backed “Something else” answers, or `--thinking-only` for `/thinking` visibility toggles. The full suite covers a complete turn, `read`, `bash` approval, `ask_user_question` approval and picker, plugin overlay/widget/status
+selected-row and Continue/Submit colors, pointer-motion invariance, `--jump-latest-only` for scroll-away badge visibility and click-to-latest (screen-level click assertions use optional `pyte`), and choice-backed “Something else” answers, `--draft-only` for a composer draft surviving a question dock and the run's end (the dock swaps the composer out and back in), or `--thinking-only` for `/thinking` visibility toggles. The full suite covers a complete turn, `read`, `bash` approval, `ask_user_question` approval and picker, plugin overlay/widget/status
 disposal, a completed run record with usage and decision events, `/help`, `/permissions`,
 `/settings`, `/model`, palette selection, confirm cancel, and Ctrl+D exit. `--questions-only` checks
 recommended choices, bounded literal ASCII sketch previews, focus-driven preview changes and answer
@@ -145,6 +144,24 @@ An interrupted or failed child keeps its saved conversation. The next reply is t
 stopped before it answers, and the parent continues one with `spawn_subagent { continue: <runId> }`,
 which reopens that child's own history with its profile and tools (ADR-0043). Esc therefore does
 not lose a child's progress.
+
+`/artifacts:` (optionally with search words) opens the full-screen Artifacts page over the shared
+artifact store (ADR-0111). Tab and shift+tab change the type shown; typing filters; enter opens
+the actions for the selected artifact: read it as text, edit one of its text files in your editor
+(saved as a new revision, refused if the artifact changed meanwhile), read or add comments, export
+to a folder or file path, rename, duplicate, or remove. ctrl+n makes a new artifact from a type,
+ctrl+d removes, ctrl+r reloads. `/artifacts:new <type> <title>` makes one without opening the page.
+The agent can also call the gated `artifact_import_web` tool to copy one generated HTML file by absolute path into a web artifact, or replace one at a specified revision, without copying its content into the conversation.
+A terminal shows every type as text; it has no visual editor.
+
+`/session-meta:` (or `/session-meta:list [query]`) opens the full-screen Cases page when the `session-meta`
+plugin is enabled: saved cases newest first, with their date, title, project, run count, last
+status and tags. Enter reads the note and frozen transcript; ctrl+d moves the case to trash after a
+confirmation; ctrl+r reloads; typing filters. `/session-meta:save <note>` saves the current conversation
+with the person's note (the reply in progress is not included), and `/session-meta:remove <id>` removes
+one. `/session-meta:sweep [focus]` sends a sweep request in the current conversation: the agent loads the
+`case-sweep` skill, groups the saved cases, and writes a report plus one proposal per pattern. The
+plugin ships switched off; enable it in `/plugins` and reopen the terminal.
 
 `/agents` opens the Agents page (PROP-0029): built-in, global, project and variant profiles with
 their tools, plugins, variant, model and instructions. Enter on a row edits a person's own profile
@@ -199,10 +216,16 @@ unattended execution path.
 ## Screen layout
 
 [`root.tsx`](../src/terminal/opentui/root.tsx) draws the terminal on OpenTUI's alternate screen.
-An empty conversation shows a centered welcome. The default `Xingular Agent` identity appears as
-an orange block `X` and blue letter-spaced `A G E N T`, followed by `Welcome.`, the tagline
-`One run, done well.`, and a blue `/help` hint. Explicit host product names use the same generic mark and
-subline formatting. The current model and thinking level remain available in dim text. Once a message
+An empty conversation shows a welcome header in the top-left corner
+([`homeHeader.ts`](../src/terminal/opentui/homeHeader.ts)): Bolt, the package's own orange robot
+mascot, with four lines beside it — the product name and package version, the model, thinking level
+and account (plus `plan mode` or `rc` when on), the working folder with `~` for home and its Git
+branch, and `Welcome back!` with a blue `/help` hint. When npm has a newer version on this
+package's channel, the first line adds `→ <version> available` in orange and the hint becomes
+`/update` (ADR-0099). `python3 scripts/verify-terminal.py --update-only` checks this against a local
+fake registry and declines `/update`, so it never installs. Long folders keep their first and last parts.
+A host product name replaces `Xingular Agent` in the first line. Below 40 columns the mascot is
+dropped and the lines stand alone. Once a message
 exists, a scrollable transcript fills the space above the composer. Assistant replies, plan bodies,
 and other transcript Markdown use one renderer. Single-line notices
 can appear with the welcome, while multiline notices such as `/help` switch to the transcript layout
@@ -219,12 +242,29 @@ moves them up rather than keeping them pinned at the bottom.
 
 When the verb would hide what the reply is doing, the working line names it instead
 (`src/terminal/opentui/workingPhase.ts`): `Waiting on 2 subagents · last activity 12s ago (Read)`,
+`Paused on monitor: <title> · waiting for <condition>` (while background monitors run, a clickable filled
+blue-purple `1 Monitor` / `N Monitors` badge sits in front of the working verb row; when paused on a
+monitor, the spinning glyph turns into `⏸`, the working verb row turns grey without shimmer, and
+clicking the badge or running `/monitors` opens the Monitors page to inspect commands, output tails
+and stop running monitors with `Ctrl+X`),
 `Running Bash: impeccable live-poll · 1m 23s` (a tool past ten seconds; a lone Bash call is named by its command, and past five minutes the row adds `· Esc to stop`), `Waiting for the model · no output for 1m 15s`
 (past one minute of silence), `No progress for 6m · Esc to stop` (past five), and
 `Reconnecting 2/8 · retry in 12s · Connection error` while a failed model request waits to be
 retried. The verb returns as soon as the reply produces output again. A model request that fails for
 a transient reason is retried up to eight times over about four minutes (`src/pi/retryPolicy.ts`;
 a person's own `retry` settings win) before the reply ends with the error in the transcript.
+
+**Command status (INV-TUI-9).** A slash command that waits shows the working row too, once it has
+waited 250 ms: the spinner, what it is doing and the time it has taken. For example `/update` shows
+`Checking for updates…`, then `Installing 2.4.0 with npm… (Esc cancels)`; `/reload`, `/remote-control`,
+`/export`, `/new`, `/session`, `/fork`, `/clone`, `/history` (summarizing a branch), `/desktop:`,
+`/session-meta:save` and `/variant:refine` name their wait the same way. `(Esc cancels)` appears when
+Esc can stop the command; Esc stops it (the `/update` install ends its npm child). A command that
+cannot be stopped says so when Esc is pressed. A message typed while a command runs gets
+`/update is still running. Press Esc to cancel it.` (or says it cannot be cancelled). A page shows
+the wait at the foot, led by a spinner: `⠋ Installing the package… 4s`. Every Harness call a command
+page makes is named this way (`describeCall`), so plugin, marketplace, accounts, worktree, agents,
+variant and annotate actions do not look stuck. Esc still leaves a page while one of its actions runs.
 
 While context compaction runs, the transcript shows a centred divider labelled `Compacting context`
 with the animated working spinner before the text; it changes to `Retrying compaction` during a retry
@@ -278,14 +318,14 @@ welcome area focuses the composer. Dragging to select text anywhere in the TUI�
 composer, transcript, widgets, dialogs and pages—copies the selected plain text when selection ends;
 a simple click does not copy. `/copy` and `Ctrl+X` continue to copy the latest assistant reply.
 
-Mouse movement highlights the row under the pointer in the command palette, plan choices, question
-dock, searchable dialogs and Harness page lists; the highlight uses the same selection style as
-keyboard navigation. A primary click activates the row, and clicks on page tabs switch that page's
-section. In `/accounts`, clicking an account opens its inspector or compact detail view, and clicking
-an action runs the existing account flow. Question choices still stage their answer until the
-question's action is clicked. Dialogs preserve their existing confirmation safeguards. OpenTUI enables terminal mouse-motion reporting for
-hover; terminals or multiplexers that do not report motion retain keyboard navigation. ANSI-only
-custom UI without a mouse handler remains keyboard-driven.
+Pointer movement does not change selection, focus, tab state or styling in the prompt, panels or
+pages. Keyboard navigation remains available; a primary click selects and activates list rows, and
+clicks on page tabs switch sections. In `/accounts`, clicking an account opens its inspector or
+compact detail view, and clicking an action runs the existing account flow. Question choices stage
+their answer until the question's action is clicked. Dialogs preserve their existing confirmation
+safeguards. OpenTUI keeps terminal mouse-motion reporting enabled for drag-to-select text, but the
+TUI ignores motion as an interaction; terminals or multiplexers that do not report motion retain
+keyboard navigation. ANSI-only custom UI without a mouse handler remains keyboard-driven.
 
 A mouse report the terminal delivers in two pieces across the input parser's timeout arrives as
 printable keys. The composer and every single-line field drop the report's `<button;column;row>`
@@ -300,8 +340,8 @@ restores the terminal's alternate-screen state when the application exits.
 
 Assistant replies, plan-card bodies and Markdown image-result text share one style map. Heading
 levels use the Harness palette; links are blue and underlined, and only their labels appear in the
-transcript. Hovering a link changes the terminal pointer to a hand and recolours the link's own
-text (`theme.linkHover`); the status line says nothing about it. The gesture that opens a link is
+transcript. Pointer movement does not change the terminal pointer or recolour link text. The gesture
+that opens a link is
 the one the platform uses: **Ctrl+click** where the terminal reports the modifier, and on macOS the
 **primary click**, because ⌘ is not part of the terminal mouse protocol (a macOS terminal opens an
 OSC 8 link itself on ⌘+click). Either way the link opens with the operating system's handler for
@@ -338,47 +378,82 @@ notice.
 
 ## Blocks and pages
 
-In Pi's own terminal UI, [`chrome.ts`](../src/terminal/tui/chrome.ts) gives terminal surfaces one
-of two rule-based shapes, using the 2-cell composer gutter on each side and a dim hint row.
+Terminal surfaces draw shared parts from [`chrome.ts`](../src/terminal/tui/chrome.ts): a header
+(the title in bold accent, then the tabs), a blank row, the body, and a dim italic hint. Full-screen
+pages and blocks have an accent rule across the top; centered dialogs have no rule and leave a blank
+row above and below the hint. The active tab is a filled pill; the
+others are plain text. Tabs wrap onto a second row, and when two rows are not enough the header
+collapses to the active tab with its place, `‹ Accounts 1/7 ›`. A single-tab surface shows its title
+alone, with an optional dim note at the right (a countdown or a count). The decision is recorded in
+[ADR-0101](decisions/ADR-0101-terminal-visual-language.md).
 
-- A **block** docks at the bottom like the slash-command list above the composer. It has an amber
-  (`warning`) rule, a bold title row with an optional dim note at the right edge (a dialog's
-  countdown), the body, a hint row, and a neutral (`dim`) closing rule. It is as tall as its body.
-  Approvals, questions, and the `select`, `confirm`, `input` and `editor` dialogs use this shape
-  there. OpenTUI renders Harness-managed centered dialogs with the inset header treatment below.
-- A **page** is a header row (title left, position or status right), a neutral rule, the body,
-  a neutral rule, and the hint row. `/settings`, `/log`, `/permissions`, and the `/accounts`,
-  `/plugins` and `/marketplace` pages (`/hub` alias) are full-screen pages. Section labels inside a
-  page are plain bold headings, never
-  text set into a rule. `/trajectory` is a full-screen page with searchable Runs and Events
-  tabs; its Events view keeps the event list beside the selected event's JSON on wide terminals.
-  `/context` is a full-screen page with Request and Growth tabs: one bar that gives each kind of
-  context its own colour — foundation blue, variant orange, your application green, conversation
-  amber, the same four values as the App's `--data-1..4` tokens — with the track for free space and a
-  `│` where Pi would start compacting, a legend naming every run, then one row per contributor (`❯` on the selected one, `·` for a section that arrives per request) reading
-  `tokens` and `share`, group headings carrying their own total, the reserve and free space, and an
-  On demand list. `space` folds a group, `enter` shows the text a row contributed, `g` regroups rows
-  by owner or by kind, `c` compacts after a confirmation, and `v` opens `/harness`. It reads
-  `terminal.context` and draws no figure it did not receive.
+- A **page** is a full-screen surface or a centred dialog, and it declares which (`presentation`).
+  `/plugins` (Discover, Installed, Marketplaces, Errors and Stats tabs), `/marketplace` (`/hub`), `/accounts`,
+  `/trajectory`, `/usage`, `/agents`, `/subagents`, `/monitors`, `/settings` and the resume picker fill the screen.
+  `/log`, `/permissions`, `/doctor`, `/model` and `/history` are centred dialogs, inset two cells on
+  each side, with a blank row above and below the hint.
+- A **block** docks above the composer, like the slash-command list. Approvals, questions and the
+  `select`, `confirm`, `input` and `editor` dialogs use it when the terminal is too small for a centred
+  dialog. It is as tall as its body and has no closing rule. OpenTUI renders Harness-managed centred
+  dialogs with the same header.
+- A **list** (`FilterList`) sits under the header with a rounded search box. The box is grey while idle
+  and accent while the list is focused or has a query; its count (`N of M`) appears only while a query
+  narrows the list. Rows sit under group headings, which are bold and muted, or yellow for *Needs
+  attention*. A heading lines up with the glyph column, not with the `❯` gutter. The selected row has the
+  `❯` marker and an accent label, and no filled bar. A row may carry a status glyph and aligned columns
+  (Name, Type, Source); a narrow terminal drops the lowest-priority column first. `↑ more above` and
+  `↓ more below` mark a window that is cut.
+- Glyphs come from one table, [`glyphs.ts`](../src/terminal/tui/glyphs.ts): `✓` done or on, `✗` failed,
+  `⚠` needs attention, `○` waiting or off, `●` live, `‖` paused and `!` stopped. Every glyph is one cell
+  wide, and a surface asks for a named state with `statusMark`.
+
+The accent `#b3b9f4` draws the rule, the title, the selected label and the active search border. Attention
+is `#f5c344`, error `#ed7482`, success `#6cb86e`, and muted text `#999999`. The idle search border is
+`#a8a8a8`, and the active tab's pill is `#ffffff` with `#0c0c0d` text. Those page colours have no theme
+token; they live in `PAGE_COLORS`, which has a light pair. Composer palettes and question choices
+use light-coloured text and a chevron for selection, while active tabs retain their filled background.
+
+`/context` is a full-screen page with Request and Growth tabs: one bar that gives each kind of
+context its own colour — foundation blue, variant orange, your application green, conversation
+amber, the same four values as the App's `--data-1..4` tokens — with the track for free space and a
+`│` where Pi would start compacting, a legend naming every run, then one row per contributor (`❯` on the selected one, `·` for a section that arrives per request) reading
+`tokens` and `share`, group headings carrying their own total, the reserve and free space, and an
+On demand list. `space` folds a group, `enter` shows the text a row contributed, `g` regroups rows
+by owner or by kind, `c` compacts after a confirmation, and `v` opens `/harness`. It reads
+`terminal.context` and draws no figure it did not receive.
 
 `DialogPanel` takes a `variant` (`block` by default). `ui.select` accepts a harness-owned `page`
-option, which Pi's own dialogs ignore, so the same extension code runs in either terminal. Selected
-rows keep the full-width `selectedBg` highlight and `❯` marker the slash-command list uses. Both
-frontends draw that field from the same muted-blue selection palette (`selection.ts`) and use
-explicit high-contrast text on it instead of the accent colour, so a choice reads the same in every
-list. Rules use the theme's `warning` and `dim` colors, so a custom theme restyles them.
+option, which Pi's own dialogs ignore, so the same extension code runs in either terminal.
 
-The broad Harness resource browser (PROP-0013) unifies Overview, Foundation, Variant, Skills,
-Plugins, Connections, Tools and Library. `/harness` opens Overview; `/skills`, `/connections`
-(`/mcp`), `/tools` and `/components` open sections. `/plugins` is a separate
-full-screen local manager with Plugins, Trust and Packages tabs; `/marketplace` is a separate
-full-screen Marketplace page with Catalog and Installed tabs (`/hub` remains an alias). Both keep a
-searchable
-inventory beside selected-item details on wide terminals, stacking details below the list
-on compact terminals. The existing Accounts, Permissions, Settings, Trajectory and Log
+The broad Harness resource browser (PROP-0013) unifies Overview, Foundation, Variant, Prompt,
+Plugins, Skills, MCPs and Tools. `/harness` opens Overview; `/prompt`, `/skills`, `/mcp` and
+`/tools` open sections. Prompt holds reusable prompts and rules, and Skills holds reusable skills.
+`/plugins` opens a full-screen manager with Discover, Installed, Marketplaces, Errors and Stats
+tabs; trust and proposal review are available under Installed. `/marketplace` and its `/hub` alias open that same
+manager on Marketplaces. The Marketplaces tab lists the Xingular Hub, the two built-in Claude Code
+marketplaces (Enter to refresh or hide one; "Restore built-in marketplaces…" brings them back), and
+the marketplaces you added; "Add marketplace…" takes `owner/repo`, a GitHub URL or a folder. Discover
+lists every catalog entry in one flat list, most-installed first (entries without a published count follow), and marks those that cannot install (`⚠ unavailable`) or
+install in part (`partial`). A heading gives the selection position and the catalog's origin; under
+the search box a counts line totals each marketplace, and `ctrl+s` narrows the list to one marketplace
+before wrapping back to all of them. `ctrl+r` refreshes the catalog. Each row takes two lines: a check
+or circle for the install state, the bright name, a muted marketplace and either the published install
+count or the version, then the muted description. Entries with a published count show it as `1.1M
+installs`; the catalog's optional `stats.installs` is authored metadata and the harness never measures
+it.
+The install confirmation names the exact commit a snapshot comes from. Installed keeps a searchable inventory; Discover uses the full width and opens a scrollable `Details…`
+page from Enter. Errors lists every part that failed to load, with catalog, marketplace and proposal
+failures beside it. Stats is a read-only inventory of plugins, parts by kind and state, sources, and
+marketplace entries and receipts. The existing Accounts, Permissions, Settings, Trajectory and Log
 pages retain their own tabs.
 
-`/settings` includes a device-local Browser tab. It selects the isolated browser or Brave profile,
+`/settings` → Context includes the shared compaction guard: it allows four context-compaction events
+per reply by default, and failed attempts count. Zero removes only this threshold; configured
+work-slice limits remain. The setting is stored in the Harness state directory, shared with the App,
+and separate from Pi's Auto compaction. Changes apply to later replies, while automatic budget
+continuations keep the policy and compaction count they started with.
+
+The `/settings` Browser tab selects the isolated browser or Brave profile,
 with explicit confirmation before selecting Brave, and shows extension pairing and connection status.
 Brave site access is granted separately from its toolbar popup; the in-page badge offers Pause and
 Stop. The extension controls normal tabs only (never Incognito) and does not request history or
@@ -392,21 +467,20 @@ loader and active tool registry. Discover uses the unfiltered Marketplace catalo
 channel filters and an explicit refresh. No matching Community entries is an empty result, never replaced with
 built-in resources. The view preserves search across source switches and restores section selection.
 
-The dedicated `/marketplace` page shows Community entries across supported types in Catalog (`/hub`
-is an alias), while Installed shows receipts from every channel with the channel labeled and actions to open the matching
-local management surface. On each page entry, cached/bundled entries
+Plugins Discover shows catalog entries from all channels, while Installed shows local plugins and
+receipts with actions to open the matching management surface. On each page entry, cached/bundled entries
 appear first, then the remote catalog refreshes; the status keeps the origin, last-refresh time and any
 stale/error feedback visible. Manual refresh remains available. Catalog installs are pinned to the
 selected version, and Marketplace uninstalls remove only receipt-owned resources. Registry/document entries
 offer a bounded payload Preview; Pi packages have no JSON payload Preview.
 
 The `/plugins` manager keeps local switching, code trust and settings separate from public discovery.
-Its Packages tab adds local package installation, update and removal. Marketplace-owned packages remain pinned
+Installed provides local package installation, update and removal. Marketplace-owned packages remain pinned
 to exact catalog versions; removal goes through Marketplace receipt cleanup, and updating requires an explicit
 version replacement.
 
-The browser fills the terminal (PROP-0014), with Overview, Foundation, Variant, Skills, Plugins,
-Connections, Tools and Library as persistent top tabs. The section dropdown and sidebar are removed.
+The browser fills the terminal (PROP-0014), with Overview, Foundation, Variant, Prompt, Plugins,
+Skills, MCPs and Tools as persistent top tabs. The section dropdown and sidebar are removed.
 When the strip cannot fit, it shows the active tab and its position with previous/next navigation.
 At 88 content columns, inventory sits beside an inspector containing metadata, actions and readable
 content. Enter focuses the inspector. Its action rows group related tasks under Use, Inspect, Manage,
@@ -433,7 +507,7 @@ loaded skills for a `$` at any word start; Enter or Tab inserts the selected ski
 Plugin contributions, settings, attachment and code trust share one detail flow. Package install
 and removal delegate to existing services; installing never trusts or activates code.
 
-Connections supports local stdio and remote HTTP forms, masked credentials, explicit scope,
+MCPs supports local stdio and remote HTTP forms, masked credentials, explicit scope,
 saved disabled defaults, explicit testing and OAuth sign-in. Browsing never starts an MCP process.
 Saved test results show timestamps rather than claiming a live connection. Release-owned plugin
 connections such as REA appear even when disabled: inspect the row to manage the owning plugin's
@@ -445,39 +519,22 @@ parameters, active state and saved approval; each call still passes the gate.
 
 The typed model is `terminal/browser.ts`; the protected adapter is `terminal/browserControl.ts`.
 The browser accepts resource IDs for bounded regular-file previews, not arbitrary paths. Local
-skill import rejects symbolic links and limits bytes, files and traversal. See
+skill import rejects symbolic links and limits bytes, files and traversal. The Skills and Prompt tabs
+also create inert starter items; Prompt imports bounded Markdown files as prompts or rules. See
 [source study and wireframes](study/tui-resource-browser.md),
 [PROP-0013](architecture/proposals/PROP-0013-resource-browser.md) and
 [ADR-0015](decisions/ADR-0015-resource-browser.md).
 
-## Annotate page (PROP-0018, PROP-0048)
+## Annotate live (ADR-0106)
 
-`/annotate:` opens the full-screen annotate page beside the window being inspected. It has two tabs:
-**Annotate** and **All annotations** (`/annotate:notes` opens on the second). Add a page address with
-`/annotate: [url]`; without one, the page returns to the window that is still open, with its URL and
-the inspector on, and asks for an address only when no window is open. The target window is one of:
-- the visible capture browser
-- an app's own windows over its DevTools port (`--app [port]`, or `a` in the page)
-- app windows that loaded the page bridge script (`--bridge`)
+There is no annotate page. `/annotate: [what to change]` sends one ordinary message to the
+current conversation (the selected model and effort, history and permissions are the message's own); the agent opens
+the floating toolbar on the page and waits for your batches. If Annotate live is off, typing the command switches it on everywhere and
+shows a notice. The toolbar in the browser or app window is the interface: comment, queue, send, **3 options**, Before/After, Apply,
+Discard. Nothing is added above the composer, and the terminal has no keys for it. The agent injects the toolbar script into the project's entry file and tells you which dev page to open; it connects on its own to the one page that loads it, and asks (in a chat table) only when several pages are connected or several entry files could serve the page (ADR-0108). A stale choice is listed again. It also asks in the conversation when a conflict stops a Before/After move.
 
-The header shows the target and window and whether the inspector is on. Click a component in the
-window and choose **Annotate** or **Annotate & send** (Cmd/Ctrl+Enter). Every annotation is shared
-with this session; the list groups them as Unsent and Sent. While the inspector is on, the page polls
-for the next popover comment every 400 ms, shows the result as a notice, and refreshes the list.
-
-| Key | Action |
-|---|---|
-| `i` | inspector on/off |
-| `s` | send every unsent annotation (page-origin ones are confirmed once first) |
-| `o` | type a page address |
-| `a` | apps with a DevTools port: pick one, type a port, start an app with one, or use the bridge |
-| `t` | choose a window |
-| `Enter` | the annotation menu |
-| `Tab` | switch tab |
-
-The Annotate tab has no search row, so these letters are free for actions. `/annotate:submit <request>`
-sends the unsent annotations with your request after them; `/annotate:clear` resolves the unsent ones
-and stops sharing them.
+The first run after an upgrade shows a one-time notice that the old saved annotations were deleted. Stopping the run ends the live session; queued and
+unreviewed work is kept for the next `/annotate:`. See [11 Terminal](architecture/11-terminal.md#annotate-live-command-adr-0106).
 
 ## Pending messages and barriers
 
@@ -486,8 +543,8 @@ line, one row per item: `Steer:` or `Follow-up:` in the accent blue for the two 
 muted `Plan:`, `Bash:` or `Prompt:` for deferred input, followed by the single-line text. A steering
 message is intended for the active reply; a follow-up waits until it finishes. With no active reply,
 a normal message starts a turn. Pi's steering and follow-up settings determine delivery within
-those queues. Hover or click a native `Steer` or `Follow-up` row, or use `/follow-up`, to open the
-queue page. It separates the two kinds, edits the selected message, sends the next eligible item,
+those queues. Click a native `Steer` or `Follow-up` row, or use `/follow-up`, to open the queue
+page. It separates the two kinds, edits the selected message, sends the next eligible item,
 or removes the selection. Editing keeps attached images with that queued message; identical text is
 still distinguished by a stable local queue identity.
 
@@ -508,7 +565,8 @@ work retains its barrier ordering and is not released by the native queue page.
 The status bar adds one group while a goal exists: `Pursuing goal (2m, round 3/30)`, `Goal paused
 (/goal resume)`, `Goal stalled (/goal resume)`, `Goal hit usage limits (/goal resume)`, `Goal unmet
 (30/30 rounds, 8h 0m)` or `Goal achieved (1h 12m)`. Replacing an unfinished goal asks first. Esc or
-Ctrl-C on a running goal pauses it; `/goal resume` continues.
+Ctrl-C on a running goal pauses it; `/goal resume` continues. The transcript shows the objective as
+the person's message: Codex's continuation rules are a hidden note (ADR-0089).
 
 ## Plan mode and thinking keys
 
@@ -517,8 +575,9 @@ queue until the active response settles, then runs by itself. Later messages rem
 when Pi's follow-up mode is `all`. During that run the session narrows to read-only inspection
 (`read`, `grep`, `find`, `ls`), web search/page reading, questions (`ask_user`, `ask_user_question`)
 and recall (history and Wiki reads, `memory_facts`). The parent may also run Bash in the
-OS-enforced read-only sandbox: no network and no writes except a discarded per-command temporary
-directory (PROP-0043). It may delegate bounded research to a named profile whose effective tool and
+OS-enforced locally read-only sandbox: network and SSH are available, but local writes are limited to
+a discarded per-command temporary directory. Remote changes are not technically blocked; the prompt
+instructs the agent to use network access for research only (ADR-0110). It may delegate bounded research to a named profile whose effective tool and
 plugin allowlists qualify for research; the child inherits plan mode and receives only the
 intersection of the parent's frozen capabilities, profile and plan-research set. Children cannot
 write, run commands, ask the user, use connectors or spawn more children; they remain bounded by the
@@ -625,9 +684,9 @@ reading; `/context` reports the share of the window.
 The OpenTUI composer follows the observed composer of Claude Code 2.1.302, reproduced from its
 visible values; no code is copied. The command palette follows the same borderless convention.
 Startup selects the Harness titanium presentation without rewriting the user's saved theme
-settings. The shipped OMP light palette is also available as `light`; native rich components and
-the OpenTUI chrome switch together. Missing Pi-specific color tokens use documented Harness
-fallbacks in `theme.ts`.
+settings. The shipped OMP light palette is also available as `light`. The Pi components switch with it;
+the OpenTUI chrome stays on the dark palette, a known drift recorded in the architecture index. Missing
+Pi-specific color tokens use documented Harness fallbacks in `theme.ts`.
 
 The frontend exposes capabilities already present in Harness/Pi. It does not import OMP's
 agent runtime, tools, providers, MCP implementation, task system or other product features.
@@ -762,9 +821,11 @@ The bridge registers the shared `ask_user` batch tool alongside the single-quest
 label, at least one choice, and at least one recommended choice; recommendations remain visual and
 never preselect. Choice-based questions also retain a free-text “Something else” answer. A pending
 question occupies the composer position in a flat block, not a modal, with the chat transcript
-above it. The dock fits its content and grows to at most two-thirds of the terminal height; each
-question tab is sized from its own content. When content overflows, its body scrolls while tabs and
-answer/action controls stay outside that region.
+above it. The dock fits its content and grows to at most two-thirds of the terminal height. Each
+question keeps its measured body height across choice, note and sketch-preview changes; switching
+tabs restores that question's height, so the dock can grow or shrink between questions. Terminal
+resizes clear the measurements and recalculate each height as its question is shown. When content
+overflows, its body scrolls while tabs and answer/action controls stay outside that region.
 The final choice sits one blank row above “Something else”. The block has only a muted top divider
 and separates its hint from the content by one blank line; below 60 terminal columns, it uses a
 compact hint. While the dock is active, PageUp/PageDown scroll its body and Ctrl+Home/End jump to
@@ -799,8 +860,7 @@ never stack. Recommendation text becomes `(Rec.)` when the label column is fewer
 Multi-select choices use `✓` when selected and `○` when unselected, matching checklist glyphs;
 single-choice options remain numbered.
 
-One shared border-only monospace preview below the choices follows the hovered choice, falling
-back to keyboard focus. It has no visible caption or extra left rule. Under the approved
+One shared border-only monospace preview below the choices follows the keyboard-focused choice. It has no visible caption or extra left rule. Under the approved
 [PROP-0026](architecture/proposals/PROP-0026-connected-sketch-display.md) /
 [ADR-0027](decisions/ADR-0027-connected-sketch-display.md), amended by
 [ADR-0080](decisions/ADR-0080-fixed-width-question-sketch-canvas.md), and
@@ -845,7 +905,7 @@ Cleanup failures cannot prevent terminal restoration. Fatal asynchronous errors 
 terminal and exit with failure; startup failures and suspend/resume use the same lifecycle.
 
 The command registry supplies help and slash completion for Harness commands, loaded extensions
-and prompts. `/session` selects a saved session (`/resume` remains an alias), and `/history` navigates
+and prompts. `/session` selects a saved session and shows where each stands, with pause and end keys (`/resume` remains an alias), and `/history` navigates
 branches in the current session (`/tree` remains an alias). `/btw <question>` asks a side question;
 `/side` is its alias. Help and the slash-command palette show each pair once, as `/session (resume)`,
 `/history (tree)` and `/btw (side)`; aliases still match palette searches.
@@ -875,22 +935,28 @@ question after `/btw`, shows the normal animated spinner while answering, render
 Markdown, and separates the answer and hint by one blank row; it has no status labels. Headings,
 emphasis, lists, quotes, links, tables and fenced code keep the theme's markdown colours, and a
 streaming answer re-renders as it grows. PageUp/PageDown, or the mouse wheel over the block, browse
-an answer taller than the block; Ctrl+X copies the full answer. Escape or either command with no
+an answer taller than the block; Ctrl+X copies the full answer. Alt+M or Ctrl+] (`app.sideQuestion.expand`,
+rebindable in `keybindings.json`) switches the block to a full-page height: the answer window grows
+to the terminal height less the composer, footer and working line, keeps that height while the
+answer streams, and follows a resize; the footer names the key and says `full page` or `collapse`.
+A new question or a dismissal starts compact again. Escape or either command with no
 question dismisses the dock and interrupts
 only that side run; the main reply continues. `/stop` interrupts the current main reply. The `/accounts` page handles sign-in
-and sign-out. `/components` browses reusable skills, prompts and rules; a confirmed skill or rule addition
+and sign-out. `/skills` browses reusable skills, and `/prompt` browses prompts and rules; a confirmed skill or rule addition
 creates a variant version for future sessions while the current terminal keeps its pinned version. `/reload` applies trusted resource and keybinding changes.
 
-`/variant` lists this scope's versions (tags, source, which is the head and which this chat runs) and
-offers switch, restore, compare, tag and take-components on one; `/variant use|restore|tag|untag|diff|revert`
-are the typed forms. A switch waits for the current reply, then restarts the frontend on that version
-and resumes the conversation; the prompt cache starts over, and a version tuned for another model
-says so. `/refine [--k N] [--mode m] [--model id] [--executor-model id] [what to look at]` replays the
-latest request typed here from its turn snapshot: a confirmation shows the request, focus, run count
-and models, then it runs in the background with a `refine` status item and a notice when done.
-`/refine status`, `/refine stop` and `/refine review` follow it; review lists every candidate with the
-selector's pick starred, shows its changes and its output in a scrollable page, and adopts any one
-(with an optional tag), which switches this chat to it (PROP-0052).
+`/variant:` opens Variant management when its plugin is enabled. Components lists all eight
+components for inspection only; Versions offers switch, restore, compare, tag and selective component
+restore; Refinements and Variant library use the existing review, adoption and archive-recovery flows.
+A switch waits for the current reply, then restarts the frontend on the chosen version and resumes the
+same conversation at the next turn boundary; the prompt cache starts over, and a version tuned for
+another model says so. `/variant:refine [--k N] [--mode parallel|sequential] [--model id]
+[--executor-model id] [guidance]` replays the latest request from its turn snapshot after a
+confirmation, then runs in the background with a `refine` status item. `/variant:refine status`,
+`/variant:refine stop` and `/variant:refine review` show progress, stop a job or review candidates.
+Review shows the selector's pick, candidate changes and output; adoption can add an optional tag and
+switches this conversation to the adopted version (PROP-0052). Turning off Variant management hides
+its page and both command routes and blocks refinement and experience-library mutations.
 
 `/trajectory` opens the newest recorded run for the current native conversation; `/trajectory <run-id>`
 opens a selected run from that conversation. The full-screen page keeps searchable Runs and Events
@@ -911,11 +977,10 @@ and URL queries and omits response bodies, prompts and message contents. Embedde
 
 Harness core commands are unprefixed and live in the core terminal command registry, independently
 of feature-plugin command metadata: `/doctor`, `/worktree`, `/trajectory`, `/subagents`, and `/agents`.
-`/history` (also `/tree`) continues to navigate session branches. `/mcp` and `/connections` open the
-Connections browser. Feature descriptors and their services remain registered; only these terminal
-routes move out of the plugin command registry. Other plugin-owned commands continue to use
-`/<owner-prefix>:<command>`. The annotations plugin uses `/annotate:notes`, `/annotate:submit` and
-`/annotate:clear`; `/annotate:` opens its annotate page (a root-only command with no named route). Pi package extensions use their normalized package name
+`/history` (also `/tree`) continues to navigate session branches. `/mcp` opens the MCP server manager;
+there is no `/connections` command or alias. Feature descriptors and their services remain registered;
+only these terminal routes move out of the plugin command registry. Other plugin-owned commands continue to use
+`/<owner-prefix>:<command>`. The annotations plugin uses only `/annotate:`, a root-only command with no named route that sends an ordinary message. Pi package extensions use their normalized package name
 as owner prefix unless `harness.commandPrefix` overrides it; loose extensions use their normalized
 extension name. A plugin prefix collision or a duplicate command within one owner is rejected with
 owner paths in the diagnostic. The former owner-qualified and `/plugin:<command>` routes of promoted
@@ -1097,9 +1162,10 @@ truncate trailing text. Renaming refreshes the line through Pi's existing metada
 
 Checks accounts/models, tools, MCP, plugins/skills, variant/prompt validity, runtime assets, storage
 and startup recovery. The summary keeps mode, progress, account/model and status counts visible above
-the findings. Wide layouts use aligned Status, Check, Category and Verification columns, with evidence
-and any next step beneath each finding; narrow layouts stack those fields. Status colors follow the
-active theme: pass is success, warning/blocked warning, fail error, disabled dim and unverified muted.
+the findings. Each finding is one row: a status glyph in the active theme's tone (`✓` pass, `⚠` warning or blocked,
+`✗` fail, `○` disabled or unverified), then the check, its category and how it was verified, in aligned
+columns. Evidence and any next step sit beneath it; narrow layouts stack the same fields. The counts line
+above names each status in words.
 
 `r` refreshes, `t` retries one local finding, `l` selects live checks, `c` cancels, Up/Down scroll by
 line, PgUp/PgDn or the mouse wheel by page, and Home/End jump to the first/last finding. Escape

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -19,6 +19,57 @@ function setup() {
   return { root, tasks: demoTasks(root), executor: new DemoExecutor(root), improver: new DemoImprover() }
 }
 
+describe('adoption-only experience library', () => {
+  it('resumes a partial migration without moving later adopted entries', () => {
+    const root = mkdtempSync(join(tmpdir(), 'library-partial-'))
+    const area = join(root, 'library', 'demo', 'accounting')
+    mkdirSync(join(area, 'legacy-v1', 'variants', 'old'), { recursive: true })
+    writeFileSync(join(area, 'legacy-v1', 'variants', 'old', 'EXPERIENCE.md'), 'old')
+    writeFileSync(join(area, 'INDEX.md'), 'old index')
+    writeFileSync(join(area, '.adoption-library-v1'), JSON.stringify({ name: 'legacy-v1', pending: ['variants', 'INDEX.md'] }))
+    const library = new Library(root, 'demo', 'accounting')
+    expect(library.legacyEntries().map(entry => entry.task)).toEqual(['old'])
+    library.add('new', demoBaseVariant(), { experience: { cue: 'cue', lesson: 'lesson', evidence: 'evidence' } })
+    expect(library.list().map(entry => entry.task)).toEqual(['new'])
+    expect(readFileSync(join(area, 'legacy-v1', 'INDEX.md'), 'utf8')).toBe('old index')
+    expect(library.list().map(entry => entry.task)).toEqual(['new'])
+  })
+
+  it('refuses an ambiguous old partial marker without moving or deleting files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'library-ambiguous-'))
+    const area = join(root, 'library', 'demo', 'accounting')
+    mkdirSync(join(area, 'legacy-v1', 'variants'), { recursive: true })
+    writeFileSync(join(area, 'INDEX.md'), 'possibly adopted')
+    writeFileSync(join(area, '.adoption-library-v1'), 'legacy-v1\n')
+    const library = new Library(root, 'demo', 'accounting')
+    expect(() => library.contextDir()).toThrow('Ambiguous partial library migration')
+    expect(readFileSync(join(area, 'INDEX.md'), 'utf8')).toBe('possibly adopted')
+  })
+
+  it('archives older entries without deleting them and keeps them out of future improver context', () => {
+    const root = mkdtempSync(join(tmpdir(), 'library-migrate-'))
+    const area = join(root, 'library', 'demo', 'accounting')
+    const oldEntry = join(area, 'variants', 'old-task')
+    mkdirSync(oldEntry, { recursive: true })
+    writeFileSync(join(area, 'INDEX.md'), '# Previous library\n')
+    writeFileSync(join(oldEntry, 'EXPERIENCE.md'), '# Old task\n\n- adopted: `inv1`  (run `old-task-inv1`)\n- **cue**: a prior task\n')
+    mkdirSync(join(oldEntry, 'variant'), { recursive: true })
+    writeFileSync(join(oldEntry, 'variant', 'memory.md'), 'Old saved memory.\n')
+
+    const library = new Library(root, 'demo', 'accounting')
+    expect(library.list()).toEqual([])
+    expect(library.legacyEntries().map(entry => entry.task)).toEqual(['old-task'])
+    expect(library.legacyExperienceText('old-task')).toContain('a prior task')
+    expect(library.legacyVariantOf('old-task')['memory.md']).toBe('Old saved memory.\n')
+    expect(existsSync(join(area, 'legacy-v1', 'INDEX.md'))).toBe(true)
+
+    library.add('adopted-task', demoBaseVariant(), { label: 'inv1', experience: { cue: 'A new task', lesson: 'Keep the useful rule.', evidence: 'The chosen variant.' } })
+    expect(library.list().map(entry => entry.task)).toEqual(['adopted-task'])
+    expect(library.entries()).toEqual(['adopted-task'])
+    expect(library.contextDir()).toBe(area)
+  })
+})
+
 describe('refinement end to end', () => {
   for (const mode of ['parallel', 'sequential'] as const) {
     for (const k of [1, 2]) {
@@ -35,11 +86,10 @@ describe('refinement end to end', () => {
           expect(store.exists(root, 'demo', summary.chosenFingerprint!)).toBe(true)
           // A refinement never moves the head; adopting is a separate step.
           expect(store.head(root, 'demo')?.fingerprint).toBe(summary.baseFingerprint)
-          expect(summary.libraryEntry).toBeTruthy()
+          expect(summary.libraryEntry).toBeNull()
         }
         const library = new Library(root, 'demo', 'accounting')
-        expect(library.entries()).toEqual(['ledger-1', 'ledger-2'])
-        expect(readFileSync(library.index, 'utf8')).toContain('When a ledger includes credits and debits')
+        expect(library.entries()).toEqual([])
         // No selector session at k=1.
         expect(improver.calls.some((label) => label.startsWith('select.'))).toBe(k > 1)
       })
@@ -49,17 +99,28 @@ describe('refinement end to end', () => {
   it('gives the second task the first task\'s library, and never the answer key', async () => {
     const { root, tasks, executor } = setup()
     const seen: string[] = []
+    const old = join(root, 'library', 'demo', 'accounting', 'variants', 'old')
+    mkdirSync(old, { recursive: true })
+    writeFileSync(join(old, 'EXPERIENCE.md'), 'legacy secret')
+    writeFileSync(join(root, 'library', 'demo', 'accounting', 'INDEX.md'), 'legacy index')
     const improver = new DemoImprover()
     const spy: Improver = {
       call: (input: ImproverCall) => {
         if (input.label.startsWith('inv1')) {
           seen.push(existsSync(join(input.contextDir, 'library', 'INDEX.md')) ? 'library' : 'empty')
           expect(existsSync(join(input.contextDir, 'source', 'reference_answer.txt'))).toBe(false)
+          expect(existsSync(join(input.contextDir, 'library', 'legacy-v1'))).toBe(false)
         }
         return improver.call(input)
       }
     }
-    for (const task of tasks) await runRefinement({ root, id: task.id, task, k: 1, mode: 'parallel', executor, improver: spy })
+    const first = await runRefinement({ root, id: tasks[0]!.id, task: tasks[0]!, k: 1, mode: 'parallel', executor, improver: spy })
+    const library = new Library(root, 'demo', 'accounting')
+    expect(library.entries()).toEqual([])
+    const label = first.selection!.chosenLabel
+    const variant = store.readVersion(root, first.scope, first.chosenFingerprint!)
+    expect(library.add(first.taskId, variant, { why: first.selection!.why, label, runId: `${first.id}-${label}`, experience: first.experience })).toBeTruthy()
+    await runRefinement({ root, id: tasks[1]!.id, task: tasks[1]!, k: 1, mode: 'parallel', executor, improver: spy })
     expect(seen).toEqual(['empty', 'library'])
   })
 

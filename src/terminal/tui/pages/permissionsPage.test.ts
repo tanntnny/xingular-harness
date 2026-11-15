@@ -1,3 +1,4 @@
+import { outsideSearchBox } from '../search'
 import type { Theme } from '@earendil-works/pi-coding-agent'
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui'
 import { describe, expect, it, vi } from 'vitest'
@@ -12,9 +13,10 @@ function setup(initial: TerminalPermissionState = { full: false, globalTools: []
   const state = { ...initial, globalTools: [...initial.globalTools] }
   const options = {
     theme: () => theme,
-    permissions: vi.fn(async () => ({ full: state.full, globalTools: [...state.globalTools] })),
+    permissions: vi.fn(async () => ({ full: state.full, globalTools: [...state.globalTools], ...(state.outsideWorkspace ? { outsideWorkspace: true } : {}) })), 
     setFullPermission: vi.fn(async (enabled: boolean) => { state.full = enabled }),
     setGlobalTool: vi.fn(async (tool: string, allowed: boolean) => {
+      if (tool === 'permission:outside-workspace') { state.outsideWorkspace = allowed; return }
       const at = state.globalTools.indexOf(tool)
       if (allowed && at < 0) state.globalTools.push(tool)
       if (!allowed && at >= 0) state.globalTools.splice(at, 1)
@@ -41,34 +43,33 @@ describe('the Permissions page', () => {
     const { page } = setup()
     expect(plain(page).join('\n')).toContain('Reading permissions…')
     page.activate()
-    await vi.waitFor(() => expect(plain(page).some(row => row.includes('Type to search'))).toBe(true))
+    await vi.waitFor(() => expect(plain(page).some(row => row.includes('Search…'))).toBe(true))
     const rows = plain(page)
     expect(page.tabs().map(tab => tab.title)).toEqual(['Overview', 'Tools'])
-    expect(rows.some(row => row.includes('1 tool'))).toBe(true)
-    expect(rows).toContain('Mode')
+    expect(rows.map(row => row.trim())).toContain('Mode')
     expect(rows.some(row => row.startsWith('❯ Full Permission') && row.endsWith('OFF'))).toBe(true)
     expect(rows.join('\n')).toContain('Applies to future approvals only.')
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
   })
 
   it('lists a grant for a tool this session no longer has under its own heading', async () => {
     const { page } = await ready({ full: false, globalTools: ['bash', 'web_fetch'] })
     page.handleInput('\t')
     const rows = plain(page)
-    expect(rows).toContain('Granted, not active here')
-    expect(rows.some(row => row.startsWith('  web_fetch') && row.endsWith('● allowed everywhere'))).toBe(true)
-    expect(rows.some(row => row.startsWith('❯ bash') && row.endsWith('● allowed everywhere'))).toBe(true)
+    expect(rows.map(row => row.trim())).toContain('Granted, not active here')
+    expect(rows.some(row => row.includes('web_*') && row.endsWith('some tools allowed'))).toBe(true)
+    expect(rows.some(row => row.includes('shell_*') && row.endsWith('some tools allowed'))).toBe(true)
   })
 
   it('toggles a tool grant with Enter and with Space, and shows the new policy', async () => {
     const { page, options } = await ready()
     page.handleInput('\t')
     page.handleInput('\r')
-    await vi.waitFor(() => expect(options.setGlobalTool).toHaveBeenCalledWith('bash', true))
-    await vi.waitFor(() => expect(plain(page).some(row => row.startsWith('❯ bash') && row.endsWith('● allowed everywhere'))).toBe(true))
+    await vi.waitFor(() => expect(options.setGlobalTool).toHaveBeenCalledWith('group:files', true))
+    await vi.waitFor(() => expect(plain(page).some(row => row.startsWith('❯ files_*') && row.endsWith('✓ allowed everywhere'))).toBe(true))
     page.handleInput(' ')
-    await vi.waitFor(() => expect(options.setGlobalTool).toHaveBeenLastCalledWith('bash', false))
-    await vi.waitFor(() => expect(plain(page).some(row => row.startsWith('❯ bash') && row.endsWith('○ asks each time'))).toBe(true))
+    await vi.waitFor(() => expect(options.setGlobalTool).toHaveBeenLastCalledWith('group:files', false))
+    await vi.waitFor(() => expect(plain(page).some(row => row.startsWith('❯ files_*') && row.endsWith('○ asks each time'))).toBe(true))
   })
 
   it('asks before turning Full Permission on, does nothing when declined, and turns it off without asking', async () => {
@@ -87,11 +88,19 @@ describe('the Permissions page', () => {
     expect(accepted.options.confirm).not.toHaveBeenCalled()
   })
 
+  it('revokes the saved outside-project permission from the overview', async () => {
+    const { page, options } = await ready({ full: false, globalTools: [], outsideWorkspace: true })
+    page.handleInput('\u001b[B')
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(options.setGlobalTool).toHaveBeenCalledWith('permission:outside-workspace', false))
+    await vi.waitFor(() => expect(plain(page).some(row => row.includes('Outside-project writes') && row.endsWith('OFF'))).toBe(true))
+  })
+
   it('searches the tools, types a space into the search instead of toggling, and clears with Escape first', async () => {
     const { page, options } = await ready()
     page.handleInput('\t')
     page.handleInput('ba')
-    expect(plain(page).some(row => row.includes('1 of 3'))).toBe(true)
+    expect(plain(page).some(row => row.includes('1 of 2'))).toBe(true)
     page.handleInput(' ')
     expect(options.setGlobalTool).not.toHaveBeenCalled()
     expect(page.handleInput('\x1b')).toBe(true)

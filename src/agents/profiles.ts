@@ -170,14 +170,14 @@ const FOREIGN_TOOLS: Readonly<Record<string, string>> = {
   Read: 'read', Grep: 'grep', Glob: 'find', LS: 'ls', Edit: 'edit', MultiEdit: 'edit', Write: 'write', Bash: 'bash',
   WebSearch: 'web_search', WebFetch: 'web_fetch', TodoWrite: 'todo_write'
 }
-const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls']
 
 /**
  * A profile a package brings. It is named by its frontmatter, since such packages are often written
  * for other agent harnesses whose files are not named after their agents. What only those
  * harnesses understand is dropped: their tool names are translated, a model without a provider
  * (`inherit`, `sonnet`) is left to the parent, and a package never pins a variant or plugins. A
- * tool list of which nothing translates keeps the subagent read-only rather than widening it.
+ * tool list of which nothing translates gives the subagent no tools. A representable denylist
+ * narrows an explicit allowlist; other denylists make the profile unavailable.
  */
 export function parsePackageProfile(text: string, path: string): AgentProfile {
   const parsed = parse(text)
@@ -189,13 +189,17 @@ export function parsePackageProfile(text: string, path: string): AgentProfile {
   const description = optionalText(front.description, 'description')
   if (!description) throw invalid('The profile needs a description.')
   const declared = stringList(front.tools, 'tools')
-  const tools = declared ? [...new Set(declared.flatMap((tool) => FOREIGN_TOOLS[tool] ?? (/^[a-z][a-z0-9_]*$/.test(tool) ? [tool] : [])))] : null
+  const denied = stringList(front.disallowedTools, 'disallowedTools')
+  const translate = (tool: string): string | null => Object.hasOwn(FOREIGN_TOOLS, tool) ? FOREIGN_TOOLS[tool]! : (/^[a-z][a-z0-9_]*$/.test(tool) ? tool : null)
+  if (denied?.length && (!declared || denied.some(tool => !translate(tool)))) throw invalid('disallowedTools cannot be enforced for this package profile; provide an explicit tool list and supported tool names.')
+  const blocked = new Set((denied ?? []).map(translate))
+  const tools = declared ? [...new Set(declared.flatMap(tool => { const name = translate(tool); return name && !blocked.has(name) ? [name] : [] }))] : null
   const color = typeof front.color === 'string' && (PROFILE_COLORS as readonly string[]).includes(front.color) ? front.color as ProfileColor : 'blue'
   const model = typeof front.model === 'string' && front.model.includes('/') ? front.model : null
   const effort = typeof front.effort === 'string' && (EFFORTS as readonly string[]).includes(front.effort) ? front.effort as Effort : null
   return {
     name, description, color, instructions: parsed.body.trim(),
-    tools: tools && !tools.length ? READ_ONLY_TOOLS : tools, plugins: null, variant: null, model, effort,
+    tools, plugins: null, variant: null, model, effort,
     source: 'plugin', path
   }
 }

@@ -19,6 +19,14 @@ it('steers on Cmd, Ctrl or Alt+Enter and leaves plain Enter to queue', () => {
   expect(manager.matches('\r', 'app.message.steer')).toBe(false)
 })
 
+it('expands side questions with legacy, kitty and modifier-free fallback sequences', () => {
+  const manager = terminalKeybindings('/unused/isolated-account')
+  expect(manager.matches('\x1bm', 'app.sideQuestion.expand')).toBe(true)
+  expect(manager.matches('\x1b[109;3u', 'app.sideQuestion.expand')).toBe(true)
+  expect(manager.matches('\x1d', 'app.sideQuestion.expand')).toBe(true)
+  expect(manager.matches('µ', 'app.sideQuestion.expand')).toBe(false)
+})
+
 it('reloads edited isolated keybindings on the existing public manager', () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-keybindings-'))
   try {

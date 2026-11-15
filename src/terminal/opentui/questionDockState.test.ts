@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { QuestionDockState, type QuestionDockQuestion } from './questionDockState'
+import { QuestionDockState, questionAnswerRefusal, type QuestionDockQuestion } from './questionDockState'
 
 function question(requestId: string, overrides: Partial<QuestionDockQuestion> = {}): QuestionDockQuestion {
   return {
@@ -34,19 +34,17 @@ describe('QuestionDockState', () => {
     await expect(state.result).resolves.toEqual([{ questionId: 'q1', answer: { selected: ['Plan B'] } }])
   })
 
-  it('supports pointer focus and activation without submitting an answer', () => {
+  it('activates an option without submitting an answer', () => {
     const state = new QuestionDockState([question('q1', {
       options: [{ label: 'A', recommended: true }, { label: 'B' }], allowText: false
     })])
 
-    expect(state.focusOption(1)).toBe(true)
-    expect(state.view).toMatchObject({ optionIndex: 1, focus: 'options' })
     expect(state.activateOption(1)).toBe(true)
-    expect(state.view).toMatchObject({ selected: ['B'], focus: 'options' })
+    expect(state.view).toMatchObject({ optionIndex: 1, selected: ['B'], focus: 'options' })
     expect(state.activateOption(2)).toBe(false)
   })
 
-  it('previews the hovered or focused choice sketch as literal multiline text', () => {
+  it('previews the keyboard-focused choice sketch as literal multiline text', () => {
     const state = new QuestionDockState([question('q1', {
       uiSketch: true,
       options: [
@@ -238,5 +236,49 @@ describe('QuestionDockState', () => {
     state.cancel()
 
     await expect(state.result).resolves.toBeUndefined()
+  })
+
+  describe('a refused answer', () => {
+    const batch = () => [
+      question('q1', { summary: 'Destinations', options: [{ label: 'Seven pages', recommended: true }, { label: 'Five, merged' }] }),
+      question('q2', { summary: 'Settings', options: [{ label: 'One page', recommended: true }] }),
+      question('q3', { summary: 'Layout', options: [{ label: 'Two columns', recommended: true }, { label: 'One sidebar' }] })
+    ]
+
+    it('names the question that owns a choice found on another question', () => {
+      const refusal = questionAnswerRefusal(batch(), [
+        { questionId: 'q1', answer: { selected: ['One sidebar'], text: 'my own words' } },
+        { questionId: 'q3', answer: { selected: ['One sidebar'] } }
+      ])
+
+      expect(refusal?.index).toBe(0)
+      expect(refusal?.message).toBe('Question "Destinations" does not offer "One sidebar". It belongs to question 3 "Layout". Choose again on question 1 of 3.')
+    })
+
+    it('says where the problem is when the choice exists nowhere', () => {
+      const refusal = questionAnswerRefusal(batch(), [{ questionId: 'q2', answer: { selected: ['Nope'] } }])
+
+      expect(refusal).toEqual({ index: 1, message: 'Question "Settings" does not offer "Nope". (question 2 of 3)' })
+    })
+
+    it('accepts a batch of typed text on one question and a choice on the last', () => {
+      expect(questionAnswerRefusal(batch(), [
+        { questionId: 'q1', answer: { selected: [], text: 'typed' } },
+        { questionId: 'q2', answer: { selected: [] } },
+        { questionId: 'q3', answer: { selected: ['One sidebar'] } }
+      ])).toBeUndefined()
+    })
+
+    it('opens the question it is about and keeps every draft', async () => {
+      const state = new QuestionDockState(batch())
+      state.setText('typed')
+      state.selectQuestion(2)
+      state.toggleOption(1)
+      state.fail('Question "Destinations" does not offer "One sidebar".', 0)
+
+      expect(state.view).toMatchObject({ activeIndex: 0, text: 'typed', error: 'Question "Destinations" does not offer "One sidebar".' })
+      state.selectQuestion(2)
+      expect(state.view.selected).toEqual(['One sidebar'])
+    })
   })
 })

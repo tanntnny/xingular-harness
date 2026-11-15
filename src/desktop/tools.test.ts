@@ -8,11 +8,11 @@ import type { ActiveRun, ApprovalInput, QuestionInput } from '../sessions/regist
 import { UNTRUSTED_NOTICE } from '../world/untrusted'
 import type { WorldContext } from '../world/world'
 import type { DesktopBinaryResult } from './binary'
-import { readDesktopConfig, approveApp } from './config'
+import { readDesktopConfig, approveApp, setAlwaysAllow } from './config'
 import { DESKTOP_TOOLS } from './contracts'
 import { DESKTOP_PLUGIN, desktopPart } from './part'
 import type { Envelope } from './runner'
-import { ALLOW_ONCE, ALWAYS_ALLOW, DENY, DesktopSession, desktopTools } from './tools'
+import { ALLOW_ONCE, ALWAYS_ALLOW, ALWAYS_ALLOW_ALL, DENY, DesktopSession, desktopTools } from './tools'
 
 const BINARY: DesktopBinaryResult = { ok: true, value: { binary: '/fake/agent-desktop', helper: '/fake/helper', version: '1.2.0' } }
 const APPS = { apps: [
@@ -28,8 +28,8 @@ const tree = (id: string) => ({ app: 'TextEdit', complete: true, ref_count: 4, s
 ] } })
 const ok = (data: unknown): Envelope => ({ ok: true, command: 'x', data, error: null })
 
-function setup(options: { answers?: string[]; approve?: boolean; context?: Partial<WorldContext>; respond?: (args: readonly string[]) => Envelope } = {}) {
-  const stateDir = mkdtempSync(join(tmpdir(), 'desktop-tools-'))
+function setup(options: { stateDir?: string; answers?: string[]; approve?: boolean; context?: Partial<WorldContext>; respond?: (args: readonly string[]) => Envelope } = {}) {
+  const stateDir = options.stateDir ?? mkdtempSync(join(tmpdir(), 'desktop-tools-'))
   const calls: { args: string[]; stdin?: string }[] = []
   const questions: QuestionInput[] = []
   const approvals: ApprovalInput[] = []
@@ -100,7 +100,7 @@ describe('approving an app', () => {
     expect(await text('desktop_snapshot', { app: 'TextEdit' })).toContain('did not allow TextEdit')
     expect(questions).toHaveLength(1)
     expect(questions[0].allowText).toBe(false)
-    expect(questions[0].options.map((option) => option.label)).toEqual([ALLOW_ONCE, ALWAYS_ALLOW, DENY])
+    expect(questions[0].options.map((option) => option.label)).toEqual([ALLOW_ONCE, ALWAYS_ALLOW, ALWAYS_ALLOW_ALL, DENY])
     expect(calls.map((entry) => entry.args[0])).toEqual(['list-apps'])
     expect(acted()).toEqual([])
   })
@@ -121,6 +121,38 @@ describe('approving an app', () => {
     const second = setup()
     approveApp(second.stateDir, { bundleId: 'com.apple.TextEdit', name: 'TextEdit' })
     await second.text('desktop_snapshot', { app: 'TextEdit' })
+    expect(second.questions).toHaveLength(0)
+  })
+
+  it('always allows all apps when configured, but still blocks neverAllowed apps and confirms actions', async () => {
+    const env = setup()
+    setAlwaysAllow(env.stateDir, true)
+    // Accessing an unapproved app asks no questions and succeeds.
+    await env.text('desktop_snapshot', { app: 'TextEdit' })
+    expect(env.questions).toHaveLength(0)
+
+    // Accessing a second unapproved app also asks no questions.
+    await env.text('desktop_snapshot', { app: 'Mail' })
+    expect(env.questions).toHaveLength(0)
+
+    // A forbidden app is still blocked without questions.
+    expect(await env.text('desktop_snapshot', { app: 'Terminal' })).toContain('terminal runs commands')
+    expect(env.questions).toHaveLength(0)
+
+    // Consequential actions still ask for confirmation.
+    const sendResult = await env.text('desktop_click', { ref: '@s1a:e3' })
+    expect(sendResult).toContain('Clicked button “Send”')
+    expect(env.approvals).toHaveLength(1)
+  })
+
+  it('remembers Always allow all apps from the question card', async () => {
+    const env = setup({ answers: [ALWAYS_ALLOW_ALL] })
+    await env.text('desktop_snapshot', { app: 'TextEdit' })
+    expect(readDesktopConfig(env.stateDir).alwaysAllow).toBe(true)
+
+    // Subsequent app in a new session sharing stateDir needs no questions.
+    const second = setup({ stateDir: env.stateDir })
+    await second.text('desktop_snapshot', { app: 'Mail' })
     expect(second.questions).toHaveLength(0)
   })
 

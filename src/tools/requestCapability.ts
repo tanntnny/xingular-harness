@@ -87,6 +87,7 @@ export function requestCapabilityTool(options: {
       const reason = cleanReason(input.reason)
       const risk = descriptor.optional.risk === 'sensitive' ? ' It can act on your computer or accounts, and each sensitive action still asks you.' : ''
       const answer = await run.requestAnswer({
+        kind: 'capability',
         summary: `Enable ${title}`,
         question: `The agent asks to switch on ${title}. ${descriptor.description}${risk}${note}${reason ? ` The agent says: "${reason}"` : ''}`,
         options: [

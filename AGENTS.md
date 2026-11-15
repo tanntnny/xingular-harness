@@ -48,7 +48,7 @@ two words in code, docs, data and the protocol; do not write "harness tree". See
 | Area | Spec page |
 |---|---|
 | What belongs in the harness, layers, product identity | [00 Overview](docs/architecture/00-overview.md) |
-| The seven extension points | [01 Extension points](docs/architecture/01-extension-points.md) |
+| The eight extension points | [01 Extension points](docs/architecture/01-extension-points.md) |
 | Sessions, runs, events, subagents, plan mode, token accounting, the run writer | [02 Sessions and runs](docs/architecture/02-sessions-and-runs.md) |
 | Variants c1–c8, versions, plugin-code trust | [03 Variants](docs/architecture/03-variants.md) |
 | The prompt compiler, stable prefix, context updates | [04 Prompt](docs/architecture/04-prompt.md) |
@@ -95,3 +95,9 @@ that parses every reply of this package with the interface's schemas.
 Tests use a fake Pi session and never make a model request. Whether a prompt change keeps the
 provider's cache has to be measured with real requests from the application
 (`scripts/probe-chat-cache-app.py` there), and only with the account owner's permission.
+
+A tool flow, skill or prompt can also be proved with a real model, without asking again, on the
+owner's existing opencode account and only `opencode-go/deepseek-v4.1-flash` at low effort. Use the
+App's end-to-end test (`sidecar/src/annotateLive.e2e.test.ts`, which injects a script, opens a real
+page and checks the tool calls) as the pattern; the account, credential handling and limits are in
+[`../../AGENTS.md`](../../AGENTS.md#real-model-runs).

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { Theme } from '@earendil-works/pi-coding-agent'
+import { stripTerminalSequences } from '@earendil-works/pi-tui'
+import { createHarnessTheme } from '../theme'
 import type { FollowUpQueueEditor, FollowUpQueueEntry } from '../commands'
 import type { TerminalMouseInput } from '../mouse'
 import { FollowUpQueuePage } from './followUpQueuePage'
 
-const theme = {} as never
+const theme = createHarnessTheme({ getColorMode: () => 'truecolor' } as Theme)
 
 function setup(entries: FollowUpQueueEntry[] = []) {
   const editor: FollowUpQueueEditor = {
@@ -25,7 +28,7 @@ describe('FollowUpQueuePage', () => {
       { id: 'f1', kind: 'followUp', text: 'Later', hasImages: true },
       { id: 's1', kind: 'steering', text: 'Now', hasImages: false }
     ])
-    const output = page.render(80, 24).join('\\n')
+    const output = stripTerminalSequences(page.render(80, 24).join('\\n'))
     expect(output.indexOf('Steer\\n')).toBeLessThan(output.indexOf('Follow-up\\n'))
     expect(output).toContain('Steer  Now')
     expect(output).toContain('Follow-up · images  Later')
@@ -37,6 +40,9 @@ describe('FollowUpQueuePage', () => {
       { id: 'steer', kind: 'steering', text: 'Now', hasImages: false },
       { id: 'follow', kind: 'followUp', text: 'Later', hasImages: false }
     ])
+    const selected = page.render(120, 100).find(line => stripTerminalSequences(line).startsWith('❯ '))!
+    expect(selected).toContain(theme.getFgAnsi('accent'))
+    expect(selected).not.toContain(theme.getBgAnsi('selectedBg'))
     const row = page.render(120, 100).findIndex(line => line.includes('Follow-up  Later'))
     expect(row).toBeGreaterThanOrEqual(0)
 

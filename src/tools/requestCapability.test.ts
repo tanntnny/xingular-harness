@@ -41,6 +41,7 @@ describe('request_capability', () => {
     await call(tool, { id: 'b', reason: 'I need to read a window.' })
     expect(questions).toHaveLength(1)
     const [question] = questions
+    expect(question.kind).toBe('capability')
     expect(question.options.map((option) => option.label)).toEqual([ENABLE, NOT_NOW, DONT_ASK_AGAIN])
     expect(question.options.filter((option) => option.recommended).map((option) => option.label)).toEqual([ENABLE])
     expect(question.allowText).toBe(false)

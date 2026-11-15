@@ -16,7 +16,7 @@ describe('composer status band', () => {
   it('renders the four text groups in order with distinct colors', () => {
     const line = renderStatusBand(state, 120, theme)
     expect(stripTerminalSequences(line)).toBe('project | main | Tanny · Sonnet 4.6 · high | ↑ 1K ↓ 50')
-    for (const color of ['38;2;232;236;244', '38;2;0;255;136', '38;2;0;180;255', '38;2;212;192;144']) {
+    for (const color of ['38;2;232;236;244', '38;2;0;255;136', '38;2;179;185;244', '38;2;212;192;144']) {
       expect(line).toContain(color)
     }
     expect(visibleWidth(line)).toBe(stripTerminalSequences(line).length)

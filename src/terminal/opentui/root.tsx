@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import {
   ErrorBoundary, For, Show, createEffect, createMemo, createSignal, on, onCleanup
 } from 'solid-js'
@@ -7,7 +8,8 @@ import {
 } from '@opentui/core'
 import { useKeyboard, usePaste, useRenderer, useSelectionHandler, useTerminalDimensions, type SpanProps } from '@opentui/solid'
 
-import { DEFAULT_PRODUCT_NAME } from '../../core/env'
+import { TERMINAL_PRODUCT_NAME } from '../../core/env'
+import { PACKAGE_VERSION } from '../../core/version'
 import { centeredRect } from '../tui/dialogGeometry'
 import { formatTerminalCommandLabel } from '../commandHelp'
 import type { FileCompletionView, OpenTuiApplication, OpenTuiView, PaletteView } from './app'
@@ -28,8 +30,9 @@ import type { SubagentRosterView, SubagentRowView } from './subagentsWidget'
 import { statusBarPieces } from './statusBar'
 import { workingLineParts, workingLineText, workingVerbShimmerProfile } from './workingLine'
 import { toastLayout, type ToastLayout } from './toastLayout'
-import { homeBrand } from './homeBrand'
+import { HOME_MASCOT, homeHeaderLayout } from './homeHeader'
 import { pendingMessageRows, type PendingMessage } from './pendingMessages'
+import { GLYPH, statusMark } from '../tui/glyphs'
 
 const theme = opentuiTheme
 const scrollbarColor = RGBA.fromHex(theme.dim)
@@ -50,13 +53,11 @@ function drawTranscriptScrollbar(buffer: OptimizedBuffer, scroll: ScrollBoxRende
   }
 }
 
-/** The host names the product it embeds; this package's own default stays the fallback. */
+/** The host names the product it embeds; the terminal's own name stays the fallback. */
 const productName = () => (process.env.XINGULAR_HARNESS_NAME ?? '')
   .replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
   .replace(/\s+/g, ' ')
-  .trim() || DEFAULT_PRODUCT_NAME
-const productMark = () => homeBrand(productName()).mark
-const productSubline = () => homeBrand(productName()).subline
+  .trim() || TERMINAL_PRODUCT_NAME
 
 const promptKeyBindings: KeyBinding[] = [
   { name: 'return', action: 'submit' },
@@ -64,7 +65,8 @@ const promptKeyBindings: KeyBinding[] = [
   { name: 'linefeed', action: 'submit' },
   { name: 'return', shift: true, action: 'newline' },
   { name: 'return', meta: true, action: 'newline' },
-  { name: 'kpenter', meta: true, action: 'newline' }
+  { name: 'kpenter', meta: true, action: 'newline' },
+  { name: 'backspace', super: true, action: 'delete-to-line-start' }
 ]
 
 function attrs(style: AnsiStyle): number {
@@ -137,16 +139,16 @@ function thinkingText(text: string, expanded: boolean): string {
 }
 
 function toolStatusIcon(status: ToolItem['status']): string {
-  if (status === 'running') return '●'
-  if (status === 'error') return '✕'
-  if (status === 'pending') return '○'
-  return '✓'
+  if (status === 'running') return statusMark('live').char
+  if (status === 'error') return statusMark('failed').char
+  if (status === 'pending') return statusMark('waiting').char
+  return statusMark('done').char
 }
 
 export function todoMark(status: TodoEntry['status']): string {
-  if (status === 'completed') return '✓'
-  if (status === 'in_progress') return '●'
-  return '○'
+  if (status === 'completed') return statusMark('done').char
+  if (status === 'in_progress') return statusMark('live').char
+  return statusMark('waiting').char
 }
 
 function todoMarkColor(t: OpenTuiTheme, status: TodoEntry['status']): string {
@@ -435,7 +437,7 @@ function TranscriptItems(props: { items: readonly TranscriptItem[]; expanded: bo
 function Palette(props: { app: OpenTuiApplication; palette: PaletteView; width: number }) {
   const commandWidth = () => paletteCommandColumnWidth(props.palette.items, props.width)
   const dimensions = useTerminalDimensions()
-  const descriptionWidth = () => Math.max(1, props.width - 9 - commandWidth())
+  const descriptionWidth = () => Math.max(1, props.width - 11 - commandWidth())
   const rows = createMemo(() => props.palette.items.map(item => {
     const label = paletteTextLines(`${item.prefix ?? '/'}${formatTerminalCommandLabel(item.name, item.aliases)}`, commandWidth())
     const description = item.description ? paletteTextLines(item.description, descriptionWidth()) : []
@@ -468,23 +470,22 @@ function Palette(props: { app: OpenTuiApplication; palette: PaletteView; width: 
               width='100%'
               flexDirection='row'
               paddingX={1}
-              backgroundColor={selected() ? theme.selectionBg : undefined}
-              onMouseOver={() => props.app.selectPaletteItem(index())}
               onMouseUp={event => {
                 if (event.button !== 0) return
                 event.stopPropagation()
                 props.app.activatePaletteItem(index())
               }}
             >
+              <text fg={theme.accent}>{selected() ? `${GLYPH.pointer} ` : '  '}</text>
               <box width={commandWidth()} minWidth={commandWidth()} flexShrink={0} flexDirection='column'>
                 <For each={rows()[index()]?.label ?? []}>
-                  {line => <text fg={selected() ? theme.selectionText : theme.text} attributes={selected() ? TextAttributes.BOLD : 0} wrapMode='none'>{line}</text>}
+                  {line => <text fg={selected() ? theme.accent : theme.text} attributes={selected() ? TextAttributes.BOLD : 0} wrapMode='none'>{line}</text>}
                 </For>
               </box>
               <box width={2} minWidth={2} flexShrink={0} />
               <box flexDirection='column' flexGrow={1} minWidth={0}>
                 <For each={rows()[index()]?.description ?? []}>
-                  {line => <text fg={selected() ? theme.selectionMuted : theme.muted} wrapMode='none'>{line}</text>}
+                  {line => <text fg={selected() ? theme.accent : theme.muted} wrapMode='none'>{line}</text>}
                 </For>
               </box>
             </box>
@@ -514,16 +515,14 @@ function FileCompletionList(props: { app: OpenTuiApplication; completion: FileCo
             <box
               flexDirection='row'
               paddingX={1}
-              backgroundColor={selected() ? theme.selectionBg : undefined}
-              onMouseOver={() => props.app.selectFileCompletion(index())}
               onMouseUp={event => {
                 if (event.button !== 0) return
                 event.stopPropagation()
                 props.app.activateFileCompletion(index())
               }}
             >
-              <text fg={selected() ? theme.selectionText : theme.text} attributes={selected() ? TextAttributes.BOLD : 0} wrapMode='none' truncate={true}>
-                {item.path}
+              <text fg={selected() ? theme.accent : theme.text} attributes={selected() ? TextAttributes.BOLD : 0} wrapMode='none' truncate={true}>
+                {selected() ? `${GLYPH.pointer} ` : '  '}{item.path}
               </text>
             </box>
           )
@@ -554,16 +553,14 @@ function PlanChoiceBlock(props: { app: OpenTuiApplication; choice: PlanChoiceVie
             <box
               flexDirection='row'
               paddingX={1}
-              backgroundColor={selected() ? theme.selectionBg : undefined}
-              onMouseOver={() => props.app.selectPlanChoice(index())}
               onMouseUp={event => {
                 if (event.button !== 0) return
                 event.stopPropagation()
                 props.app.activatePlanChoice(index())
               }}
             >
-              <text fg={selected() ? theme.selectionText : theme.text} attributes={selected() ? TextAttributes.BOLD : 0} wrapMode='none' truncate={true}>
-                {label}
+              <text fg={selected() ? theme.accent : theme.text} attributes={selected() ? TextAttributes.BOLD : 0} wrapMode='none' truncate={true}>
+                {selected() ? `${GLYPH.pointer} ` : '  '}{label}
               </text>
             </box>
           )
@@ -594,19 +591,15 @@ function PendingMessages(props: { messages: readonly PendingMessage[]; width: nu
       <box width='100%' paddingX={1} flexDirection='column' flexShrink={0}>
         <For each={rows()}>{row => {
           const actionable = row.kind === 'followUp' || row.kind === 'steering'
-          const [hovered, setHovered] = createSignal(false)
           return (
             <box
-              backgroundColor={hovered() && actionable ? theme.selectionBg : undefined}
-              onMouseOver={() => { if (actionable) setHovered(true) }}
-              onMouseOut={() => setHovered(false)}
               onMouseUp={event => {
                 if (!actionable || event.button !== 0 || event.isDragging) return
                 event.stopPropagation()
                 props.app.openFollowUpQueue()
               }}
             >
-              <text fg={hovered() && actionable ? theme.selectionText : theme.muted} wrapMode='none' truncate={true}>
+              <text fg={theme.muted} wrapMode='none' truncate={true}>
                 <Show when={row.label}><Span fg={row.accent ? theme.accent : theme.muted}>{`${row.label} `}</Span></Show>
                 <Span fg={theme.muted}>{row.text}</Span>
                 <Show when={actionable}><Span fg={theme.accent}>  · manage</Span></Show>
@@ -619,9 +612,9 @@ function PendingMessages(props: { messages: readonly PendingMessage[]; width: nu
   )
 }
 
-function WorkingLine(props: { view: OpenTuiView; width: number }) {
+function WorkingLine(props: { view: OpenTuiView; width: number; app?: OpenTuiApplication }) {
   const view = () => props.view
-  const statusColor = () => view().working.active ? theme.primary : theme.muted
+  const statusColor = () => view().working.active && !view().working.paused ? theme.primary : theme.muted
   const statusText = () => workingLineText(view().working)
   const parts = () => workingLineParts(view().working, props.width)
   const shimmerProfile = createMemo(() => workingVerbShimmerProfile(view().working))
@@ -631,15 +624,39 @@ function WorkingLine(props: { view: OpenTuiView; width: number }) {
     shimmerProfile()[index] ?? 0
   )
   return (
-    <Show when={statusText()} fallback={<box height={0} flexShrink={0} />}>
-      <box width='100%' paddingX={1} marginTop={1} flexShrink={0}>
-        <text fg={statusColor()} wrapMode='none' truncate={true}>
-          <Span fg={statusColor()}>{parts().prefix}</Span>
-          <For each={Array.from(parts().label)}>
-            {(character, index) => <Span fg={characterColor(index())}>{character}</Span>}
-          </For>
-          <Span fg={statusColor()}>{parts().suffix}</Span>
-        </text>
+    <Show when={statusText() || view().working.monitorBadge} fallback={<box height={0} flexShrink={0} />}>
+      <box width='100%' paddingX={1} marginTop={1} flexShrink={0} flexDirection='row'>
+        <Show when={view().working.monitorBadge}>
+          {(badge: () => string) => {
+            // Opens the Monitors page. Like the jump-to-latest badge, it acts on the press, and its
+            // text is not selectable, so the press is not taken for the start of a selection.
+            const open = (event: MouseEvent) => {
+              if (event.button !== 0 || event.isDragging) return
+              event.stopPropagation()
+              props.app?.openMonitors()
+            }
+            return (
+              <box
+                flexShrink={0}
+                marginRight={1}
+                backgroundColor={theme.monitorBadgeBg}
+                onMouseDown={open}
+                onMouseUp={open}
+              >
+                <text fg={theme.monitorBadgeFg} attributes={TextAttributes.BOLD} wrapMode='none' selectable={false}>{` ${badge()} `}</text>
+              </box>
+            )
+          }}
+        </Show>
+        <Show when={statusText()}>
+          <text fg={statusColor()} wrapMode='none' truncate={true}>
+            <Span fg={statusColor()}>{parts().prefix}</Span>
+            <For each={Array.from(parts().label)}>
+              {(character, index) => <Span fg={characterColor(index())}>{character}</Span>}
+            </For>
+            <Span fg={statusColor()}>{parts().suffix}</Span>
+          </text>
+        </Show>
       </box>
     </Show>
   )
@@ -858,24 +875,21 @@ function Footer(props: { view: OpenTuiView; width: number }) {
 }
 
 function JumpToLatestBadge(props: { activate(): void }) {
-  const [hovered, setHovered] = createSignal(false)
   return (
     <box
       position='absolute'
       right={1}
       bottom={1}
       zIndex={2}
-      backgroundColor={hovered() ? theme.selectionBg : theme.panel}
+      backgroundColor={theme.panel}
       paddingX={1}
-      onMouseOver={() => setHovered(true)}
-      onMouseOut={() => setHovered(false)}
       onMouseDown={event => {
         if (event.button !== 0 || event.isDragging) return
         event.stopPropagation()
         props.activate()
       }}
     >
-      <text fg={hovered() ? theme.selectionText : theme.accent} attributes={TextAttributes.BOLD} wrapMode='none'>↓ Jump to latest</text>
+      <text fg={theme.accent} attributes={TextAttributes.BOLD} wrapMode='none'>↓ Jump to latest</text>
     </box>
   )
 }
@@ -902,23 +916,55 @@ function Toast(props: { message: string | null; width: number }) {
   )
 }
 
-function Home(props: { view: OpenTuiView }) {
+function Home(props: { view: OpenTuiView; width: number }) {
+  const layout = () => homeHeaderLayout({
+    columns: props.width,
+    productName: productName(),
+    version: PACKAGE_VERSION,
+    cwd: props.view.cwd,
+    home: homedir(),
+    model: props.view.model,
+    thinking: props.view.thinking,
+    account: props.view.account,
+    branch: props.view.branch,
+    planMode: props.view.planMode,
+    remoteControl: props.view.remoteControl,
+    update: props.view.update
+  })
   return (
-    <box flexGrow={1} flexDirection='column' alignItems='center' justifyContent='center' minHeight={0}>
-      {/* Leave a row after the six-row font so its bottom strokes cannot overlap the label. */}
-      <box height={7} minHeight={7} flexShrink={0}>
-        <ascii_font text={productMark()} font='block' color={theme.primary} backgroundColor='transparent' selectable={false} />
+    <box flexDirection='row' flexShrink={0} paddingTop={1} paddingLeft={1} paddingBottom={1}>
+      <Show when={layout().showIcon} fallback={<box width={0} flexShrink={0} />}>
+        <box flexDirection='column' flexShrink={0} width={HOME_MASCOT[0]!.length} marginRight={3}>
+          <For each={HOME_MASCOT}>
+            {row => <text fg={theme.primary} wrapMode='none' selectable={false}>{row}</text>}
+          </For>
+        </box>
+      </Show>
+      <box flexDirection='column' flexShrink={1} minWidth={0} width={layout().textWidth}>
+        <text fg={theme.text} wrapMode='none' truncate={true}>
+          <Span fg={theme.text} attributes={TextAttributes.BOLD}>{layout().title}</Span>
+          <Show when={layout().version}>
+            <Span fg={theme.dim}>{` v${layout().version}`}</Span>
+          </Show>
+          <Show when={layout().updateNote}>
+            <Span fg={theme.primary}>{layout().updateNote}</Span>
+          </Show>
+        </text>
+        <text fg={theme.muted} wrapMode='none' truncate={true}>
+          {layout().modelLine}
+          <Show when={layout().modeTag}>
+            <Span fg={theme.dim}>{' · '}</Span>
+            <Span fg={layout().modeTag === 'plan mode' ? theme.planMode : theme.accent}>{layout().modeTag}</Span>
+          </Show>
+        </text>
+        <text fg={theme.muted} wrapMode='none' truncate={true}>{layout().placeLine}</text>
+        <text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode='none' truncate={true}>Welcome back!</text>
+        <text fg={theme.muted} wrapMode='none' truncate={true}>
+          {layout().hint.before}
+          <Span fg={theme.accent}>{layout().hint.command}</Span>
+          {layout().hint.after}
+        </text>
       </box>
-      <Show when={productSubline()} fallback={<box height={0} flexShrink={0} />}>
-        <text fg={theme.accent} attributes={TextAttributes.BOLD} wrapMode='none' truncate={true}>{productSubline()}</text>
-      </Show>
-      <box height={1} />
-      <text fg={theme.text} attributes={TextAttributes.BOLD} wrapMode='none' truncate={true}>Welcome.</text>
-      <text fg={theme.muted} wrapMode='none' truncate={true}>One run, done well.</text>
-      <text fg={theme.muted} wrapMode='none' truncate={true}>Ask anything, or{' '}<Span fg={theme.accent}>/help</Span> for commands</text>
-      <Show when={props.view.model} fallback={<box height={0} flexShrink={0} />}>
-        <text fg={theme.dim} wrapMode='none' truncate={true}>{props.view.model!.name} · {props.view.thinking === 'off' ? 'thinking off' : `thinking ${props.view.thinking}`}</text>
-      </Show>
     </box>
   )
 }
@@ -941,7 +987,6 @@ function PageDialog(props: { value: () => NonNullable<OpenTuiView['overlay']>; w
       backgroundColor={theme.panel}
       flexDirection='column'
       overflow='hidden'
-      onMouseMove={props.routeMouse}
       onMouseUp={props.routeMouse}
       onMouseScroll={props.routeMouse}
     >
@@ -953,9 +998,9 @@ function PageDialog(props: { value: () => NonNullable<OpenTuiView['overlay']>; w
 function OverlayView(props: { app: OpenTuiApplication; view: OpenTuiView; width: number; height: number }) {
   const overlay = () => props.view.overlay
   const routeMouse = (event: MouseEvent) => {
-    if (!overlay()) return
+    if (!overlay() || event.type === 'move') return
     props.app.handleMouse({
-      type: event.type === 'scroll' ? 'scroll' : event.type === 'up' ? 'up' : 'move',
+      type: event.type === 'scroll' ? 'scroll' : 'up',
       x: event.x,
       y: event.y,
       button: event.button,
@@ -987,7 +1032,6 @@ function OverlayView(props: { app: OpenTuiApplication; view: OpenTuiView; width:
                   padding={1}
                   flexDirection='column'
                   overflow='hidden'
-                  onMouseMove={routeMouse}
                   onMouseUp={routeMouse}
                   onMouseScroll={routeMouse}
                 >
@@ -1004,7 +1048,6 @@ function OverlayView(props: { app: OpenTuiApplication; view: OpenTuiView; width:
                 zIndex={100}
                 backgroundColor={theme.background}
                 flexDirection='column'
-                onMouseMove={routeMouse}
                 onMouseUp={routeMouse}
                 onMouseScroll={routeMouse}
               >
@@ -1021,7 +1064,6 @@ function OverlayView(props: { app: OpenTuiApplication; view: OpenTuiView; width:
             height='100%'
             zIndex={99}
             backgroundColor={theme.scrim}
-            onMouseMove={routeMouse}
             onMouseUp={routeMouse}
             onMouseScroll={routeMouse}
           />
@@ -1057,6 +1099,7 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
     const animation = props.app.animationView()
     setState('working', reconcile({ ...animation.working, sessionName: state.working.sessionName }))
     setState('subagents', reconcile(animation.subagents))
+    setState('monitors', reconcile(animation.monitors))
   })
   onCleanup(offAnimation)
 
@@ -1145,6 +1188,17 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
     props.app.resize(size.width, size.height)
   })
 
+  // A dock or the custom editor swaps the composer out and back in, so the replacement textarea
+  // starts empty; give it the draft the application still holds.
+  const restoreComposerDraft = (target: TextareaRenderable) => {
+    const draft = view().draft
+    if (target.plainText !== draft) {
+      target.setText(draft)
+      syncMarks(target, view(), composerSyntax)
+    }
+    target.cursorOffset = view().draftCursorOffset ?? draft.length
+  }
+
   // The epoch changes whenever the application sets the draft (send, history, clear), so the
   // composer follows even when the text ends where the store last saw it, as with keys and Enter
   // that arrive together.
@@ -1227,7 +1281,6 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
       width='100%'
       height='100%'
       backgroundColor='transparent'
-      onMouseMove={event => props.app.updateLinkHover(event.x, event.y)}
       onMouseUp={handleRootMouseUp}
     >
       <box flexDirection='column' flexGrow={1} minHeight={0} paddingX={1}>
@@ -1238,7 +1291,7 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
           when={!view().home}
           fallback={(
             <box flexGrow={1} minHeight={0} flexDirection='column'>
-              <Home view={view()} />
+              <Home view={view()} width={dimensions().width} />
               <TranscriptItems items={view().items} expanded={view().toolsExpanded} syntax={syntax} width={Math.max(1, dimensions().width - 4)} commandNames={view().slashCommandNames} spinner={view().working.frame} />
             </box>
           )}
@@ -1268,7 +1321,7 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
         </Show>
 
         <PendingMessages messages={(view() as OpenTuiView & { pendingMessages?: readonly PendingMessage[] }).pendingMessages ?? []} width={Math.max(0, dimensions().width - 4)} height={dimensions().height} app={props.app} />
-        <WorkingLine view={view()} width={Math.max(0, dimensions().width - 4)} />
+        <WorkingLine view={view()} width={Math.max(0, dimensions().width - 4)} app={props.app} />
         <For each={view().widgets.above}>
           {lines => <AnsiView lines={lines} fg={theme.text} />}
         </For>
@@ -1299,7 +1352,15 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
           {(question: () => QuestionDockView) => <QuestionDock app={props.app} view={question()} />}
         </Show>
         <Show when={!view().questionDock} fallback={<box height={0} flexShrink={0} />}>
-          <Prompt app={props.app} view={view()} syntax={composerSyntax} promptRef={value => { prompt = value }} />
+          <Prompt
+            app={props.app}
+            view={view()}
+            syntax={composerSyntax}
+            promptRef={value => {
+              prompt = value
+              if (value) restoreComposerDraft(value)
+            }}
+          />
         </Show>
         <Show when={view().subagents} fallback={<box height={0} flexShrink={0} />}>
           {(roster: () => SubagentRosterView) => <SubagentRoster roster={roster()} />}

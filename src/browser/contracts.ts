@@ -5,7 +5,7 @@ export const SNAPSHOT_CHARS = 40_000
 const PAGE_CHARS = 20_000
 export const BROWSER_TOOL_NAMES = ['browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs'] as const
 export type BrowserToolName = typeof BROWSER_TOOL_NAMES[number]
-const tabParam = { type: 'string', minLength: 1, description: 'Opaque tab id from browser_tabs. Defaults to the current accessible tab; private tabs are inaccessible.' }
+const tabParam = { type: 'string', minLength: 1, description: 'Opaque tab id from browser_tabs. Defaults to the current accessible tab; tabs the person keeps private are not listed and cannot be used.' }
 const refParam = { type: 'string', minLength: 1, description: "The element's ref from the latest browser_snapshot of the tab, such as e12. Not a CSS selector." }
 
 export interface BrowserInputSchema {

@@ -30,6 +30,24 @@ A published version cannot be replaced. Corrections require a later version. Thi
 intentional 1.0.0 reset does not rewrite historical decisions or claim an ordering above older
 2.x–5.x development versions. Publication status and local evidence belong in the candidate report.
 
+## Fast local unstable preview
+
+For an intentionally unverified unstable preview, `npm run publish:unstable` prompts for an exact
+unused `X.Y.Z-unstable[.N]` version (suggesting the next patch), checks local npm authentication,
+updates `package.json`, `package-lock.json`, the `Unreleased` changelog section and
+`docs/releases/<version>.md`, then builds and packs the current worktree. It asks for a final
+confirmation before publishing the tarball to npm's `unstable` dist-tag.
+
+This shortcut skips the test suites, CI, release smoke checks, GitHub tag/release, protected
+`npm-publish` environment and OIDC provenance. It uses local npm credentials and leaves its version
+and release-note edits in the worktree; it does not commit or push them. The package build and npm
+network request still run, so 30 seconds is a best-effort target, never a timeout. The command does
+not wait for registry propagation. If npm exits without confirming publication, inspect the exact
+version with `npm view @xingular/harness@<version> version --registry https://registry.npmjs.org`
+before retrying; a published version cannot be replaced.
+
+Use the standard procedure above when CI, provenance and GitHub release records are required.
+
 ## Historical 4.0.0 candidate evidence
 
 The following report records a prior candidate and registry snapshot; it is not evidence for any

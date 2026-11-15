@@ -7,7 +7,9 @@ import type { DispatchEnv } from '../tools/dispatch'
 import type { ToolSpec } from '../tools/types'
 import type { CapabilityRequestPort } from '../tools/requestCapability'
 import type { Subagents } from '../sessions/subagentService'
+import type { MonitorHost, Monitors } from '../monitor/monitors'
 import type { ActiveRun } from '../sessions/registry'
+import type { ArtifactStore } from '../artifacts/store'
 import type { Availability, PluginDescriptor } from './types'
 import { validateOptional } from './optional'
 
@@ -39,7 +41,12 @@ export interface BuiltinToolContext {
   allowedTools: readonly string[]
   harnessTools: boolean
   subagents: Subagents
+  /** Background commands, and this run's side of them (ADR-0097). */
+  monitors?: Monitors
+  monitorHost?: MonitorHost
   sessionName: ToolSpec
+  /** The shared artifact store; absent in a session built without one. */
+  artifacts?: ArtifactStore
   connectionTools?: () => ToolSpec[]
   /** Present only in an attended top-level run that may ask for a capability that is off. */
   capabilityRequests?: CapabilityRequestPort | null

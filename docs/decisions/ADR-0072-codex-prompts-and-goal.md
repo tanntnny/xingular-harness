@@ -3,8 +3,9 @@ id: ADR-0072
 title: Codex's prompts and /goal; the completion check moves behind /goal
 status: accepted
 created: 2026-11-01
-updated: 2026-11-01
+updated: 2026-11-14
 supersedes: partial — ADR-0071 ("every reply is checked", "there is no /goal command"); amends INV-TOOL-9
+amended_by: ADR-0109
 related:
   - ADR-0069
   - ADR-0070
@@ -15,6 +16,13 @@ related:
 
 > **Amended by [ADR-0075](ADR-0075-no-todo-gate.md):** the todo gate is removed, so ordinary replies
 > rely on the prompt alone. The goal loop and its completion claim check stay.
+>
+> **Amended by [ADR-0089](ADR-0089-typed-command-is-the-message.md):** the goal's prompt is a hidden
+> note in the first round too; the run's text is the person's objective.
+>
+> **Amended by [ADR-0109](ADR-0109-the-cli-surface-names-itself.md):** the identity line names the
+> surface it runs on (`Xingular Agent CLI` in the standalone terminal) from `env.productName`, and
+> nothing in the compiler branches on `CallerContext.surface`.
 
 ## Context
 
@@ -90,8 +98,10 @@ OpenAI Codex is open source (Apache-2.0). Read at commit 67f0994b53 (2026-10-31)
 - An ordinary reply costs no extra model request. A goal costs one request per completion claim.
 - The stable prefix grows by about 8 to 9 thousand characters (the new sections), once. Starting a
   goal changes the active tools once (the two goal tools), which can cost one cache miss.
-- The goal's continuation prompt is long (about 6.5 thousand characters); it rides as a hidden user
-  message in each round, and the claim check skips it.
+- The goal's continuation prompt is long (about 6.5 thousand characters); it rides as a hidden
+  custom message in every round, the first one included, and the claim check skips it. Until
+  [ADR-0089](ADR-0089-typed-command-is-the-message.md) the first round carried it as the run's text,
+  so the person's objective appeared under Codex's audit rules.
 - A restored conversation shows its goal as `paused`; nothing resumes by itself.
 - Measure, as ADR-0071 asked: the same handoff prompt on clean copies, three runs per arm (old
   build, new ordinary reply, new `/goal`): tool calls before the reply ends, false "completed"

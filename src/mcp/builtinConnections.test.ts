@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { load, save, set } from '../plugins/attachments'
-import { builtinConnections, REA_CONNECTION_ID, reaLauncher, reaRuntimeSupported } from './builtinConnections'
+import { builtinConnections, REA_CONNECTION_ID, TLDRAW_CONNECTION_ID, reaLauncher, reaRuntimeSupported } from './builtinConnections'
 
 describe('bundled REA connector', () => {
   it('is off by default and follows scoped plugin attachment and timeout settings', () => {
@@ -19,6 +19,22 @@ describe('bundled REA connector', () => {
     set(choices, ['rea'], { agentId: 'excluded' }, false, false)
     save(root, choices)
     expect(builtinConnections(root, { projectId: 'one', agentId: 'excluded' })).toEqual([])
+  })
+
+  it('keeps tldraw separately scoped from REA and requires approval for its calls', () => {
+    const root = mkdtempSync(join(tmpdir(), 'tldraw-scope-'))
+    const choices = load(root)
+    set(choices, ['tldraw'], { projectId: 'one' }, true, false)
+    set(choices, ['rea'], { projectId: 'one' }, true, false)
+    save(root, choices)
+    expect(builtinConnections(root, { projectId: 'one' })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: REA_CONNECTION_ID }),
+      expect.objectContaining({ id: TLDRAW_CONNECTION_ID, readTools: [] })
+    ]))
+    expect(builtinConnections(root, { projectId: 'other' })).toEqual([])
+    set(choices, ['tldraw'], { agentId: 'excluded' }, false, false)
+    save(root, choices)
+    expect(builtinConnections(root, { projectId: 'one', agentId: 'excluded' }).map(connection => connection.id)).toEqual([REA_CONNECTION_ID])
   })
 
   it('finds the matching upstream launcher and enforces the upstream Node ranges', () => {

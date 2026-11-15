@@ -766,6 +766,49 @@ describe('OpenTuiApplication', () => {
     }
   })
 
+  it('shows a status row while a slash command waits, and Esc stops one that can be stopped', async () => {
+    const app = new OpenTuiApplication([])
+    const session = {
+      messages: [], state: {}, isIdle: true,
+      getSessionStats: () => ({ tokens: { input: 0, output: 0 } })
+    } as unknown as AgentSession
+    let stopped = false
+    const internals = app as unknown as {
+      runtime?: TerminalRuntime
+      commands?: { execute(text: string): Promise<boolean>; completions(): { name: string }[]; skills(): { name: string }[]; legacyAliases(): string[] }
+      withCommandStatus<T>(label: string, work: (signal: AbortSignal) => Promise<T>, options?: { cancellable?: boolean }): Promise<T>
+      requestUserInterrupt(): void
+      syncDraft(text: string): void
+      initialized: boolean
+    }
+    internals.runtime = { session, snapshot: () => undefined, dispose: async () => {} } as unknown as TerminalRuntime
+    internals.commands = {
+      execute: async () => {
+        await internals.withCommandStatus('Installing 9.9.9 with npm…', signal => new Promise<void>(resolve => signal.addEventListener('abort', () => { stopped = true; resolve() })), { cancellable: true })
+        return true
+      },
+      completions: () => [{ name: 'update' }], skills: () => [], legacyAliases: () => []
+    }
+    internals.syncDraft = () => {}
+    internals.initialized = true
+    try {
+      app.setDraft('/update')
+      app.submitPrompt()
+      // A command that has not waited yet shows nothing: no flicker for a fast one.
+      expect(app.view().working.active).toBe(false)
+      await vi.waitFor(() => expect(app.view().working).toMatchObject({ active: true, label: 'Installing 9.9.9 with npm… (Esc cancels)' }))
+      // A message typed meanwhile is answered, not dropped silently.
+      app.setDraft('hello')
+      app.submitPrompt()
+      expect(JSON.stringify(app.view())).toContain('Press Esc to cancel it')
+      internals.requestUserInterrupt()
+      await vi.waitFor(() => expect(stopped).toBe(true))
+      await vi.waitFor(() => expect(app.view().working.active).toBe(false))
+    } finally {
+      await app.shutdown()
+    }
+  })
+
   it('recalls executed slash commands alongside session prompts', async () => {
     const app = new OpenTuiApplication([])
     const session = {
@@ -1393,7 +1436,7 @@ describe('OpenTuiApplication', () => {
     }
   })
 
-  it('routes pointer hover and click actions through the command palette', async () => {
+  it('selects and activates an explicit command palette row', async () => {
     const app = new OpenTuiApplication([])
     const internals = app as unknown as {
       commands?: { completions(): { name: string; description?: string }[] }
@@ -1409,8 +1452,6 @@ describe('OpenTuiApplication', () => {
     internals.submit = submit
 
     app.setDraft('/')
-    app.selectPaletteItem(1)
-    expect(app.view().palette).toMatchObject({ index: 1 })
     expect(app.activatePaletteItem(1)).toBe(true)
     expect(submit).toHaveBeenCalledWith('/settings')
     expect(app.view().palette).toBeNull()
@@ -1583,69 +1624,48 @@ describe('OpenTuiApplication', () => {
     }
   })
 
-  it('opens the link under the pointer, names the action, and reports a link it will not open', async () => {
+  it('opens links through the supported click gesture and reports links it will not open', async () => {
     const opened: LinkTarget[] = []
     const openLink = vi.fn(async (target: LinkTarget) => { opened.push(target) })
-    const setMousePointer = vi.fn()
-    const getLinkIdAt = vi.fn(() => 7)
     let target: string | null = 'https://example.test/docs'
     const app = new OpenTuiApplication([], openLink)
     app.attachRenderer({
       suspend: async () => {}, resume: async () => {}, setTitle: () => {}, destroy: () => {},
-      getLinkAt: () => target, getLinkIdAt, setMousePointer, requestRender: () => undefined
+      getLinkAt: () => target
     })
 
-    app.updateLinkHover(12, 4)
-    expect(app.view().linkHovered).toBe(true)
-    expect(app.linkHighlight).toEqual({ id: 7, x: 12, y: 4 })
-    expect(setMousePointer).toHaveBeenLastCalledWith('pointer')
     // A plain click opens a link on macOS, whose terminal cannot report ⌘; elsewhere the gesture is
     // Ctrl+click and a plain click stays with the composer.
     const opening = process.platform === 'darwin' ? {} : { ctrl: true }
     if (process.platform !== 'darwin') expect(app.activateLinkAt(12, 4)).toBe(false)
     expect(app.activateLinkAt(12, 4, opening)).toBe(true)
     await vi.waitFor(() => expect(opened).toEqual([{ kind: 'web', url: 'https://example.test/docs' }]))
-    expect(app.view().linkHovered).toBe(false)
-    expect(app.linkHighlight).toBeNull()
 
     // A link this harness refuses is still a link: the click is answered, not passed to the composer.
     target = 'javascript:alert(1)'
-    app.updateLinkHover(12, 4)
-    expect(app.view().linkHovered).toBe(true)
     expect(app.activateLinkAt(12, 4, opening)).toBe(true)
     expect(openLink).toHaveBeenCalledOnce()
     expect(app.view().items.some(item => item.kind === 'notice' && item.text.includes('cannot be opened here'))).toBe(true)
 
     target = null
-    app.updateLinkHover(12, 4)
-    expect(app.view().linkHovered).toBe(false)
-    expect(app.activateLinkAt(12, 4)).toBe(false)
+    expect(app.activateLinkAt(12, 4, opening)).toBe(false)
     await app.shutdown()
   })
 
-  it('does not repaint on mouse movement outside links and only republishes on hover transitions', async () => {
+  it('ignores pointer movement while forwarding clicks and scrolling to overlays', async () => {
     const app = new OpenTuiApplication([])
-    const requestRender = vi.fn()
-    const listener = vi.fn()
-    let target: string | null = null
-    app.attachRenderer({
-      suspend: async () => {}, resume: async () => {}, setTitle: () => {}, destroy: () => {},
-      getLinkAt: () => target, getLinkIdAt: () => 7, setMousePointer: () => {}, requestRender
-    })
-    app.subscribe(listener)
-    app.updateLinkHover(1, 1)
-    app.updateLinkHover(2, 1)
-    expect(requestRender).not.toHaveBeenCalled()
-    target = 'https://example.test'
-    app.updateLinkHover(3, 1)
-    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1))
-    app.updateLinkHover(4, 1)
-    await new Promise(resolve => setTimeout(resolve, 30))
-    expect(listener).toHaveBeenCalledTimes(1)
-    expect(requestRender).toHaveBeenCalledTimes(2)
-    target = null
-    app.updateLinkHover(5, 1)
-    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2))
+    const internals = app as unknown as {
+      host: { hasOverlay(): boolean; sendMouseToOverlay(event: unknown): boolean }
+    }
+    vi.spyOn(internals.host, 'hasOverlay').mockReturnValue(true)
+    const sendMouse = vi.spyOn(internals.host, 'sendMouseToOverlay').mockReturnValue(true)
+    const coordinates = { x: 12, y: 4, button: 0, modifiers: { shift: false, alt: false, ctrl: false } }
+
+    expect(app.handleMouse({ type: 'move', ...coordinates })).toBe(false)
+    expect(sendMouse).not.toHaveBeenCalled()
+    expect(app.handleMouse({ type: 'up', ...coordinates })).toBe(true)
+    expect(app.handleMouse({ type: 'scroll', ...coordinates, scroll: { direction: 'down', delta: 1 } })).toBe(true)
+    expect(sendMouse).toHaveBeenCalledTimes(2)
     await app.shutdown()
   })
 
@@ -1668,7 +1688,7 @@ describe('OpenTuiApplication', () => {
     await app.shutdown()
   })
 
-  it('routes pointer hover and click actions through the plan choice', async () => {
+  it('selects a plan choice explicitly before activating it', async () => {
     const app = new OpenTuiApplication([])
     const internals = app as unknown as {
       planChoice: { show(title: string): void }
@@ -1678,8 +1698,6 @@ describe('OpenTuiApplication', () => {
     const editPlan = vi.fn()
     internals.editPlan = editPlan
 
-    app.selectPlanChoice(1)
-    expect(app.view().planChoice).toMatchObject({ title: 'Verified plan', index: 1 })
     expect(app.activatePlanChoice(1)).toBe(true)
     expect(editPlan).toHaveBeenCalledOnce()
 
@@ -1817,7 +1835,7 @@ describe('OpenTuiApplication', () => {
     await app.shutdown()
   })
 
-  it('routes pointer focus and option clicks through the question dock state', async () => {
+  it('routes keyboard focus and option clicks through the question dock state', async () => {
     const app = new OpenTuiApplication([])
     const internals = app as unknown as { questionDock?: QuestionDockState; syncDraft(text: string): void }
     internals.syncDraft = () => {}
@@ -1825,7 +1843,7 @@ describe('OpenTuiApplication', () => {
       options: [{ label: 'First', recommended: true }, { label: 'Second' }], allowText: true
     }) as QuestionDockQuestion])
 
-    app.focusQuestionOption(1)
+    expect(app.handleKey(key('down', '\x1b[B'))).toBe(true)
     expect(app.view().questionDock).toMatchObject({ optionIndex: 1, focus: 'options' })
     app.activateQuestionOption(1)
     expect(app.view().questionDock).toMatchObject({ selected: ['Second'], focus: 'options' })
@@ -1898,6 +1916,35 @@ describe('OpenTuiApplication', () => {
     expect(app.handleKey(key('escape', '\x1b'))).toBe(true)
     expect(dismiss).toHaveBeenCalledOnce()
     expect(runtime.interrupt).not.toHaveBeenCalled()
+
+    internals.sideQuestion = undefined
+    await app.shutdown()
+  })
+
+  it('toggles the full-page btw block with its key, and leaves the key alone when no block is open', async () => {
+    const runtime = {
+      session: { isStreaming: false, extensionRunner: { getShortcuts: () => new Map() } },
+      interrupt: vi.fn(async () => {}),
+      dispose: vi.fn(async () => {}),
+      snapshot: vi.fn(() => undefined)
+    }
+    const toggleExpanded = vi.fn()
+    const app = new OpenTuiApplication([])
+    const internals = app as unknown as {
+      runtime?: TerminalRuntime
+      sideQuestion?: { visible: boolean; toggleExpanded(): void }
+      keybindings?: { matches(data: string, action: string): boolean; getResolvedBindings(): Record<string, never> }
+    }
+    internals.runtime = runtime as unknown as TerminalRuntime
+    internals.keybindings = { matches: (data, action) => data === '\x1bm' && action === 'app.sideQuestion.expand', getResolvedBindings: () => ({}) }
+
+    internals.sideQuestion = { visible: true, toggleExpanded }
+    expect(app.handleKey(key('m', '\x1bm'))).toBe(true)
+    expect(toggleExpanded).toHaveBeenCalledOnce()
+
+    internals.sideQuestion = { visible: false, toggleExpanded }
+    expect(app.handleKey(key('m', '\x1bm'))).toBe(false)
+    expect(toggleExpanded).toHaveBeenCalledOnce()
 
     internals.sideQuestion = undefined
     await app.shutdown()
@@ -2028,6 +2075,126 @@ describe('OpenTuiApplication', () => {
     expect(app.view().questionDock).toMatchObject({ focus: 'answer', text: 'hx' })
     expect(app.view().questionDock).not.toBeNull()
     expect(runtime.answer).not.toHaveBeenCalled()
+
+    internals.runtime = undefined
+    await app.shutdown()
+  })
+
+  it('presents an approval as an above-composer prompt in the question dock without opening an overlay', async () => {
+    const runtime = {
+      pending: vi.fn(async () => [{
+        type: 'approval' as const,
+        requestId: 'appr-1',
+        target: 'desktop_press',
+        action: 'the Return key in Brave Browser — this would submit what is focused',
+        rememberable: false,
+        question: '',
+        options: []
+      }]),
+      approve: vi.fn(async () => {}),
+      answer: vi.fn(async () => {}),
+      answerBatch: vi.fn(async () => {}),
+      interrupt: vi.fn(async () => {}),
+      snapshot: vi.fn(() => undefined)
+    }
+    const app = new OpenTuiApplication([])
+    const internals = app as unknown as { runtime?: TerminalRuntime; decisions(): Promise<void>; questionDock?: QuestionDockState }
+    internals.runtime = runtime as unknown as TerminalRuntime
+
+    const decision = internals.decisions()
+    for (let index = 0; index < 5 && !app.view().questionDock; index += 1) await Promise.resolve()
+
+    // Question dock is rendered above the composer, no host overlay
+    expect(app.view().questionDock).toMatchObject({
+      questionId: 'appr-1',
+      summary: 'Approve DesktopPress',
+      allowText: false,
+      multiSelect: false
+    })
+    expect(app.view().questionDock?.question).toContain('the Return key in Brave Browser')
+    expect(app.view().questionDock?.question).toContain('This approval cannot be saved as a tool grant.')
+    expect(app.view().questionDock?.options.map(option => option.label)).toEqual(['Allow once', 'Deny'])
+
+    // First enter selects Allow once, second enter submits
+    expect(app.handleKey(key('enter', '\r'))).toBe(true)
+    expect(app.view().questionDock?.options[0]?.selected).toBe(true)
+    expect(app.handleKey(key('enter', '\r'))).toBe(true)
+    await decision
+
+    expect(runtime.approve).toHaveBeenCalledWith('appr-1', 'approved', false)
+    expect(app.view().questionDock).toBeNull()
+
+    internals.runtime = undefined
+    await app.shutdown()
+  })
+
+  it('denies an approval and dismisses the dock when Escape is pressed', async () => {
+    const runtime = {
+      pending: vi.fn(async () => [{
+        type: 'approval' as const,
+        requestId: 'appr-2',
+        target: 'bash',
+        action: 'rm -rf /tmp/foo',
+        rememberable: true,
+        question: '',
+        options: []
+      }]),
+      approve: vi.fn(async () => {}),
+      answer: vi.fn(async () => {}),
+      answerBatch: vi.fn(async () => {}),
+      interrupt: vi.fn(async () => {}),
+      snapshot: vi.fn(() => undefined)
+    }
+    const app = new OpenTuiApplication([])
+    const internals = app as unknown as { runtime?: TerminalRuntime; decisions(): Promise<void>; questionDock?: QuestionDockState }
+    internals.runtime = runtime as unknown as TerminalRuntime
+
+    const decision = internals.decisions()
+    for (let index = 0; index < 5 && !app.view().questionDock; index += 1) await Promise.resolve()
+
+    expect(app.view().questionDock?.options.map(option => option.label)).toEqual(['Allow once', 'Always allow Bash everywhere', 'Deny'])
+
+    expect(app.handleKey(key('escape', '\x1b'))).toBe(true)
+    await decision
+
+    expect(runtime.approve).toHaveBeenCalledWith('appr-2', 'denied', false)
+    expect(app.view().questionDock).toBeNull()
+
+    internals.runtime = undefined
+    await app.shutdown()
+  })
+
+  it('approves rememberable actions globally when Always allow is chosen', async () => {
+    const runtime = {
+      pending: vi.fn(async () => [{
+        type: 'approval' as const,
+        requestId: 'appr-3',
+        target: 'bash',
+        action: 'ls',
+        rememberable: true,
+        question: '',
+        options: []
+      }]),
+      approve: vi.fn(async () => {}),
+      answer: vi.fn(async () => {}),
+      answerBatch: vi.fn(async () => {}),
+      interrupt: vi.fn(async () => {}),
+      snapshot: vi.fn(() => undefined)
+    }
+    const app = new OpenTuiApplication([])
+    const internals = app as unknown as { runtime?: TerminalRuntime; decisions(): Promise<void>; questionDock?: QuestionDockState }
+    internals.runtime = runtime as unknown as TerminalRuntime
+
+    const decision = internals.decisions()
+    for (let index = 0; index < 5 && !app.view().questionDock; index += 1) await Promise.resolve()
+
+    // Move to Always allow (index 1) and activate
+    internals.questionDock!.toggleOption(1)
+    app.activateQuestionAction()
+    await decision
+
+    expect(runtime.approve).toHaveBeenCalledWith('appr-3', 'approved', true)
+    expect(app.view().questionDock).toBeNull()
 
     internals.runtime = undefined
     await app.shutdown()

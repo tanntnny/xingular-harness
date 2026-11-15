@@ -32,7 +32,10 @@ it('expands package-owned prompt routes and rejects their bare names in structur
     allow: ['read'], tools: [], gate: { check: async () => null }, runtime: () => harness.accounts.runtime(account), extensions: { ask: async () => ({ selected: [] }), notice: () => {} } })
   await expect(session.prompt('/diagnose item')).rejects.toThrow('requires its owner prefix')
   await session.prompt('/xdiag: item')
-  expect(faux.lastUserTexts()).toContain('Diagnose item')
+  // The person's message is what they typed; the expansion reaches the model as a hidden note.
+  const texts = faux.lastUserTexts()
+  expect(texts).toContain('/xdiag: item')
+  expect(texts.some((text) => text.startsWith('Expanded from /xdiag: item:') && text.includes('Diagnose item'))).toBe(true)
   session.dispose()
 })
 

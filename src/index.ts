@@ -9,10 +9,12 @@
 // providers, a tool policy, a secret store, a directory of its own names, a description of its
 // own parts as plugins, and a refinement host. Everything else is reachable by path.
 export { createHarness, Harness, type HarnessOptions, type Recovery } from './harness'
+export { PersonalShells } from './personalShell/service'
+export type { PersonalShellBackend, PersonalShellSize, PersonalShellCreate, PersonalShellAttachment } from './personalShell/contracts'
 export { Doctor } from './doctor/service'
 export { doctorInputSchema, doctorReportSchema, findingSchema } from './doctor/types'
 export type { DoctorCheck, DoctorContext, DoctorFinding, DoctorInput, DoctorProbeContext, DoctorReport, ProviderDiagnostics, CheckResult } from './doctor/types'
-export { hubCatalogSchema, hubEntrySchema, hubOverviewSchema, hubReceiptSchema, type HubCatalog, type HubEntry, type HubOverview, type HubReceipt } from './hub/schema'
+export { hubCatalogSchema, hubEntrySchema, hubOverviewSchema, hubReceiptSchema, claudeMarketplaceSourceSchema, claudePluginSourceSchema, type ClaudeMarketplaceSource, type ClaudePluginSource, type HubCatalog, type HubEntry, type HubOverview, type HubReceipt, type MarketplaceSummary } from './hub/schema'
 
 export { Bus, log, type Notice } from './core/bus'
 export { EMPTY_DIRECTORY, type Directory, type HarnessEnv } from './core/env'
@@ -61,6 +63,7 @@ export type { ToolProvider, ToolResult, ToolSession, ToolSpec } from './tools/ty
 export { COMPUTER_SCREENSHOT, COMPUTER_SCREENSHOT_DEFINITION, COMPUTER_SCREENSHOT_UNAVAILABLE, computerScreenshotTool, type ComputerScreenshot, type ComputerScreenshotBackend } from './computer/screenshot'
 export { SPAWN_SUBAGENT, SUBAGENT_RELATION } from './tools/spawnSubagent'
 export { TODO_WRITE, todoOf, CHECKLIST_WRITE, checklistOf } from './tools/todo'
+export { Monitors, MONITOR, MONITOR_WAIT, MONITOR_STOP, MONITOR_TOOLS, type MonitorHost, type MonitorSnapshot } from './monitor/monitors'
 export { BUILTIN_PROFILES } from './agents/builtin'
 export { PROFILE_COLORS, createProfile, listProfiles, parseProfile, profileDirs, removeProfile, resolveProfile, type AgentProfile, type ProfileColor, type ProfileListing, type ProfileProblem, type ProfileScope, type ProfileSource, type ProfileVariant } from './agents/profiles'
 export { continuationOf, type Continuation, type ContinuationBlock } from './sessions/continuation'
@@ -77,7 +80,47 @@ export { PI_SURFACE, componentOf, type ComponentGroup, type ComponentId, type Co
 export { validate as validateVariant, autotrigger, diffSummary, VariantError, type VariantCensus, type VariantDiff } from './variant/variant'
 export { fingerprint, type Head, type VersionRecord, type VersionSource } from './variant/store'
 export { materialise, type VariantChoice, type Materialised } from './variant/materialise'
-export { seedVariant, type SeedInput } from './variant/seed'
+export { seedPresetVariants, seedVariant, PRESET_SEED_DEFAULTS, type SeedInput } from './variant/seed'
+export {
+  DEFAULT_APP_PRESET,
+  DEFAULT_TUI_PRESET,
+  EXECUTION_MODES,
+  isExecutionMode,
+  isPresetId,
+  parsePresetId,
+  PRESET_IDS,
+  PRESETS,
+  resolveExecutionMode,
+  resolvePreset,
+  type ExecutionMode,
+  type PresetId,
+  type PresetSpec,
+  type PresetStorageKind
+} from './presets/presets'
+export {
+  openUiActionItemSchema,
+  openUiBlockSchema,
+  openUiChartPointSchema,
+  openUiFormFieldSchema,
+  openUiMetricItemSchema,
+  openUiSpecSchema,
+  RENDER_UI,
+  renderOpenUiAscii,
+  renderUiTool,
+  type OpenUiBlock,
+  type OpenUiSpec
+} from './tools/openui'
+export {
+  OFFICE_READ,
+  OFFICE_TOOL_NAMES,
+  OFFICE_WRITE_DOCX,
+  OFFICE_WRITE_PPTX,
+  OFFICE_WRITE_XLSX,
+  officeTools,
+  type OfficeToolsContext
+} from './office/tools'
+export { buildDocx, buildPptx, buildXlsx, readOoxmlBuffer, type DocxSpec, type PptxSpec, type XlsxSpec } from './office/ooxml'
+export { saveVaultArtifact, type VaultFileRecord, type VaultFileRef } from './office/vault'
 export type { TrustedPlugin } from './variant/trust'
 export { DEFAULT_REFINE_HOST, defaultDeliverable, type RefineHost, type RolloutSession, type RolloutWorkspace } from './refine/host'
 export { PROBE_TRIGGER, IMPROVER_TRIGGER, type ImproverSettings } from './refine/pi'
@@ -114,5 +157,10 @@ export { WAIT_SUBAGENTS, type SubagentResult, type SubagentSelection } from './s
 export * as pageNotes from './annotations/store'
 export type { Note as PageNote, NoteApp as PageNoteApp, NoteDelivery as PageNoteDelivery, NoteInput as PageNoteInput, NoteSource as PageNoteSource, NoteTarget as PageNoteTarget } from './annotations/store'
 export { PAGE_SCRIPT } from './annotations/pageScript'
-export { NoteDeliveries, type SendResult } from './annotations/delivery'
-export type { CaptureTargetSpec, CaptureWindow, InspectState } from './annotations/capture'
+export { LiveAnnotate } from './annotations/live/service'
+export type { AgentEvent as LiveAnnotateEvent, Batch as LiveAnnotateBatch, LiveState as LiveAnnotateState } from './annotations/live/journal'
+export type { CaptureTargetSpec, CaptureWindow, InspectState, LivePageTarget } from './annotations/capture'
+export * from './artifacts/contracts'
+export { LocalArtifactStore, findArtifact, type ArtifactCommentInput, type ArtifactCreate, type ArtifactStore } from './artifacts/store'
+export { ARTIFACT_TYPES, artifactType, type ArtifactTypeSpec, type CanvasFile, type CanvasItem, type DeckFile, type WorkbookCell, type WorkbookFile, type WorkbookSheet } from './artifacts/types'
+export { ARTIFACT_COMMENT, ARTIFACT_CREATE, ARTIFACT_IMPORT_WEB, ARTIFACT_LIST, ARTIFACT_READ, ARTIFACT_TOOL_NAMES, ARTIFACT_UPDATE, artifactTools } from './artifacts/tools'

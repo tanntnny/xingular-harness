@@ -10,7 +10,7 @@ import { now, readJson, safeId, writeJson } from '../core/fs'
 import * as store from '../variant/store'
 import { PI_SURFACE, type Variant } from '../variant/surface'
 import { isUnchanged, writeVariant } from '../variant/variant'
-import { Library, hasExperience, type Experience } from './library'
+import { Library, type Experience } from './library'
 import type { LedgerRecord } from './ledger'
 import { mapLimit, modeRecord, runMode, type ModeRecord, type RecursionEvent } from './recursion'
 import { reflectAdoption, runSelection, selectionPool, trivialSelection, type Selection } from './selection'
@@ -204,13 +204,6 @@ export async function runRefinement(input: RefineRunInput): Promise<RefineSummar
     const decisions = Object.fromEntries(result.stages.map((stage) => [stage.label, stage.notes || stage.error]))
     const experience = await reflectAdoption({ task, selection: sel, rollouts: result.rollouts, executor, improver: input.selector ?? improver, workDir, baseVariant, decisions, signal: input.signal })
     summary.experience = Object.keys(experience).length ? experience : null
-    if (hasExperience(experience)) {
-      try {
-        summary.libraryEntry = library.add(task.id, chosenVariant, { why: sel.why, label: sel.chosenLabel, runId: sel.chosenRunId, experience })
-      } catch (error) {
-        summary.errors.push(`could not add to the library: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
   }
   summary.usd = Math.round((result.ledger.usd() + sel.usd) * 1e6) / 1e6
   const ok = summary.recursion.ok && sel.ok && Boolean(sel.chosenLabel) && !summary.errors.length

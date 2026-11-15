@@ -44,9 +44,9 @@ export function liveSessionPort(options: LiveSessionPortOptions): RemoteSessionP
       const cwd = last ? findRun(root, last)?.workingDirectory : null
       return (cwd && basename(cwd)) || options.productName
     },
-    send: async (text) => {
+    send: async (text, context) => {
       // The harness starts a reply on an idle session and queues the message behind a running one.
-      const result = await sessions.followUp(sessionId, text)
+      const result = await sessions.followUp(sessionId, text, context)
       return { runId: 'runId' in result ? result.runId : status()?.activeRunId ?? '' }
     },
     control: async (call, params) => {

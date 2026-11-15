@@ -256,6 +256,26 @@ describe('a daemon a host launched', () => {
     expect(await running).toBe(0)
   })
 
+  it('routes personal shells through a registered daemon host', async () => {
+    const f = folder()
+    const running = runDaemon(f.paths, f.profile, { createHarness: (given) => createHarness({ ...given, secrets: memorySecretStore() }) as Harness }, { idleMs: null, launch })
+    for (let i = 0; i < 200 && !existsSync(daemonFiles(f.paths.stateDir).socket); i++) await new Promise((resolve) => setTimeout(resolve, 25))
+    const host = await connectDaemon(f.paths, { start: false })
+    try {
+      host.handle('personalShell.create', () => ({ id: 'native' }))
+      host.handle('personalShell.close', () => null)
+      await host.call('host.register', { name: 'shell-host', personalShell: true })
+      expect(await host.call('personalShell.status')).toMatchObject({ available: true })
+      const shell = await host.call<{ id: string }>('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24 })
+      expect(shell.id).not.toBe('native')
+      await host.call('personalShell.close', { id: shell.id })
+    } finally {
+      await host.call('daemon.stop')
+      await running
+      host.close()
+    }
+  })
+
   it('is replaced by a launch that differs once no host or window uses it', async () => {
     const f = folder()
     const first = runDaemon(f.paths, f.profile, { createHarness: (given) => createHarness({ ...given, secrets: memorySecretStore() }) as Harness }, { idleMs: null })
@@ -446,6 +466,28 @@ describe('a daemon that is robust to the way windows and processes fail', () => 
     same.close()
     await first.call('terminal.detach', { sessionId: 'busy' })
     await first.call('daemon.stop')
+    expect(await running).toBe(0)
+  })
+
+  it('does not attach to a busy daemon from another CLI build', async () => {
+    const f = folder()
+    const running = up(f)
+    const existing = await (async () => { for (let i = 0; i < 100; i++) { try { return await connectDaemon(f.paths, { start: false }) } catch { await new Promise((r) => setTimeout(r, 25)) } } throw new Error('no daemon') })()
+    const cwd = join(f.dir, 'project')
+    mkdirSync(cwd)
+    await existing.call('terminal.prepare', { sessionId: 'old-build-window', cwd, sessionFolder: join(f.dir, 'session') })
+    try {
+      await expect(runDaemonTerminal({
+        paths: f.paths,
+        profile: f.profile,
+        cwd,
+        build: 'new-cli-build',
+        spawn: (() => { throw new Error('the frontend must not start') }) as never
+      })).rejects.toMatchObject({ code: DAEMON_VERSION_MISMATCH, beforeFrontend: true })
+    } finally {
+      await existing.call('daemon.stop').catch(() => undefined)
+      existing.close()
+    }
     expect(await running).toBe(0)
   })
 })

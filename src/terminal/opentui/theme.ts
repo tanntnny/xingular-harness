@@ -20,8 +20,8 @@ export interface OpenTuiTheme {
   questionActionText: string
   primary: string
   accent: string
-  /** A link under the pointer, one step brighter than the link itself. */
-  linkHover: string
+  /** Color for a keyboard-focused question choice. */
+  questionFocus: string
   success: string
   warning: string
   error: string
@@ -33,6 +33,12 @@ export interface OpenTuiTheme {
   attachment: string
   purple: string
   cyan: string
+  /** Filled blue-purple badge shown in front of the working verb row while monitors run. */
+  monitorBadgeBg: string
+  monitorBadgeFg: string
+  /** Code string literals and numbers keep their own tones, so the status palette does not recolour code. */
+  syntaxString: string
+  syntaxNumber: string
 }
 
 export const opentuiTheme: OpenTuiTheme = {
@@ -42,7 +48,7 @@ export const opentuiTheme: OpenTuiTheme = {
   border: '#2a2a31',
   borderFocus: '#3a3a44',
   text: '#e6e6e9',
-  muted: '#8b8b95',
+  muted: '#999999',
   dim: '#5c5c66',
   selectionBg: SELECTION_COLORS.dark.background,
   selectionText: SELECTION_COLORS.dark.text,
@@ -50,17 +56,21 @@ export const opentuiTheme: OpenTuiTheme = {
   questionSelectedBg: '#193322',
   questionActionBg: '#35754a',
   questionActionText: '#f7fff8',
-  primary: '#fab283',
-  accent: '#8ab4f8',
-  linkHover: '#c9ddff',
-  success: '#a6da95',
-  warning: '#eed49f',
-  error: '#ed8796',
+  primary: '#ca7c5e',
+  accent: '#b3b9f4',
+  questionFocus: '#d5d8f9',
+  success: '#6cb86e',
+  warning: '#f5c344',
+  error: '#ed7482',
   bashMode: '#00ff88',
-  planMode: '#8ab4f8',
-  attachment: '#5ea1ff',
+  planMode: '#b3b9f4',
+  attachment: '#b3b9f4',
   purple: '#c6a0f6',
-  cyan: '#8bd5ca'
+  cyan: '#8bd5ca',
+  monitorBadgeBg: '#5b5bd6',
+  monitorBadgeFg: '#f4f4f8',
+  syntaxString: '#a6da95',
+  syntaxNumber: '#eed49f'
 }
 
 /** The colour of an agent profile's name (PROP-0029); an unknown name falls back to the accent. */

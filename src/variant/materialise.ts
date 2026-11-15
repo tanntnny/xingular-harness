@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { invalid } from '../core/errors'
+import { normalizePresetScope, seedVariant } from './seed'
 import * as store from './store'
 import { GUARDRAILS, MEMORY, PI_SURFACE, SYSTEM_PROMPT, TOOL_GUIDANCE, patterns, type Variant } from './surface'
 import { readVariant } from './variant'
@@ -61,7 +62,13 @@ export function resolve(root: string, choice: VariantChoice): { scope: string | 
     const variant = readVariant(PI_SURFACE, choice.dir)
     return { scope: choice.scope ?? null, dir: choice.dir, fingerprint: store.fingerprint(variant), variant }
   }
-  const fp = choice.version ?? store.head(root, choice.scope)?.fingerprint
+  let fp = choice.version ?? store.head(root, choice.scope)?.fingerprint
+  if (!fp && !choice.version) {
+    const preset = normalizePresetScope(choice.scope)
+    if (preset) {
+      fp = store.seed(root, choice.scope, seedVariant(root, { agentId: preset }), `Initial ${preset} preset variant`).fingerprint
+    }
+  }
   if (!fp) throw invalid(`The variant '${choice.scope}' has no version yet.`)
   const dir = store.versionPath(root, choice.scope, fp)
   return { scope: choice.scope, dir, fingerprint: fp, variant: store.readVersion(root, choice.scope, fp) }

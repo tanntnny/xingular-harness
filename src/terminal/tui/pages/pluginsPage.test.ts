@@ -1,3 +1,4 @@
+import { outsideSearchBox } from '../search'
 import type { Theme } from '@earendil-works/pi-coding-agent'
 import type { TUI } from '@earendil-works/pi-tui'
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui'
@@ -6,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { HubOverview } from '../../../hub/schema'
 import type { Plugin } from '../../../plugins/types'
 import { PageOverlay } from '../pageOverlay'
+import type { TerminalMouseInput } from '../mouse'
 import { createHarnessTheme } from '../theme'
 import { PluginsPage } from './pluginsPage'
 
@@ -48,7 +50,7 @@ function setup(plugins: Plugin[] = [notes], projectId: string | null = null, hub
     return undefined
   }) as unknown as ConstructorParameters<typeof PluginsPage>[0]['call']
   const ui = { select: vi.fn(async (_title: string, _options: string[]) => undefined as string | undefined), confirm: vi.fn(async () => true), notify: vi.fn(), input: vi.fn(async (_title: string, _placeholder?: string) => undefined as string | undefined) }
-  const page = new PluginsPage({ theme: () => theme, call, ui, changed: vi.fn() })
+  const page = new PluginsPage({ theme: () => theme, call, ui, changed: vi.fn(), initialTab: 'installed' })
   page.focused = true
   return { page, calls, ui }
 }
@@ -56,7 +58,7 @@ const plain = (page: PluginsPage, rows = 24, width = 80) => page.render(width, r
 async function ready(...args: Parameters<typeof setup>) {
   const made = setup(...args)
   made.page.activate()
-  await vi.waitFor(() => expect(plain(made.page).some(row => row.includes('Type to search'))).toBe(true))
+  await vi.waitFor(() => expect(plain(made.page).some(row => row.includes('Search…'))).toBe(true))
   return made
 }
 
@@ -74,11 +76,10 @@ describe('the Plugins page', () => {
       return undefined
     }) as unknown as ConstructorParameters<typeof PluginsPage>[0]['call']
     const ui = { select: vi.fn(async () => 'Accept proposal'), confirm: vi.fn(async () => true), notify: vi.fn(), input: vi.fn(async () => undefined) }
-    const page = new PluginsPage({ theme: () => theme, call, ui, changed: vi.fn() })
+    const page = new PluginsPage({ theme: () => theme, call, ui, changed: vi.fn(), initialTab: 'proposals' })
     page.focused = true
     page.activate()
     await vi.waitFor(() => expect(calls.some(([method]) => method === 'plugins.proposals.list')).toBe(true))
-    page.handleInput('\t'); page.handleInput('\t'); page.handleInput('\t')
     page.handleInput('\r')
     await vi.waitFor(() => expect(plain(page).join('\n')).toContain('inspect this content'))
     expect(plain(page).join('\n')).toContain(proposal.hash)
@@ -93,28 +94,47 @@ describe('the Plugins page', () => {
   it('lists each plugin and its parts under the plugin, with on or off and trust at the right', async () => {
     const { page } = await ready()
     const rows = plain(page)
-    expect(page.tabs().map(tab => tab.title)).toEqual(['Plugins', 'Trust', 'Packages', 'Proposals'])
-    expect(rows.some(row => row.includes('1 item'))).toBe(true)
-    expect(rows).toContain('Notes')
-    expect(rows.some(row => row.startsWith('❯ summarize') && row.endsWith('on · skill'))).toBe(true)
+    expect(page.tabs().map(tab => tab.title)).toEqual(['Discover', 'Installed', 'Marketplaces', 'Errors', 'Stats'])
+    expect(rows.some(row => row.includes('summarize') && row.includes('in Notes'))).toBe(true)
+    expect(rows.some(row => /✓ summarize\s+Skill\s+in Notes/.test(row))).toBe(true)
     expect(rows.join('\n')).toContain('Keeps short notes for the session.')
-    page.handleInput('\t')
+    page.selectTab('trust')
     const trust = plain(page)
     expect(trust.some(row => row.startsWith('❯ Whole plugin') && row.endsWith('off · code not trusted'))).toBe(true)
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
   })
 
-  it('shows empty switch/trust states and keeps package installation on its own tab', async () => {
+  it('combines installed plugins and package installation in one tab, with an empty Trust tab', async () => {
     const { page } = await ready([])
-    expect(plain(page).join('\n')).toContain('There is nothing to switch or trust here yet.')
-    page.handleInput('\t')
-    expect(plain(page).join('\n')).toContain('There is nothing to switch or trust here yet.')
-    page.handleInput('\t')
     expect(plain(page).join('\n')).toContain('Install package…')
+    page.selectTab('trust')
+    expect(plain(page).join('\n')).toContain('There is nothing to switch or trust here yet.')
+  })
+
+  it('does not move the plugin list when the pointer passes over another row', async () => {
+    const plugins = Array.from({ length: 8 }, (_, index) => ({
+      ...notes,
+      id: `notes-${index}`,
+      title: `Notes ${index}`,
+      contributions: [{ ...notes.contributions[0]!, id: `notes-${index}/skill/summarize`, name: `summarize-${index}` }]
+    })) as unknown as Plugin[]
+    const { page } = await ready(plugins)
+    const before = plain(page, 40, 120)
+    const row = before.findIndex(line => line.includes('Notes 6'))
+    expect(row).toBeGreaterThan(0)
+    const mouse = (type: 'move' | 'click'): TerminalMouseInput => ({
+      type, button: type === 'click' ? 'left' : 'none', x: 3, y: row, screenX: 3, screenY: row,
+      width: 120, height: 40, shift: false, alt: false, ctrl: false
+    })
+
+    expect(page.handleMouse(mouse('move'))).toBeUndefined()
+    expect(plain(page, 40, 120)).toEqual(before)
+    expect(page.handleMouse(mouse('click'))).toMatchObject({ handled: true, render: true })
+    page.dispose()
   })
 
   it('fills the terminal with a responsive inventory and inspector', async () => {
-    const { page, ui } = await ready()
+    const { page } = await ready()
     expect(page.presentation).toBe('fullscreen')
     const terminal = { columns: 120, rows: 40 }
     const overlay = new PageOverlay({
@@ -127,25 +147,21 @@ describe('the Plugins page', () => {
     const render = () => overlay.render(terminal.columns).map(stripTerminalSequences)
     const wide = render()
     expect(wide).toHaveLength(40)
-    expect(wide[0]).toContain('Plugins')
+    expect(wide[1]).toContain('Installed')
     expect(wide.at(-1)).toContain('Esc close')
     const description = wide.find(line => line.includes('Keeps short notes for the session.'))
-    expect(description?.indexOf(' │ ')).toBeGreaterThanOrEqual(0)
-    expect(description?.indexOf('Keeps short notes')).toBeGreaterThan(description?.indexOf(' │ ') ?? -1)
+    expect(description).toBeDefined()
     expect(wide.every(line => visibleWidth(line) <= 120)).toBe(true)
-    page.handleInput('\t')
+    page.selectTab('trust')
     expect(render().join('\n')).toContain('Code not trusted')
-    page.handleInput('\x1b[Z')
-    expect(render()[0]).toContain('Plugins')
-    const ignoredInspectorClick = page.handleMouse({ type: 'click', button: 'left', x: 90, y: 0, screenX: 90, screenY: 2, width: 120, height: 40, shift: false, alt: false, ctrl: false })
-    expect(ignoredInspectorClick).toEqual({ handled: true, render: false })
-    expect(ui.select).not.toHaveBeenCalled()
+    page.selectTab('installed')
+    expect(render()[1]).toContain('Installed')
 
     terminal.columns = 40
     terminal.rows = 20
     const compact = render()
     expect(compact).toHaveLength(20)
-    expect(compact[0]).toContain('Plugins')
+    expect(compact[1]).toContain('Installed')
     expect(compact.join('\n')).toContain('Keeps short notes for the session.')
     expect(compact.at(-1)).toContain('Esc close')
     expect(compact.every(line => visibleWidth(line) <= 40)).toBe(true)
@@ -154,7 +170,7 @@ describe('the Plugins page', () => {
 
   it('opens the actions for a row and switches it off everywhere, then says changes wait for a restart', async () => {
     const { page, ui, calls } = await ready()
-    page.handleInput('\x1b[B')
+    page.handleInput('summarize')
     ui.select.mockResolvedValueOnce('Switch off everywhere')
     page.handleInput('\r')
     await vi.waitFor(() => expect(calls.some(([method]) => method === 'plugins.detach')).toBe(true))
@@ -166,8 +182,7 @@ describe('the Plugins page', () => {
   it('installs a local package only after confirmation', async () => {
     const { page, ui, calls } = await ready()
     ui.input.mockResolvedValueOnce('npm:review-kit@1.0.0')
-    page.handleInput('\t')
-    page.handleInput('\t')
+    page.handleInput('Install package')
     page.handleInput('\r')
     await vi.waitFor(() => expect(ui.confirm).toHaveBeenCalledWith('Install package?', expect.stringContaining('switched off')))
     await vi.waitFor(() => expect(calls.some(([method, params]) => method === 'plugins.install' && JSON.stringify(params) === JSON.stringify({ source: 'npm:review-kit@1.0.0' }))).toBe(true))
@@ -175,28 +190,26 @@ describe('the Plugins page', () => {
 
   it('offers update and removal for local packages, but keeps Hub packages pinned to receipts', async () => {
     const local = await ready([packagePlugin])
-    local.page.handleInput('\t')
-    local.page.handleInput('\t')
     local.ui.select.mockResolvedValueOnce('Update package')
     local.page.handleInput('\r')
     await vi.waitFor(() => expect(local.calls.some(([method]) => method === 'plugins.update')).toBe(true))
-    expect(local.ui.select.mock.calls[0]![1]).toEqual(['Update package', 'Remove package', 'Back'])
+    expect(local.ui.select.mock.calls[0]![1]).toEqual(expect.arrayContaining(['Update package', 'Remove package']))
+    expect(local.ui.select.mock.calls[0]![1].at(-1)).toBe('Back')
 
     const entry = { id: 'community/review-kit', title: 'Review Kit', description: 'Review helpers.', publisher: 'Community', license: 'MIT', version: '1.0.0', category: 'plugin', channel: 'community', tags: [], requires: {}, sourceUrl: 'https://example.com/source', delivery: { kind: 'pi-package', source: 'npm:review-kit@1.0.0' } }
     const hub = { ...emptyHub(), entries: [entry], installed: [{ entry, installedAt: '2026-10-20T08:00:00.000Z', resourceIds: [packagePlugin.id], document: null, state: 'installed' }] } as unknown as HubOverview
     const managed = await ready([packagePlugin], null, hub)
-    managed.page.handleInput('\t')
-    managed.page.handleInput('\t')
     managed.ui.select.mockResolvedValueOnce('Uninstall Marketplace version')
     managed.page.handleInput('\r')
     await vi.waitFor(() => expect(managed.calls.some(([method]) => method === 'plugins.remove')).toBe(true))
-    expect(managed.ui.select.mock.calls[0]![1]).toEqual(['Uninstall Marketplace version', 'Back'])
+    expect(managed.ui.select.mock.calls[0]![1]).toEqual(expect.arrayContaining(['Uninstall Marketplace version']))
+    expect(managed.ui.select.mock.calls[0]![1].at(-1)).toBe('Back')
     expect(managed.calls.some(([method]) => method === 'plugins.update')).toBe(false)
   })
 
   it('offers the project switch only when there is a project', async () => {
     const { page, ui } = await ready([notes], 'project-1')
-    page.handleInput('\x1b[B')
+    page.handleInput('summarize')
     page.handleInput('\r')
     await vi.waitFor(() => expect(ui.select).toHaveBeenCalled())
     expect(ui.select.mock.calls[0]![1]).toEqual(['Switch off for this project', 'Switch off everywhere', 'Back'])
@@ -204,7 +217,7 @@ describe('the Plugins page', () => {
 
   it('asks with the files in view before trusting code', async () => {
     const { page, ui, calls } = await ready()
-    page.handleInput('\t')
+    page.selectTab('trust')
     ui.select.mockResolvedValueOnce('Trust its code')
     page.handleInput('\r')
     await vi.waitFor(() => expect(ui.confirm).toHaveBeenCalledWith('Trust this code?', expect.stringContaining('index.js')))
@@ -215,7 +228,7 @@ describe('the Plugins page', () => {
 
   it('changes nothing when the person declines trust or backs out', async () => {
     const { page, ui, calls } = await ready()
-    page.handleInput('\t')
+    page.selectTab('trust')
     ui.select.mockResolvedValueOnce('Trust its code')
     ui.confirm.mockResolvedValueOnce(false)
     page.handleInput('\r')
@@ -229,7 +242,7 @@ describe('the Plugins page', () => {
   it('searches, clears with Escape first, and reports a plugin list that cannot be read', async () => {
     const { page } = await ready()
     page.handleInput('summ')
-    expect(plain(page).some(row => row.includes('1 of 1'))).toBe(true)
+    expect(plain(page).some(row => row.includes('1 of 4'))).toBe(true)
     expect(page.handleInput('\x1b')).toBe(true)
     expect(page.handleInput('\x1b')).toBe(false)
     const broken = setup()
@@ -249,25 +262,32 @@ describe('the Plugins page', () => {
 
   describe('settings', () => {
     const withWeb = () => ready([notes, structuredClone(web)])
-    const openWebSettings = async (page: PluginsPage) => {
-      page.handleInput('Settings')
+    // Settings is an action of the plugin's own menu, not a row of its own.
+    const openWebSettings = async (page: PluginsPage, select: ReturnType<typeof vi.fn>) => {
+      select.mockResolvedValueOnce('Settings…')
+      page.handleInput('Web')
       page.handleInput('\r')
       await vi.waitFor(() => expect(page.activeTab()).toBe('settings'))
     }
 
-    it('shows a Settings row only under a plugin that has settings, and not on the Trust tab', async () => {
-      const { page } = await withWeb()
+    it('keeps settings in the plugin menu rather than as a row, and never on the Trust tab', async () => {
+      const { page, ui } = await withWeb()
       const rows = plain(page)
-      expect(rows.filter(row => row.includes('Settings'))).toHaveLength(1)
-      expect(rows.findIndex(row => row === 'Web')).toBeLessThan(rows.findIndex(row => row.includes('Settings')))
-      expect(rows.find(row => row.includes('Settings'))).toMatch(/2 settings ›$/)
-      page.handleInput('\t')
+      expect(page.tabs().map(tab => tab.title)).toEqual(['Discover', 'Installed', 'Marketplaces', 'Errors', 'Stats'])
+      expect(rows.some(row => row.includes('Web'))).toBe(true)
+      expect(rows.some(row => row.includes('Settings'))).toBe(false)
+      ui.select.mockResolvedValueOnce(undefined)
+      page.handleInput('Web')
+      page.handleInput('\r')
+      await vi.waitFor(() => expect(ui.select).toHaveBeenCalled())
+      expect(ui.select.mock.calls[0]![1]).toContain('Settings…')
+      page.selectTab('trust')
       expect(plain(page).some(row => row.includes('Settings'))).toBe(false)
     })
 
     it('opens the settings as a subpage and flips a switch', async () => {
-      const { page, calls } = await withWeb()
-      await openWebSettings(page)
+      const { page, calls, ui } = await withWeb()
+      await openWebSettings(page, ui.select)
       expect(page.tabs().map(tab => tab.title)).toEqual(['Plugins › Web'])
       expect(page.hint()).toBe('Enter change · Esc back')
       const rows = plain(page)
@@ -281,8 +301,8 @@ describe('the Plugins page', () => {
     })
 
     it('shows Escape as back on the full-screen settings subpage', async () => {
-      const { page } = await withWeb()
-      await openWebSettings(page)
+      const { page, ui } = await withWeb()
+      await openWebSettings(page, ui.select)
       const terminal = { columns: 80, rows: 24 }
       const overlay = new PageOverlay({
         page,
@@ -299,7 +319,7 @@ describe('the Plugins page', () => {
 
     it('asks for a number, refuses one outside the range, and saves one inside it', async () => {
       const { page, ui, calls } = await withWeb()
-      await openWebSettings(page)
+      await openWebSettings(page, ui.select)
       page.handleInput('\x1b[B')
       expect(plain(page).join('\n')).toContain('From 1 to 200 · default 20')
       ui.input.mockResolvedValueOnce('500')
@@ -316,23 +336,128 @@ describe('the Plugins page', () => {
 
     it('goes back to the list on Escape without closing the page, and reports a refused save', async () => {
       const { page, ui } = await withWeb()
-      await openWebSettings(page)
+      await openWebSettings(page, ui.select)
       ;(page as unknown as { options: { call: ReturnType<typeof vi.fn> } }).options.call.mockRejectedValueOnce(new Error('Search without a key must be a number from 0 to 1.'))
       page.handleInput('\r')
       await vi.waitFor(() => expect(ui.notify).toHaveBeenCalledWith('Search without a key must be a number from 0 to 1.', 'error'))
       expect(page.handleInput('\x1b')).toBe(true)
-      expect(page.activeTab()).toBe('plugins')
-      expect(page.tabs().map(tab => tab.title)).toEqual(['Plugins', 'Trust', 'Packages', 'Proposals'])
+      expect(page.activeTab()).toBe('installed')
+      expect(page.tabs().map(tab => tab.title)).toEqual(['Discover', 'Installed', 'Marketplaces', 'Errors', 'Stats'])
     })
 
     it('never writes past the width in the subpage', async () => {
-      const { page } = await withWeb()
-      await openWebSettings(page)
+      const { page, ui } = await withWeb()
+      await openWebSettings(page, ui.select)
       for (const rows of [0, 1, 4, 9, 24]) for (let width = 0; width <= 90; width++) {
         const lines = page.render(width, rows)
         expect(lines.length).toBeLessThanOrEqual(rows)
         for (const line of lines) expect(visibleWidth(line), `${width}x${rows}`).toBeLessThanOrEqual(width)
       }
     })
+  })
+})
+
+describe('the Marketplaces tab', () => {
+  const marketplace = (id: string, name: string, builtin: boolean, extra: Record<string, unknown> = {}) => ({ id, name, format: 'claude-code', source: `github.com/${name}`, pluginCount: 0, refreshedAt: null, error: null, ...(builtin ? { builtin: true } : {}), ...extra })
+  const withMarketplaces = (marketplaces: unknown[], hiddenDefaults: string[] = []) => ({ ...emptyHub(), marketplaces, hiddenDefaults }) as unknown as HubOverview
+  async function open(hub: HubOverview) {
+    const made = setup([notes], null, hub)
+    ;(made.page as unknown as { section: string }).section = 'marketplaces'
+    made.page.activate()
+    await vi.waitFor(() => expect(plain(made.page).some(row => row.includes('Add marketplace'))).toBe(true))
+    return made
+  }
+
+  it('lists the built-in Claude Code marketplaces before the ones a person added', async () => {
+    const { page } = await open(withMarketplaces([marketplace('b'.repeat(24), 'mine', false, { pluginCount: 3, refreshedAt: '2026-11-09T00:00:00.000Z' }), marketplace('a'.repeat(24), 'claude-plugins-official', true), marketplace('c'.repeat(24), 'anthropic-agent-skills', true, { pluginCount: 12, refreshedAt: '2026-11-09T00:00:00.000Z' })]))
+    const rows = plain(page, 30)
+    const at = (text: string) => rows.findIndex(row => row.includes(text))
+    expect(at('Xingular Hub')).toBeGreaterThan(-1)
+    expect(at('claude-plugins-official')).toBeGreaterThan(at('Xingular Hub'))
+    expect(at('claude-plugins-official')).toBeLessThan(at('mine'))
+    expect(rows.find(row => row.includes('claude-plugins-official'))).toContain('Not refreshed yet')
+    expect(rows.find(row => row.includes('anthropic-agent-skills'))).toContain('12 plugins')
+    expect(rows.filter(row => row.trim() === 'Built-in')).toHaveLength(1)
+    expect(rows.map(row => row.trim())).toContain('Imported')
+    expect(rows.join('\n')).not.toContain('Restore built-in')
+  })
+
+  it('offers to restore a hidden built-in marketplace and does so after asking', async () => {
+    const { page, calls, ui } = await open(withMarketplaces([marketplace('a'.repeat(24), 'claude-plugins-official', true)], ['anthropic-agent-skills']))
+    const rows = plain(page, 30)
+    expect(rows.find(row => row.includes('Restore built-in marketplaces'))).toContain('anthropic-agent-skills')
+    for (const char of 'restore built') page.handleInput(char)
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(calls.some(([method]) => method === 'hub.marketplaces.restoreDefaults')).toBe(true))
+    expect(ui.confirm).toHaveBeenCalledWith('Restore built-in marketplaces?', expect.stringContaining('anthropic-agent-skills'))
+  })
+
+  it('hides a built-in marketplace instead of removing it, and says installed plugins remain', async () => {
+    const { page, calls, ui } = await open(withMarketplaces([marketplace('a'.repeat(24), 'claude-plugins-official', true)]))
+    ui.select.mockResolvedValueOnce('Hide marketplace')
+    for (const char of 'claude-plugins') page.handleInput(char)
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(calls.some(([method]) => method === 'hub.marketplaces.remove')).toBe(true))
+    expect(ui.select.mock.calls[0]![1]).toEqual(['Refresh marketplace', 'Hide marketplace', 'Back'])
+    expect(ui.confirm).toHaveBeenCalledWith('Hide claude-plugins-official?', expect.stringContaining('Installed plugins and their records remain'))
+    expect(calls.find(([method]) => method === 'hub.marketplaces.remove')![1]).toEqual({ id: 'a'.repeat(24) })
+  })
+
+  it('removes a marketplace the person added', async () => {
+    const { page, calls, ui } = await open(withMarketplaces([marketplace('b'.repeat(24), 'mine', false)]))
+    ui.select.mockResolvedValueOnce('Remove marketplace')
+    for (const char of 'mine') page.handleInput(char)
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(calls.some(([method]) => method === 'hub.marketplaces.remove')).toBe(true))
+    expect(ui.select.mock.calls[0]![1]).toEqual(['Refresh marketplace', 'Remove marketplace', 'Back'])
+  })
+})
+
+
+describe('the Errors and Stats tabs', () => {
+  const broken = {
+    id: 'broken', title: 'Broken kit', description: 'A kit that failed.', trust: 'trusted', runsCode: true, code: null, attachment: null,
+    contributions: [{ id: 'broken/tool/parse', kind: 'tool', name: 'parse', state: 'untrusted', attachment: null, problem: 'Cannot parse index.js: unexpected token' }]
+  } as unknown as Plugin
+
+  it('names the plugin page and its five sections', async () => {
+    const { page } = await ready()
+    expect(page.title()).toBe('Plugins')
+    expect(page.tabs().map(tab => tab.title)).toEqual(['Discover', 'Installed', 'Marketplaces', 'Errors', 'Stats'])
+  })
+
+  it('lists every part that failed to load with its message, and catalog failures', async () => {
+    const hub = { ...emptyHub(), error: 'offline' } as unknown as HubOverview
+    const { page } = await ready([broken], null, hub)
+    page.selectTab('errors')
+    const rows = plain(page, 30)
+    expect(rows.find(row => row.includes('Broken kit') && row.includes('parse'))).toContain('Tool')
+    expect(rows.join('\n')).toContain('Cannot parse index.js: unexpected token')
+    expect(rows.some(row => row.includes('Xingular Hub'))).toBe(true)
+    expect(rows.join('\n')).toContain('offline')
+    page.handleInput('\r')
+    expect(page.activeTab()).toBe('installed')
+  })
+
+  it('says so when every part loaded', async () => {
+    const { page } = await ready([notes])
+    page.selectTab('errors')
+    expect(plain(page).join('\n')).toContain('No plugin errors: every part loaded.')
+  })
+
+  it('counts plugins, parts, kinds, sources and marketplace entries', async () => {
+    const hub = { ...emptyHub(), entries: [{ id: 'x/one', title: 'One', description: 'One entry.', publisher: 'Xingular', license: 'MIT', version: '1.0.0', category: 'skill', channel: 'community', tags: [], requires: {}, sourceUrl: 'https://example.com/one', delivery: { kind: 'pi-package', source: 'npm:one@1.0.0' } }] } as unknown as HubOverview
+    const { page } = await ready([notes, web], null, hub)
+    page.selectTab('stats')
+    const rows = plain(page, 30)
+    expect(page.activeTab()).toBe('stats')
+    expect(page.hint()).toContain('read-only counts')
+    expect(rows.join('\n')).toContain('Overview')
+    expect(rows.some(row => row.includes('Plugins') && row.includes('2'))).toBe(true)
+    expect(rows.some(row => row.includes('Parts on'))).toBe(true)
+    expect(rows.join('\n')).toContain('Parts by kind')
+    expect(rows.some(row => row.includes('Skill'))).toBe(true)
+    expect(rows.join('\n')).toContain('Sources')
+    expect(rows.some(row => row.includes('Catalog entries') && row.includes('1'))).toBe(true)
   })
 })

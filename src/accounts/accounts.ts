@@ -8,7 +8,9 @@ import { join } from 'node:path'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 
 import { log, type Bus } from '../core/bus'
+import type { Effort } from '../core/effort'
 import { HarnessError, invalid } from '../core/errors'
+import { supportedLevels, type LevelModel } from '../core/thinkingLevels'
 import { atomicWrite, now, readJson, safeId } from '../core/fs'
 import { loadPi } from '../pi/runtime'
 import type { RunEvent, RunRecord } from '../sessions/contracts'
@@ -36,6 +38,20 @@ export interface ModelOption {
   provider: string
   supportsImages: boolean
   reasoning: boolean
+  /** The effort levels the model runs at, in order (Pi's rule; `['off']` when it does not reason). */
+  efforts: Effort[]
+}
+
+/** A Pi model as the catalogue lists it, for the fields the option reports. */
+function modelOption(model: LevelModel & { provider: unknown; id: string; name?: string; input: readonly string[] }): ModelOption {
+  return {
+    id: `${model.provider}/${model.id}`,
+    name: model.name || model.id,
+    provider: String(model.provider),
+    supportsImages: model.input.includes('image'),
+    reasoning: model.reasoning === true,
+    efforts: supportedLevels(model)
+  }
 }
 
 type Credential = Record<string, unknown> & { type: 'api_key' | 'oauth' }
@@ -357,7 +373,23 @@ export class Accounts {
     const account = accountId ? this.find(accountId) : store.defaultAccount(this.dir)
     if (!account) return []
     const available = await (await this.runtime(account)).getAvailable()
-    return available.map((model) => ({ id: `${model.provider}/${model.id}`, name: model.name || model.id, provider: String(model.provider), supportsImages: model.input.includes('image'), reasoning: model.reasoning }))
+    return available.map(modelOption)
+  }
+
+  /**
+   * The model a thread runs on when it names none: the account's Pi default when the account offers
+   * it, else the first offered model. Null when the account offers no model.
+   */
+  async defaultModel(accountId?: string | null): Promise<ModelOption | null> {
+    const account = accountId ? this.find(accountId) : store.defaultAccount(this.dir)
+    if (!account) return null
+    const available = await (await this.runtime(account)).getAvailable()
+    const { SettingsManager } = await loadPi()
+    const home = env.ensureHome(this.dir, account)
+    const settings = SettingsManager.create(home, home)
+    const reference = `${settings.getDefaultProvider()}/${settings.getDefaultModel()}`
+    const model = available.find((candidate) => `${candidate.provider}/${candidate.id}` === reference) ?? available[0]
+    return model ? modelOption(model) : null
   }
 
   /** Offline inspection never refreshes OAuth tokens, contacts a provider, or changes credentials. */
@@ -369,7 +401,7 @@ export class Accounts {
     const runtime = await ModelRuntime.create({ credentials: readOnly as never, modelsPath: join(env.configDir(this.dir, { id: accountId }), 'models.json'), refreshOnCreate: false, allowModelNetwork: false, signal })
     const saved = await runtime.listCredentials({ signal })
     const providers = new Set(saved.map(item => item.providerId))
-    return { credentials: saved.length, models: runtime.getModels().filter(model => providers.has(String(model.provider))).map(model => ({ id: `${model.provider}/${model.id}`, name: model.name || model.id, provider: String(model.provider), supportsImages: model.input.includes('image'), reasoning: model.reasoning })) }
+    return { credentials: saved.length, models: runtime.getModels().filter(model => providers.has(String(model.provider))).map(modelOption) }
   }
 
   /** Whether sessions can run, and why not. */

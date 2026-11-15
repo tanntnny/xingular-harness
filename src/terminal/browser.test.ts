@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { connectionSchema } from '../mcp/types'
 import { browserItems, catalogSection, type BrowserRuntime, type BrowserSnapshot } from './browser'
 
 const runtime: BrowserRuntime = { skills: [{ name: 'review', description: 'Loaded skill', filePath: '/p/review/SKILL.md' }],
@@ -36,9 +37,23 @@ describe('terminal browser read model', () => {
     expect(builtin.find(item => item.id === 'other')).not.toHaveProperty('available', true)
   })
 
+  it('lists plugin MCP recipes as inert rows and hides one once its namespaced recipe is saved', () => {
+    const plugin: BrowserSnapshot['plugins'][number] = {
+      id: 'package:docs', title: 'Docs plugin', description: 'Remote docs tools.', version: '1.0.0', source: 'package', path: null,
+      runsCode: false, trust: 'none', code: null, install: null, extends: [], required: null, manage: 'files', settings: [], attachment: null, contributions: [],
+      connectorTemplates: [{ id: 'docs', name: 'Docs MCP', description: 'Documentation search.', url: 'https://mcp.example.com/mcp', auth: 'none',
+        oauthClient: null, oauthScopes: [], docsUrl: null, fields: [], setup: [], notice: 'Review before saving.' }]
+    }
+    const items = browserItems({ ...snapshot, items: [], plugins: [plugin] }, { ...runtime, skills: [], tools: [], activeTools: [] })
+    expect(items).toContainEqual(expect.objectContaining({ id: 'plugin-mcp:package:docs/docs', section: 'connections', owner: 'Docs plugin', origin: 'Plugin MCP recipe', status: 'Not added' }))
+    expect(items.find(item => item.id === 'plugin-mcp:package:docs/docs')?.description).toContain('inert setup recipe')
+    const saved = connectionSchema.parse({ catalogId: 'plugin:package:docs/docs' })
+    expect(browserItems({ ...snapshot, items: [], plugins: [plugin], connections: [saved] }, { ...runtime, skills: [], tools: [], activeTools: [] })).not.toContainEqual(expect.objectContaining({ id: 'plugin-mcp:package:docs/docs' }))
+  })
+
   it('routes catalog entries by supported delivery and connector category', () => {
     expect(catalogSection({ delivery: { kind: 'registry', registryKind: 'skills' } } as never)).toBe('skills')
     expect(catalogSection({ delivery: { kind: 'document' }, category: 'connector' } as never)).toBe('connections')
-    expect(catalogSection({ delivery: { kind: 'document' }, category: 'agent-template' } as never)).toBe('library')
+    expect(catalogSection({ delivery: { kind: 'document' }, category: 'agent-template' } as never)).toBe('prompt')
   })
 })

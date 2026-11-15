@@ -72,7 +72,18 @@ export const MIGRATIONS: readonly string[] = [
      CREATE INDEX usage_account_day ON usage_requests (account_id, day);
      CREATE INDEX usage_session_day ON usage_requests (session_id, day);
      CREATE INDEX usage_model_day ON usage_requests (model, day);
-     CREATE TABLE usage_indexed (run_id TEXT PRIMARY KEY, indexed_at TEXT NOT NULL, rows INTEGER NOT NULL);`
+     CREATE TABLE usage_indexed (run_id TEXT PRIMARY KEY, indexed_at TEXT NOT NULL, rows INTEGER NOT NULL);`,
+  // 9: the native history a run used, so a session list can show each history's latest run (sessions.status)
+  `ALTER TABLE runs ADD COLUMN native_session_id TEXT;
+     CREATE INDEX runs_native ON runs (native_session_id, started_at);`,
+  // 10: saved session cases, derived from `<data root>/cases/<id>/case.json` (08, 12)
+  `CREATE TABLE cases (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL, tags TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, project_id TEXT, project_slug TEXT, project_name TEXT,
+        session_id TEXT, native_session_id TEXT, working_directory TEXT, runs INTEGER NOT NULL,
+        last_status TEXT, last_stop TEXT, chars INTEGER NOT NULL, path TEXT NOT NULL);
+     CREATE INDEX cases_created ON cases (created_at);
+     CREATE INDEX cases_project ON cases (project_id, created_at);`
 ]
 
 const connections = new Map<string, DatabaseSync>()

@@ -37,6 +37,27 @@ describe('standing approval policy', () => {
     expect(JSON.parse(readFileSync(join(folder, 'approvals.json'), 'utf8'))).toMatchObject({ globalTools: { pi: ['bash'] } })
   })
 
+  it('persists and revokes the separate outside-workspace permission', () => {
+    const { folder, approvals } = state()
+    approvals.setOutsideWorkspace(true)
+    expect(new Approvals(folder, new Bus()).read().outsideWorkspace).toBe(true)
+    approvals.setOutsideWorkspace(false)
+    expect(new Approvals(folder, new Bus()).read().outsideWorkspace).toBeUndefined()
+  })
+
+  it('applies a saved group grant to future tools, without granting other groups or read-only runs', () => {
+    const { approvals } = state()
+    approvals.allowTool('pi', 'group:browser')
+    const policy = approvals.read()
+    expect(grant(policy, 'pi', 'one', 'browser_navigate')).toBe('remembered')
+    expect(grant(policy, 'pi', 'two', 'browser_future')).toBe('remembered')
+    expect(grant(policy, 'pi', 'one', 'web_fetch')).toBeNull()
+    expect(grant(policy, 'chat', 'one', 'browser_navigate')).toBeNull()
+    expect(grant(policy, 'pi', 'one', 'browser_future', { readOnly: true })).toBeNull()
+    approvals.revokeTool('pi', 'group:browser')
+    expect(grant(approvals.read(), 'pi', 'one', 'browser_future')).toBeNull()
+  })
+
   it('revokes a global tool grant without changing the full switch or session grants', () => {
     const { approvals } = state()
     approvals.setAuto('pi', true)

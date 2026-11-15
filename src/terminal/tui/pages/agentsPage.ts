@@ -9,7 +9,7 @@ import { stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from '@eare
 import type { AgentProfile, ProfileListing, ProfileProblem, ProfileScope } from '../../../agents/profiles'
 import { formatVariant } from '../../../agents/profiles'
 import type { MenuCall, MenuUi } from '../../pluginMenu'
-import { headerRow, neutralRule, padded, type TabInfo } from '../chrome'
+import { padded, type TabInfo } from '../chrome'
 import { FilterList, type ListRow } from '../list'
 import type { TerminalMouseInput } from '../mouse'
 import type { TerminalPage } from '../page'
@@ -57,7 +57,7 @@ export class AgentsPage implements TerminalPage {
 
   constructor(private readonly options: AgentsPageOptions) {
     this.list = new FilterList<Row>({
-      theme: options.theme, search: 'always', noun: ['profile', 'profiles'], empty: 'No profiles',
+      theme: options.theme, search: 'always', empty: 'No profiles',
       onActivate: row => { if (row.data) void this.activateRow(row.data) }
     })
   }
@@ -67,6 +67,7 @@ export class AgentsPage implements TerminalPage {
 
   activate(): void { void this.reload() }
   dispose(): void { this.disposed = true }
+  meta(): string | undefined { return this.overview ? `${this.overview.profiles.length} profiles` : undefined }
   tabs(): readonly TabInfo[] { return TABS }
   activeTab(): string { return 'agents' }
   hint(): string { return 'Enter choose · type to search' }
@@ -180,13 +181,12 @@ export class AgentsPage implements TerminalPage {
     if (width < 1 || rows < 1) return []
     if (this.error) return [theme.fg('error', `Could not read agent profiles: ${this.error}`)]
     if (!this.overview) return [theme.fg('dim', 'Reading agent profiles…')]
-    const header = headerRow('Agents', `${this.overview.profiles.length} profiles`, width, theme)
-    const bodyRows = Math.max(0, rows - 7)
+    const bodyRows = Math.max(0, rows - 4)
     const listRows = Math.max(1, Math.min(this.list.height, Math.floor(bodyRows * 0.55)))
-    const output = [header, '', ...this.list.render(width, listRows), '']
+    const output = [...this.list.render(width, listRows), '']
     const selected = this.list.selected?.data
     const textWidth = Math.max(1, width - 4)
-    output.push(neutralRule(width, theme))
+    output.push('')
     if (selected?.kind === 'profile') {
       const profile = selected.profile
       const field = (label: string, value: string) => padded(`${theme.fg('muted', `${label}: `)}${theme.fg('text', clean(value))}`, width)

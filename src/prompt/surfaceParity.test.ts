@@ -23,7 +23,7 @@ function env() {
 
 // What each front end switches on for a person's own session: the harness's tools, the broker's,
 // the world tools and the annotations tools.
-const TOOLS = ['todo_write', 'session_name', ...DEFAULT_TOOL_NAMES, 'mcp_list_tools', 'mcp_call_tool', 'web_search', 'web_fetch', 'page_notes_list', 'page_notes_read', 'spawn_subagent', 'wait_subagents']
+const TOOLS = ['todo_write', 'session_name', ...DEFAULT_TOOL_NAMES, 'mcp_list_tools', 'mcp_call_tool', 'web_search', 'web_fetch', 'annotate_live_open', 'annotate_live_begin', 'annotate_live_ready', 'annotate_live_ack', 'annotate_live_status', 'spawn_subagent', 'wait_subagents']
 
 test('a terminal session and a host session compile to the same prompt', () => {
   const harness = env()
@@ -38,7 +38,7 @@ test('a terminal session and a host session compile to the same prompt', () => {
   const text = render(harness, fromTerminal)
   expect(text).toContain('## Role')
   expect(text).toContain('Working project: Site.')
-  expect(text).toContain('Annotations: web annotations')
+  expect(text).toContain('Annotations: annotate_live_* tools')
   expect(text).toContain('App tools and connected apps: Connected apps are available')
   expect(text).not.toContain('xagent-wiki')
 })

@@ -38,6 +38,7 @@ interface Parent {
   capabilities: CapabilitySet
   stopped: AbortController
   recovered: Set<string>
+  background: Set<string>
   launching: Map<string, Promise<Started>>
   ready: Promise<void>
   started: () => void
@@ -69,8 +70,32 @@ export class Subagents {
   constructor(private readonly env: HarnessEnv, private readonly runs: RunRegistry, private readonly launch: (input: SessionRunInput) => Promise<Started>, private readonly options: SubagentServiceOptions = {}) {
     runs.listen((event) => {
       if (event.type !== 'completed' && event.type !== 'failed' && !(event.type === 'status.changed' && (event.payload as { status?: string }).status === 'interrupted')) return
-      this.parents.get(event.runId)?.stopped.abort()
-      this.parents.delete(event.runId)
+      const settledRecord = findRun(this.env.root, event.runId)
+      if (settledRecord?.relation === SUBAGENT_RELATION && settledRecord.parentRunId) {
+        const owner = this.parents.get(settledRecord.parentRunId)
+        if (owner && !this.runs.active(settledRecord.parentRunId)) {
+          const stillActive = [...owner.background].some((id) => {
+            if (id === event.runId) return false
+            const child = findRun(this.env.root, id)
+            return !child || isActiveStatus(child.status)
+          })
+          if (!stillActive) {
+            owner.stopped.abort()
+            this.parents.delete(settledRecord.parentRunId)
+          }
+        }
+      }
+      const parent = this.parents.get(event.runId)
+      if (parent) {
+        const hasActiveBackground = event.type === 'completed' && [...parent.background].some((id) => {
+          const child = findRun(this.env.root, id)
+          return !child || isActiveStatus(child.status)
+        })
+        if (!hasActiveBackground) {
+          parent.stopped.abort()
+          this.parents.delete(event.runId)
+        }
+      }
       if (event.type !== 'completed') for (const id of runs.activeRunIds()) {
         const child = findRun(this.env.root, id)
         if (child?.relation === SUBAGENT_RELATION && child.parentRunId === event.runId) void runs.interrupt(id).catch(() => {})
@@ -93,7 +118,7 @@ export class Subagents {
     let started!: () => void
     const ready = new Promise<void>(resolve => { started = resolve })
     if (!deferUntilPrompt) started()
-    this.parents.set(input.run.id, { ready, started, input: structuredClone({ ...input, text: '', images: undefined, requiresImageInput: false, preamble: null, resume: null, live: undefined }), accountId, capabilities: ceiling, stopped: new AbortController(), recovered: new Set(), launching: new Map() })
+    this.parents.set(input.run.id, { ready, started, input: structuredClone({ ...input, text: '', images: undefined, requiresImageInput: false, preamble: null, resume: null, live: undefined }), accountId, capabilities: ceiling, stopped: new AbortController(), recovered: new Set(), background: new Set(), launching: new Map() })
   }
 
   runtimeSettings(runId: string): SubagentRuntimeSettings | null {
@@ -250,6 +275,8 @@ export class Subagents {
   /** Records ownership, starts the child, and writes a failed record when it never opened. */
   private async launchChild(parent: Parent, request: SubagentInput, child: SessionRunInput): Promise<Started> {
     const runId = child.run.id
+    const isBackground = !request.wait && (request.background === true || (request.background !== false && parent.input.superMode === true))
+    if (isBackground) parent.background.add(runId)
     this.rememberRuntimeSettings(runId, { model: child.model ?? null, effort: child.effort ?? null })
     recordSubagent(this.env.root, request.parentRunId, runId)
     const started = this.launch(child).catch((error) => {
@@ -470,10 +497,13 @@ export class Subagents {
     const parent = this.parent(parentRunId)
     this.restore(parentRunId, history)
     if (settle) {
-      // A host may start another child while earlier children are settling.
+      // A host may start another child while earlier children are settling; background children (FW-0001 Super Agent mode) do not block settlement.
       for (;;) {
-        await this.wait({ parentRunId }, signal)
-        if (!parent.launching.size && this.results({ parentRunId }).every((result) => !isActiveStatus(result.status))) break
+        const foregroundIds = [...this.owned(parentRunId, parent)].filter((id) => !parent.background.has(id))
+        if (foregroundIds.length) await this.wait({ parentRunId, runIds: foregroundIds }, signal)
+        const activeForeground = this.results({ parentRunId, runIds: foregroundIds }).some((result) => isActiveStatus(result.status))
+        const activeLaunching = [...parent.launching.keys()].some((id) => !parent.background.has(id))
+        if (!activeLaunching && !activeForeground) break
       }
     }
     const delivered = new Set(history.receipts.flatMap((receipt) => receipt.delivered ?? []))
@@ -481,7 +511,7 @@ export class Subagents {
     const records = new Map(all.map((result) => [result.runId, findRun(this.env.root, result.runId)]))
     // A stopped child that was continued is reported through its continuation instead.
     const superseded = new Set([...records.values()].flatMap((record) => record?.resumedFromRunId ? [record.resumedFromRunId] : []))
-    const pending = all.filter((result) => !isActiveStatus(result.status) && !delivered.has(result.runId) && !superseded.has(result.runId))
+    const pending = all.filter((result) => !isActiveStatus(result.status) && !delivered.has(result.runId) && !superseded.has(result.runId) && !(settle && parent.background.has(result.runId)))
     const chunks: string[] = []
     const ids: string[] = []
     let size = 0
@@ -501,8 +531,14 @@ export class Subagents {
   /** A broken adapter must fail visibly rather than complete with an undelivered child result. */
   async verify(parentRunId: string, history?: SubagentHistory): Promise<void> {
     if (history) this.restore(parentRunId, history)
-    await this.wait({ parentRunId })
-    if (history && await this.delivery(parentRunId, history, false)) throw new HarnessError('subagent_delivery_failed', 'A child result was not persisted in this conversation. Resume this reply to recover it.')
+    const parent = this.parents.get(parentRunId)
+    const foregroundIds = [...this.owned(parentRunId, parent)].filter((id) => !parent?.background.has(id))
+    if (foregroundIds.length) await this.wait({ parentRunId, runIds: foregroundIds })
+    if (history) {
+      const undelivered = await this.delivery(parentRunId, history, false)
+      const foregroundUndelivered = undelivered?.receipt.delivered?.some((id) => !parent?.background.has(id)) ?? false
+      if (foregroundUndelivered) throw new HarnessError('subagent_delivery_failed', 'A child result was not persisted in this conversation. Resume this reply to recover it.')
+    }
   }
 
   extension(runId: string): InlineExtension {

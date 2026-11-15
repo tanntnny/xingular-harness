@@ -8,11 +8,12 @@ import type { Plugin } from '../../../plugins/types'
 import { PI_SURFACE } from '../../../variant/surface'
 import { BACK, applyPluginAction, menuRows, rowActions, type MenuCall, type MenuUi } from '../../pluginMenu'
 import { marketplaceInstallGuidance, marketplaceType } from '../../hubMenu'
-import { safeText, selectedRow, selectionText } from '../chrome'
+import { safeText } from '../chrome'
 import { FilterList, type ListRow } from '../list'
 import type { TerminalMouseInput } from '../mouse'
 import type { TerminalPage } from '../page'
 import type { TerminalPermissionState } from '../runtime'
+import { renderDiffs } from '../variantCommands'
 
 export interface BrowserPageOptions {
   theme(): Theme
@@ -34,10 +35,10 @@ interface Row {
   item?: BrowserItem
   hub?: HubEntry
   section?: BrowserSection
-  action?: 'import' | 'package' | 'connection' | 'refresh'
+  action?: 'import' | 'import-document' | 'create' | 'package' | 'connection' | 'refresh'
 }
 interface Action { id: string; label: string; run(): Promise<void> | void }
-const TITLES: Record<BrowserSection, string> = { overview: 'Overview', foundation: 'Foundation', variant: 'Variant', skills: 'Skills', plugins: 'Plugins', connections: 'Connections', tools: 'Tools', library: 'Library' }
+const TITLES: Record<BrowserSection, string> = { overview: 'Overview', foundation: 'Foundation', variant: 'Variant', prompt: 'Prompt', skills: 'Skills', plugins: 'Plugins', connections: 'MCPs', tools: 'Tools' }
 const LOCAL = ['all', 'local', 'built-in'] as const
 
 export class BrowserPage implements TerminalPage {
@@ -72,10 +73,8 @@ export class BrowserPage implements TerminalPage {
   constructor(private readonly options: BrowserPageOptions) {
     this.section = options.section ?? 'overview'
     this.source = options.source ?? 'installed'
-    this.list = new FilterList<Row>({ theme: options.theme, search: 'always', noun: ['resource', 'resources'],
-      empty: 'No matching resources. Change the filter or Discover.', onActivate: row => { void this.open(row.data) } })
-    this.actionList = new FilterList<Action>({ theme: options.theme, search: 'never', noun: ['action', 'actions'],
-      onActivate: row => { if (row.data) void this.perform(row.data.run) } })
+    this.list = new FilterList<Row>({ theme: options.theme, search: 'always', empty: 'No matching resources. Change the filter or Discover.', onActivate: row => { void this.open(row.data) } })
+    this.actionList = new FilterList<Action>({ theme: options.theme, search: 'never', onActivate: row => { if (row.data) void this.perform(row.data.run) } })
   }
 
   get focused(): boolean { return this.list.focused }
@@ -142,7 +141,7 @@ export class BrowserPage implements TerminalPage {
       id: `section:${section}`, label: TITLES[section], detail: `${all.filter(item => item.section === section).length}`,
       data: { section }, searchText: `${TITLES[section]} ${section === 'connections' ? 'MCP' : ''}`
     }))
-    const rows: ListRow<Row>[] = all.filter(item => (item.section === this.section || (this.section === 'library' && item.componentId))
+    const rows: ListRow<Row>[] = all.filter(item => item.section === this.section
       && (this.local === 'all' || (this.local === 'built-in' ? /built.?in|^pi$/i.test(item.origin) : !/built.?in|^pi$/i.test(item.origin))))
       .map(item => ({ id: item.id, label: item.name, detail: item.status, group: item.owner, tone: item.available ? 'success' : item.status.includes('trust') || item.status.includes('failed') ? 'warning' : 'muted',
         searchText: `${item.name} ${item.description} ${item.owner} ${item.origin} ${item.path ?? ''}`, data: { item } }))
@@ -156,7 +155,7 @@ export class BrowserPage implements TerminalPage {
     }
     for (const receipt of this.snapshot.hub?.installed ?? []) {
       if (receipt.entry.delivery.kind !== 'document') continue
-      if (this.section !== catalogSection(receipt.entry) && this.section !== 'library') continue
+      if (this.section !== catalogSection(receipt.entry)) continue
       rows.push({ id: `installed:${receipt.entry.id}@${receipt.entry.version}`, label: receipt.entry.title,
         detail: receipt.state === 'installed' || !receipt.state ? 'Downloaded definition' : receipt.state, group: 'Marketplace documents',
         searchText: `${receipt.entry.title} ${receipt.entry.description} ${receipt.entry.publisher}`, data: { hub: receipt.entry } })
@@ -240,7 +239,7 @@ export class BrowserPage implements TerminalPage {
     if (item.section === 'variant' && item.read && this.snapshot?.variant.latest !== this.snapshot?.variant.pinned) actions.push({ id: 'latest', label: 'Compare pinned and latest saved version', run: async () => {
       const pinned = await this.options.call<{ content: string }>('terminal.browser.read', { id: item.id })
       const latest = await this.options.call<{ content: string }>('terminal.browser.read', { id: item.id, latest: true })
-      this.showContent(`PINNED ${this.snapshot?.variant.pinned}\n${pinned.content}\n\nLATEST ${this.snapshot?.variant.latest}\n${latest.content}`)
+      this.showContent(renderDiffs([{ path: item.name, before: item.status === 'Added in latest' ? null : pinned.content, after: item.status === 'Removed in latest' ? null : latest.content }]))
     } })
     if (item.skillName && item.available && this.options.runtime().skillCommands) actions.unshift({ id: 'use', label: `Use $${item.skillName} in draft`, run: () => this.options.useSkill(item.skillName!) })
     if (item.componentId && !item.added && !item.componentId.startsWith('prompts/') && this.snapshot?.variant.writable) actions.push({ id: 'add', label: 'Add to variant for future sessions', run: async () => {
@@ -257,8 +256,13 @@ export class BrowserPage implements TerminalPage {
       actions.push({ id: 'manage', label: 'Manage attachment and code trust', run: () => this.managePlugin(plugin, item.section === 'connections' && !item.connectionId ? undefined : item.contributionId) })
       if (item.section === 'plugins') actions.push({ id: 'contributions', label: 'Inspect plugin contributions', run: () => this.showContent(plugin.contributions.map(entry => `${entry.kind}: ${entry.name} [${entry.state}]\n${entry.description}${entry.path ? '\n' + entry.path : ''}`).join('\n\n')) })
       if (plugin.settings.length) actions.push({ id: 'settings', label: 'Configure plugin settings', run: () => this.configurePlugin(plugin) })
-      for (const template of plugin.connectorTemplates) actions.push({ id: `template:${template.id}`, label: `Set up ${template.name} connection`, run: () => this.configureConnection(undefined,
-        { name: template.name, url: template.url, auth: template.auth, catalogId: template.id }) })
+      for (const template of plugin.connectorTemplates) {
+        const recipeId = `plugin-mcp:${plugin.id}/${template.id}`
+        if (item.id.startsWith('plugin-mcp:') && item.id !== recipeId) continue
+        const serverLabel = /\bMCP$/i.test(template.name) ? template.name : `${template.name} MCP`
+        actions.push({ id: `template:${template.id}`, label: `Set up ${serverLabel} server`, run: () => this.configureConnection(undefined,
+          { name: template.name, url: template.url, auth: template.auth, catalogId: `plugin:${plugin.id}/${template.id}`, notice: template.notice }) })
+      }
       if (plugin.install && !plugin.required) actions.push({ id: 'remove', label: 'Remove installed plugin', run: async () => {
         if (await this.options.ui.confirm(`Remove ${plugin.title}?`, 'Removes this installed resource and its saved attachment choices. The running session is not reloaded.')) {
           await this.options.call('plugins.remove', { pluginId: plugin.id }); this.detail = undefined
@@ -268,9 +272,9 @@ export class BrowserPage implements TerminalPage {
     if (item.connectionId) {
       const connection = this.snapshot?.connections.find(connection => connection.id === item.connectionId)
       if (connection) {
-        actions.push({ id: 'configure', label: 'Edit connection configuration', run: () => this.configureConnection(connection) })
-        actions.push({ id: 'test', label: 'Test connection and list its tools', run: async () => {
-          if (!await this.options.ui.confirm('Test connection?', 'Starts the configured local process or contacts the remote server to list tools. No connector tool is called.')) return
+        actions.push({ id: 'configure', label: 'Edit MCP server configuration', run: () => this.configureConnection(connection) })
+        actions.push({ id: 'test', label: 'Test MCP server and list its tools', run: async () => {
+          if (!await this.options.ui.confirm('Test MCP server?', 'Starts the configured local process or contacts the remote server to list tools. No connector tool is called.')) return
           const result = await this.options.call<Connection>('terminal.browser.connections.test', { id: connection.id })
           this.options.ui.notify(result.error || 'Connection test passed.', result.error ? 'error' : 'info')
           this.detail = undefined
@@ -278,12 +282,12 @@ export class BrowserPage implements TerminalPage {
         if (connection.auth === 'oauth') actions.push({ id: 'auth', label: connection.authState === 'signed_in' ? 'Sign out' : 'Sign in through browser', run: async () => {
           await this.options.call(`terminal.browser.connections.${connection.authState === 'signed_in' ? 'signOut' : 'signIn'}`, { id: connection.id }); this.detail = undefined
         } })
-        actions.push({ id: 'enable', label: connection.enabled ? 'Disable connection' : 'Enable connection', run: async () => {
+        actions.push({ id: 'enable', label: connection.enabled ? 'Disable MCP server' : 'Enable MCP server', run: async () => {
           if (!await this.options.ui.confirm(`${connection.enabled ? 'Disable' : 'Enable'} ${connection.name}?`, 'Changes its saved availability. Scope, host policy and per-call approvals still apply.')) return
           await this.options.call('terminal.browser.connections.save', { input: { ...connection, enabled: !connection.enabled } }); this.detail = undefined
         } })
         actions.push({ id: 'tools', label: 'Inspect last reported tools', run: () => this.showContent(JSON.stringify(connection.tools, null, 2)) })
-        actions.push({ id: 'remove-connection', label: 'Remove connection', run: async () => {
+        actions.push({ id: 'remove-connection', label: 'Remove MCP server', run: async () => {
           if (await this.options.ui.confirm(`Remove ${connection.name}?`, 'Removes the connection and its saved credentials.')) {
             await this.options.call('terminal.browser.connections.remove', { id: connection.id }); this.detail = undefined
           }
@@ -333,15 +337,15 @@ export class BrowserPage implements TerminalPage {
     this.detail = undefined
   }
 
-  private async configureConnection(existing?: Connection, template?: { name: string; url: string; auth: string; catalogId: string }): Promise<void> {
+  private async configureConnection(existing?: Connection, template?: { name: string; url: string; auth: string; catalogId: string; notice?: string | null }): Promise<void> {
     const ui = this.options.ui
     let kind = existing?.kind ?? (template ? 'remote' : '')
     if (!kind) {
-      const transport = await ui.select('Connection transport', ['Local command (stdio)', 'Remote URL (HTTP)'])
+      const transport = await ui.select('MCP transport', ['Local command (stdio)', 'Remote URL (HTTP)'])
       if (!transport) return
       kind = transport === 'Local command (stdio)' ? 'local' : 'remote'
     }
-    const name = await ui.input('Connection name', existing?.name ?? template?.name ?? '')
+    const name = await ui.input('MCP server name', existing?.name ?? template?.name ?? '')
     if (!name?.trim()) return
     const input: ConnectionInput = { ...existing, name, kind, enabled: existing?.enabled ?? false, catalogId: template?.catalogId ?? existing?.catalogId }
     if (kind === 'remote') {
@@ -407,15 +411,37 @@ export class BrowserPage implements TerminalPage {
     if (!scope) return
     input.global = scope === 'Everywhere'
     input.projectIds = scope === 'Current project' ? [projectId!] : []
-    if (!await ui.confirm(`Save ${name}?`, `${kind === 'remote' ? 'Remote MCP server' : 'Local MCP process'} · ${scope}. ${input.enabled ? 'Keeps its current enabled setting.' : 'Saved disabled.'} Saving does not connect, sign in or grant tool approvals.`)) return
+    if (!await ui.confirm(`Save ${name}?`, `${kind === 'remote' ? 'Remote MCP server' : 'Local MCP process'} · ${scope}. ${input.enabled ? 'Keeps its current enabled setting.' : 'Saved disabled.'}${template?.notice ? ` ${template.notice}` : ''} Saving does not connect, sign in or grant tool approvals.`)) return
     await this.options.call('terminal.browser.connections.save', { input })
     this.detail = undefined
-    this.options.ui.notify('Connection saved. Test, sign in if required, then enable it here.', 'info')
+    this.options.ui.notify('MCP server saved. Test, sign in if required, then enable it here.', 'info')
   }
 
   private async toolbar(action: NonNullable<Row['action']>): Promise<void> {
     if (action === 'refresh') { await this.load(this.source === 'discover'); return }
     if (action === 'connection') { await this.configureConnection(); return }
+    if (action === 'import-document') {
+      const kind = await this.options.ui.select('Import a library item', ['prompts', 'rules'])
+      if (!kind) return
+      const path = await this.options.ui.input('Markdown file path')
+      if (!path?.trim()) return
+      if (!await this.options.ui.confirm('Import Markdown file?', `${path.trim()} · ${kind}. This saves a copy for review without changing the current variant.`)) return
+      await this.options.call('terminal.browser.importDocument', { kind, path: path.trim() })
+      this.options.ui.notify('Imported into the library.', 'info')
+      this.source = 'installed'
+      return
+    }
+    if (action === 'create') {
+      const kind = this.section === 'skills' ? 'skills' : await this.options.ui.select('Create a library item', ['prompts', 'rules'])
+      if (!kind) return
+      const name = await this.options.ui.input(`Name the ${kind === 'skills' ? 'skill' : kind === 'prompts' ? 'prompt' : 'rule'}`)
+      if (!name?.trim()) return
+      if (!await this.options.ui.confirm('Create library item?', `${name.trim()} · ${kind}. This creates an inert starter file; it does not change the current variant.`)) return
+      await this.options.call('terminal.browser.createComponent', { kind, name: name.trim() })
+      this.options.ui.notify('Created in the library.', 'info')
+      this.source = 'installed'
+      return
+    }
     const source = await this.options.ui.input(action === 'import' ? 'Skill folder or SKILL.md path' : 'Plugin folder, npm package or Git source')
     if (!source?.trim()) return
     if (!await this.options.ui.confirm(action === 'import' ? 'Import local skill?' : 'Install plugin?', `${source}\nThe resource is saved for review. Installing grants no attachment, code trust or permissions.`)) return
@@ -426,16 +452,17 @@ export class BrowserPage implements TerminalPage {
   }
 
   private toolbarActions(): Row[] {
-    return [...(this.section === 'skills' ? [{ action: 'import' as const }] : []), ...(this.section === 'plugins' ? [{ action: 'package' as const }] : []),
+    return [...(this.section === 'skills' ? [{ action: 'import' as const }, { action: 'create' as const }] : this.section === 'prompt' ? [{ action: 'create' as const }, { action: 'import-document' as const }] : []), ...(this.section === 'plugins' ? [{ action: 'package' as const }] : []),
       ...(this.section === 'connections' ? [{ action: 'connection' as const }] : []), { action: 'refresh' as const }]
   }
 
   private toolbarLabel(row: Row): string {
-    return row.action === 'import' ? 'Import skill' : row.action === 'package' ? 'Add plugin' : row.action === 'connection' ? 'Add connection' : this.source === 'discover' ? 'Refresh Marketplace' : 'Refresh'
+    return row.action === 'import' ? 'Import skill' : row.action === 'import-document' ? 'Import prompt or rule' : row.action === 'create' ? 'Create library item' : row.action === 'package' ? 'Add plugin' : row.action === 'connection' ? 'Add MCP server' : this.source === 'discover' ? 'Refresh Marketplace' : 'Refresh'
   }
 
   handleInput(data: string): boolean {
-    if (this.busy) return !matchesKey(data, 'ctrl+c')
+    // A running action keeps the page's keys locked, but never traps the person: Esc still leaves.
+    if (this.busy) return !(matchesKey(data, 'ctrl+c') || matchesKey(data, 'escape'))
     if (this.focus === 'section' && (matchesKey(data, 'left') || matchesKey(data, 'right'))) {
       const delta = matchesKey(data, 'left') ? -1 : 1
       const index = BROWSER_SECTIONS.indexOf(this.section)
@@ -592,7 +619,7 @@ export class BrowserPage implements TerminalPage {
       this.pointer = { wide: false, body: 0, listWidth: width }
       return clip(this.renderInspector(width, rows, this.detail, 0))
     }
-    const control = (text: string, focus: typeof this.focus) => this.focus === focus ? selectedRow(selectionText(theme, text), Math.min(width, visibleWidth(text)), theme) : theme.fg('muted', text)
+    const control = (text: string, focus: typeof this.focus) => this.focus === focus ? theme.bold(theme.fg('accent', text)) : theme.fg('muted', text)
     const header: string[] = []
     this.filterStart = visibleWidth(this.source === 'installed' ? '[Installed]  Discover' : 'Installed  [Discover]') + 2
     const sourceLabel = control(this.source === 'installed' ? '[Installed]  Discover' : 'Installed  [Discover]', 'source')
@@ -603,6 +630,7 @@ export class BrowserPage implements TerminalPage {
     else if (!this.snapshot.variant.pinned) header.push(theme.fg('muted', 'No variant selected · read-only'))
     else if (width < 48) header.push(theme.fg('muted', `Pinned: ${this.snapshot.variant.pinned}`), theme.fg('muted', `Latest: ${this.snapshot.variant.latest ?? 'none'}`))
     else header.push(theme.fg('muted', `Pinned ${this.snapshot.variant.pinned} · Latest ${this.snapshot.variant.latest ?? 'none'}`))
+    if (this.section === 'tools') header.push(theme.fg('muted', 'Personal shell unavailable in this terminal · use a host with a shell backend'))
     const toolbar = this.toolbarActions()
     this.actionRow = header.length
     let actionX = 0

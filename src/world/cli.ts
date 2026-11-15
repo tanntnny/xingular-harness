@@ -10,6 +10,7 @@ import { settingValue } from '../plugins/firstParty'
 import { readBrowserConfig, writeBrowserConfig, type BrowserConfig } from '../browser/config'
 import { SEARCH_PROVIDERS } from '../web/search'
 import { KEYLESS_SEARCH, WEB_PLUGIN, WEB_SETTINGS } from '../web/tools'
+import { PROFILE_DIRECTORY } from '../core/interactiveProfile'
 
 export const WEB_USAGE = `Usage: xagent web <status | key <provider> [--remove] | keyless on|off> [--state <dir>] [--data <dir>]
 
@@ -45,8 +46,8 @@ interface CliDependencies {
 
 function stateOf(argv: string[], home: string): { args: string[]; stateDir: string; dataRoot: string } {
   const args: string[] = []
-  let stateDir = join(home, '.xingular-harness', 'state')
-  let dataRoot = join(home, '.xingular-harness', 'data')
+  let stateDir = join(home, PROFILE_DIRECTORY, 'state')
+  let dataRoot = join(home, PROFILE_DIRECTORY, 'data')
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === '--state') stateDir = resolve(argv[++index] ?? stateDir)
     else if (argv[index] === '--data') dataRoot = resolve(argv[++index] ?? dataRoot)

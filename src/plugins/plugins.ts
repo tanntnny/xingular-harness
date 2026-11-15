@@ -111,7 +111,7 @@ export function loads(item: Found, trusted: Trusted): boolean {
  * itself and its command owns its built-in extensions, so neither can be switched off here.
  */
 export function switchable(item: Found): boolean {
-  return item.kind !== 'context' && item.origin !== 'builtin'
+  return item.kind !== 'context' && item.kind !== 'diagnostic' && item.origin !== 'builtin'
 }
 
 export class Plugins {

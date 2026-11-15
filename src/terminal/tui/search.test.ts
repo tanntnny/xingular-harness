@@ -12,10 +12,10 @@ describe('the shared search field', () => {
   it('shows the glyph and placeholder when empty and the typed text afterwards', () => {
     const search = field()
     expect(stripTerminalSequences(search.render(40))).toContain(`${SEARCH_GLYPH} `)
-    expect(stripTerminalSequences(search.render(40))).toContain('Type to search')
+    expect(stripTerminalSequences(search.render(40))).toContain('Search…')
     expect(search.handleInput('ab')).toBe(true)
     expect(search.value).toBe('ab')
-    expect(stripTerminalSequences(search.render(40))).not.toContain('Type to search')
+    expect(stripTerminalSequences(search.render(40))).not.toContain('Search…')
   })
 
   it('never takes the keys a screen owns, as text or as cursor moves', () => {

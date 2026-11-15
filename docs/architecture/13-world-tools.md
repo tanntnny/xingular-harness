@@ -12,8 +12,8 @@ page content is untrusted. Sending, purchasing, deleting, changing accounts and 
 require explicit human approval. Sensitive fields are not filled by the agent. A disconnected or
 paused Brave bridge refuses calls and never switches to another backend.
 
-The App owns its shared WebKit browser UI, private/shared tab policy, selected-file uploads,
-windows and the native computer bridge. These application objects do not enter the Harness.
+The App owns its WebKit browser UI, its private-tab policy, windows and the native computer bridge; the
+browser it drives for a run enters the Harness only as a `RemoteBrowser` (ADR-0098). These application objects do not enter the Harness.
 Other hosts may add backend capabilities and diagnostics through ToolProvider or WorldPart.
 
 Browser configuration is device-local. The selected backend is either the isolated engine or
@@ -39,8 +39,10 @@ script and nothing is downloaded; macOS is the only verified platform. The tools
 `_scroll` and `_press` (`desktop/contracts.ts`).
 
 - **Apps.** A person approves each app, by bundle id, the first time a reply uses it (Allow once,
-  Always allow, Deny; a question card, so Full Permission cannot answer it). Always is kept on this
-  device in `desktop.json`, which only a person writes. Terminals, System Settings, the keychain, the
+  Always allow, Always allow all apps, Deny; a question card, so Full Permission cannot answer it). Always is kept on this
+  device in `desktop.json`, which only a person writes. An option to always allow desktop control
+  (`alwaysAllow: true` in `desktop.json`, or via `xagent desktop always-allow on`, `/desktop:` or
+  `desktop.setAlwaysAllow`) permits any non-forbidden application without per-app prompts. Terminals, System Settings, the keychain, the
   password manager and script editors can never be approved: through them a click would run commands
   outside the workspace and shell boundaries or change what the machine allows. An app with no bundle
   id cannot be approved. The program is always given the bundle id, never the name the model typed.
@@ -67,7 +69,7 @@ script and nothing is downloaded; macOS is the only verified platform. The tools
   nothing. The doctor check runs `status`, which never prompts. Accessibility is granted to the
   application that launches the Harness, which for the long-lived terminal daemon may differ from the
   terminal in use; the guidance names "the app that launches the Harness". `desktop.status`,
-  `desktop.config`, `desktop.approve` and `desktop.revoke` are person acts, not model tools.
+  `desktop.config`, `desktop.setAlwaysAllow`, `desktop.approve` and `desktop.revoke` are person acts, not model tools.
 
 A host that supplies its own computer tools creates the Harness with `desktop: false` (like
 `browser: false`): the plugin then leaves the plugin list, the world parts and the list the agent may
@@ -109,18 +111,16 @@ providers adapt those definitions rather than inventing host-specific selectors.
 backend and the connected Brave adapter support accessibility snapshots and snapshot-scoped refs.
 The Brave adapter relays calls through the paired extension, enforces the extension's exact-origin allow list and
 network policy, and invalidates refs when the page or debugger attachment changes. A native WebKit
-host backend supports navigation, tab management, visible-text reads, page screenshots and
-page-level scrolling without a ref. It does not support accessibility snapshots, snapshot refs or
-ref-based click/type/select/scroll/screenshot, browser waits or keyboard presses. Native page
-screenshot implementation and authorization checks are present, but live host capture acceptance
-remains open.
+host backend (the older, source-only provider) supports navigation, tab management, visible-text reads, page
+screenshots and page-level scrolling without a ref.
 
-For an unsupported operation the native provider returns an explicit `browser_unsupported` refusal
-with “Nothing was done”; it never treats a snapshot ref as a selector and never silently switches to
-another backend. The isolated Harness browser and Brave extension are separate device-selected
-backends, not fallbacks for a host's native provider. The App's `browser_upload` remains its own
-WebKit-only operation and is absent from the shared Brave tool set. A host plugin's `surfaces`
-description labels its fallback and limits; it does not assert full browser parity.
+A host that has its own browser now supplies it with `HarnessOptions.browserHost` (ADR-0098). It answers the
+same named operations as the Brave extension, and runs through `RemoteBrowserSession` and `browserTools`, so
+refs, sensitive-field refusal, approval and "a person present" are the Harness's. It is the default browser
+of a run until a person chooses another in Browser settings; a chosen `host` with no host connected refuses
+every call and never switches to another backend. The isolated Harness browser and Brave extension stay
+separate device-selected backends and are the terminal's. A host plugin's `surfaces` description labels its
+fallback and limits; it does not assert full browser parity.
 
 Plugin ownership and the Foundation boundary are recorded in PROP-0012, ADR-0014 and PROP-0020.
 World providers are assembled through `BuiltinPluginRegistry`; no eighth extension point is added.
@@ -131,29 +131,60 @@ Brave bridge available alongside that host provider. The App uses both options: 
 remains separate, and Brave mode supplies `browserToolsForSession` from the Harness. Provider calls
 are pinned to the selected backend and never fall through to another browser.
 
-## Page notes (PROP-0017)
+## Annotate live (ADR-0106)
 
-The `annotations` world part offers `page_notes_list` and `page_notes_read`, read-only, to SDK and
-terminal sessions. It is separate from the browser part, so a host that sets `browser: false` keeps
-it. A tool returns only notes a person shared with the calling session or agent; quoted page text
-and element names are marked untrusted. Capture happens in a visible capture browser in the
-terminal, or in a host's own web view running the same page helper (`annotations.pageScript`).
+Annotate live is one optional, built-in capability under the `annotations` plugin id. It ships off
+and is switched on through the capability mechanism (`INV-CAP-*`); its `/annotate:` command, the
+`annotate-live` skill, the tools below and the monitor helper arrive together, on the next turn after it is switched on.
+It is separate from the browser part, so a host that sets `browser: false` keeps it.
 
-**Inspector, sending and app targets (PROP-0018, PROP-0048).**
+A person points at parts of their running local app with the page toolbar and sends **batches**. The
+**same agent in the same conversation** fixes each batch, or writes three alternatives, and the person
+reviews it in the toolbar. There is no separate annotation page, panel or composer control, and no saved note store.
 
-- **Inspector.** In the page helper's inspector, hovering outlines a component and a click (or a drag over text) opens a comment popover inside the page, with two choices: Annotate and Annotate & send.
-  - With a session, every note is shared with it at once and is pending (unsent) until sent.
-  - `annotations/delivery.ts` sends all of a session's pending notes as one message, with the
-    person's request last when given, and sends notes held back while the session was busy when its
-    run ends, trying again while the session still answers busy.
-  - The page-note tools are read-only. Only the person resolves a note.
-- **Targets.** Element targets prefer semantic role/name/text. A visually empty element may still be
-  annotated when it has a specific CSS selector (ID, test ID, classes, and a structural path when
-  needed); bare tag selectors are not enough. Reveal checks for one live match and preserves any
-  captured semantic/context evidence, otherwise reporting ambiguous or unresolved. Text annotations
-  continue to use quote plus context, not screen coordinates.
-- Besides the browser window, capture can use an app's own windows:
-  - **DevTools port:** an app started with a DevTools port, on a loopback address only. It uses the app's existing windows, routes nothing, and never closes the app. `discover` probes loopback ports 9222–9230 and ports used before (a Node inspector is skipped); `launchApp` starts a program (the one inside a macOS `.app`) with `--remote-debugging-port` on a free loopback port and attaches. A started app keeps running.
-  - **Page bridge:** a loopback server whose script an app loads while it is developed (`annotations/bridge.ts`), for web views without a DevTools port.
-- **Web components (PROP-0038).** The helper walks the composed tree: open shadow roots and slotted content can be picked, selected and revealed, and such targets carry `tree: 'composed'`. Targets without it resolve by the document-only rules as before. Closed shadow roots and frames stay out of reach, and the inspector says why it refuses something.
-- **Trust.** In Chromium targets the helper runs in an isolated script world, so the page cannot forge a comment. A send from the bridge, or from a host web view without isolation, waits for the person to confirm it.
+**Tools** (`annotations/part.ts`). `annotate_live_open` starts or resumes the session of the conversation, starts the page bridge, **waits** for a page that loaded its script (45 s by default; it stops at once when the run ends) and turns the toolbar on there; it returns the monitor command and what was recovered (ADR-0108). One connected page is used without asking. Several come back as a list of page ids, titles and sanitized addresses (no bridge credential, no query string or fragment) for the agent to ask the person about once; the next call passes the chosen `pageId`, which is refused when that page is gone rather than replaced by another. No page after the wait is an error telling the agent to ask the person to open or reload the dev page. `annotate_live_begin` starts a batch an event announced (it takes the Before snapshot and returns the notes). `annotate_live_ready` hands a batch to review, or with `variants: 3` hands over three alternatives. `annotate_live_ack` acknowledges an event. `annotate_live_status` is read-only.
+`page_notes_attach` discovers entry files and injects or removes the bridge in an explicitly named file (ADR-0102); with one candidate the agent injects without asking, and with several or none it asks once. Discovery scans nested directories without following symlinks, skips hidden, dependency and build directories, and reports an incomplete scan; candidates are hints rather than proof that a file serves the desired page.
+
+**The journal** (`annotations/live/journal.ts`). Each session has an append-only JSONL journal under
+`<state>/annotate-live/sessions/<session>/`: comments, ordered batches (frozen copies of their notes and prompt), the Before and After
+snapshots, decisions, conflicts, and the agent's outbox of events with their acknowledgements. Everything else is a projection of it.
+Only the Harness writes it; replaying it after a restart, a reconnect or a new run gives the same state. Transitions are idempotent by
+batch and event id.
+
+**The monitor helper** (`builtin/skills/annotate-live/scripts/annotate-poll.mjs`). The agent waits on a one-shot `monitor`, which
+reads the journal, prints the first unacknowledged event and exits: `batch`, `accept`, `conflict`, `resume`, `exit`, or `timeout`.
+It takes no credential and cannot write; the workspace sandbox lets it read the state folder. An event stays in the outbox
+until acknowledged, so a restarted monitor repeats it instead of losing it, and the agent's calls are safe to repeat. The monitor is
+run-scoped, as every monitor is: it cannot own the queue, which is why the queue is the journal.
+
+**Order and review.** Batches are released to the agent one at a time, in submission order; the next is released only after the person
+presses Apply or Discard on the current one. The toolbar shows **Before** / **After**, **Apply**, **Discard** and **Annotate more**. A move
+between Before and After (`annotations/live/restore.ts`) checks every path first and writes nothing unless all still hold the content the
+move expects, then re-checks each file immediately before an atomic rename. An edit the person or another tool made is never overwritten:
+the move stops, the toolbar says so, and the agent receives a `conflict` event that tells it to ask the person in the conversation.
+Where the Before state could not be saved or the changes cannot be counted, **Discard** is refused for the same reason.
+
+**Alternatives.** A batch sent with **3 options** asks for three alternatives. The agent writes them into the source inside one wrapper
+(`data-annotate-variants` with `data-annotate-variant="1|2|3"` children) for an identifiable local HTML, JSX/TSX, Vue, Svelte or Astro source,
+and refuses or asks when the target is unsupported or ambiguous. The toolbar cycles them in the page (a change to the page only) and **Use this**
+sends an `accept` event; the agent splices the chosen variant in and the batch enters the ordinary Before/After review.
+
+**Lifetime and restart.** The toolbar pump lives only as long as its run: a finished, stopped or interrupted run ends the live session, and the toolbar goes away.
+The journal keeps queued batches, a batch in progress and a review waiting for a decision. The next `/annotate:` recovers them: a queued batch comes back as a `batch`
+event, a batch in progress as a `resume` event (the agent inspects the working tree before replaying anything), a review as the toolbar's review. A reload or hot reload of the page
+reconnects by itself: a bridge window that registers the address of one with no live poll replaces it at once. Changing the model or effort needs no special handling.
+
+**Migration.** On first use after the upgrade every legacy annotation record in `<data root>/annotations/` (unsent, shared and resolved) is permanently deleted
+and the person is told once (`annotations/live/migrate.ts`). A marker file under the live folder makes it restart-safe: a crash midway resumes, the notice stays pending
+until it has been shown, and the live folder is never inside what is deleted.
+
+**Toolbar.** In the page helper (`annotations/pageScript.ts`) a persistent closed-Shadow-DOM floating toolbar is mounted inside the live page or app window. When **Pick** is active,
+hovering outlines a component and a click (or a drag over text) opens a comment popover with two choices: **Annotate** and **Annotate & send**. Turning **Pick** off lets the person click buttons and links
+to route across pages normally while the toolbar stays mounted across navigations (`sessionStorage` preserves `pickActive`).
+  - Numbered pins and the expandable queue drawer show the queued comments. The toolbar's prompt input and **Send** send them as one batch; **3 options** asks for alternatives instead of one fix.
+  - **Retargeting to a container.** While the popover is open, its **Parent** and **Child** chips (`Alt+↑` / `Alt+↓`) move the target one level at a time through the composed tree, open shadow hosts included, so a note can be about the card rather than the button inside it. `<slot>` elements and zero-size wrappers are stepped over; content the picker excludes (form fields, `[data-sensitive]`, closed components) and `document.body` stop the walk with a toast.
+  - **Appearance.** One flat, borderless frosted-glass tray with a small inline glyph on every action; neutral gray throughout, with the Xingular Workspace blue accent (`#b3b9f4`) only on the primary action and the red of `Discard`. `prefers-reduced-motion`, `forced-colors` and a missing `backdrop-filter` all have explicit treatments.
+- **Targets.** Element targets prefer semantic role/name/text. A visually empty element may still be annotated when it has a specific CSS selector (ID, test ID, classes, and a structural path when needed); bare tag selectors are not enough. Text annotations use quote plus context, not screen coordinates.
+- **Capture target: the page bridge only (ADR-0108).** A loopback server whose script a page loads while it is developed (`annotations/bridge.ts`). The script is put in the project by `page_notes_attach`; the page can be open in any browser or web view, including a Tauri or Electron dev window. Nothing is launched or routed by the Harness, and a page served over https may refuse the loopback script.
+- **Web components (PROP-0038).** The helper walks the composed tree: open shadow roots and slotted content can be picked, selected and revealed, and such targets carry `tree: 'composed'`. Closed shadow roots and frames stay out of reach, and the inspector says why it refuses something.
+- **Trust.** Everything a page sends is untrusted data: the bridge script and its token are visible to the page, and a page can forge its own replies. Nothing the page sends authorizes more than the toolbar already could. The agent treats page-derived text (and the comment text, which a bridge page could forge) as data, stays inside the annotated UI, and asks the person in the conversation before anything beyond it and on every conflict. The restore never overwrites an edit it did not make. The Harness does not tell a person's click from a forged one for a bridge target, and does not claim to: there is no isolated alternative since ADR-0108 (`INV-GATE-*` is unchanged; every tool still passes the gate).

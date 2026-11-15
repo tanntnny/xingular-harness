@@ -2,12 +2,14 @@
 import { CONNECTION_TOOLS, NATIVE_GROUP } from '../prompt/compile'
 import { ASK_USER, askUserTool } from '../tools/askUser'
 import { REQUEST_CAPABILITY, requestCapabilityTool } from '../tools/requestCapability'
-import { reaLauncher, reaRuntimeSupported } from '../mcp/builtinConnections'
+import { reaLauncher, reaRuntimeSupported, tldrawLauncher } from '../mcp/builtinConnections'
 import { TODO_WRITE, todoTool } from '../tools/todo'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS } from '../sessions/subagents'
 import { subagentTools } from '../tools/spawnSubagent'
+import { MONITOR, MONITOR_STOP, MONITOR_WAIT, monitorTools } from '../tools/monitor'
 import { SESSION_NAME } from '../tools/sessionName'
-import { PLUGIN_PROPOSAL_TOOLS, RECALL_TOOLS, SKILL_TOOLS, TRAJECTORY_TOOLS, WIKI_READ_TOOLS, WIKI_WRITE_TOOLS, type HarnessToolDefinition } from '../tools/definitions'
+import { CASE_TOOLS, PLUGIN_PROPOSAL_TOOLS, RECALL_TOOLS, SKILL_TOOLS, TRAJECTORY_TOOLS, WIKI_READ_TOOLS, WIKI_WRITE_TOOLS, type HarnessToolDefinition } from '../tools/definitions'
+import { caseServerMethods } from '../cases/serverMethods'
 import { FIRST_PARTY_PLUGINS } from './firstParty'
 import { WEB_PLUGIN } from '../web/tools'
 import { KEYLESS_SEARCH, webPart } from '../web/part'
@@ -26,10 +28,15 @@ import { refinementServerMethods } from '../refine/serverMethods'
 import { wikiServerMethods } from '../wiki/serverMethods'
 import { historyServerMethods } from '../history/serverMethods'
 import { subagentServerMethods } from '../sessions/subagentServerMethods'
+import { monitorServerMethods } from '../monitor/serverMethods'
 import { sideQuestionServerMethods } from '../sessions/sideQuestionServerMethods'
 import { connectedAppServerMethods } from '../mcp/serverMethods'
 import { harnessTools } from '../tools/harnessTools'
 import { GET_CAPABILITIES } from '../tools/getCapabilities'
+import { RENDER_UI, renderUiTool } from '../tools/openui'
+import { OFFICE_READ, OFFICE_TOOL_NAMES, OFFICE_WRITE_DOCX, OFFICE_WRITE_PPTX, OFFICE_WRITE_XLSX, officeTools } from '../office/tools'
+import { artifactServerMethods } from '../artifacts/serverMethods'
+import { ARTIFACT_COMMENT, ARTIFACT_CREATE, ARTIFACT_IMPORT_WEB, ARTIFACT_LIST, ARTIFACT_READ, ARTIFACT_TOOL_NAMES, ARTIFACT_UPDATE, artifactTools } from '../artifacts/tools'
 import { USAGE_SETTINGS } from '../usage/settings'
 import { usageServerMethods } from '../usage/serverMethods'
 import type { PluginDescriptor } from './types'
@@ -74,6 +81,11 @@ export const VARIANT_PLUGIN: PluginDescriptor = {
 }
 
 const SUBAGENTS_PLUGIN: PluginDescriptor = { id: 'subagents', title: 'Subagents', description: 'Isolated child runs of the same caller, bounded by parent capabilities and nesting depth.', required: 'Availability is selected by the session host; child runs retain the parent permission boundary.', tools: [{ name: SPAWN_SUBAGENT, description: 'Start a subagent' }, { name: WAIT_SUBAGENTS, description: 'Wait for subagents' }] }
+const MONITOR_PLUGIN: PluginDescriptor = {
+  id: 'monitor', title: 'Monitor', description: 'Run a long-horizon background command (such as multi-hour model training) or persistent daemon/dev server and either stream matching output while the agent works or pause until it ends.',
+  required: 'Long-running commands are watched through it, under the same sandbox and approvals as bash.',
+  tools: [{ name: MONITOR, description: 'Watch a multi-hour job or persistent background daemon' }, { name: MONITOR_WAIT, description: 'Pause until a monitor ends or matches' }, { name: MONITOR_STOP, description: 'Stop a monitor' }]
+}
 const WIKI_PLUGIN: PluginDescriptor = {
     id: 'wiki',
     title: 'Wiki',
@@ -111,6 +123,21 @@ const TUI_INSPECTION_PLUGIN: PluginDescriptor = {
   id: 'tui-inspection', title: 'TUI inspection', description: 'Inspect and audit terminal interfaces with repeatable interactions and visual evidence.',
   switchable: { on: true }, skills: [{ name: 'tui-inspection', description: 'Inspect, audit, and test terminal interfaces.', path: defaultSkillPath('tui-inspection') }]
 }
+const SESSION_META_PLUGIN: PluginDescriptor = {
+  id: 'session-meta',
+  title: 'Session meta',
+  description: 'Save a conversation as a case with a note, browse the saved cases, and sweep them for repeating failures with a source-fix report and proposal per pattern.',
+  switchable: { on: false },
+  optional: { useWhen: 'The person asks to save this conversation as a case, or to sweep saved cases for repeating Harness failures.', risk: 'low', enable: { kind: 'attach' } },
+  tools: tools(CASE_TOOLS),
+  commands: [
+    { name: 'save', description: 'Save this conversation as a case with a note: /session-meta:save <note>' },
+    { name: 'list', description: 'Browse saved cases: /session-meta:list [query]' },
+    { name: 'remove', description: 'Remove a saved case: /session-meta:remove <id>' },
+    { name: 'sweep', description: 'Sweep saved cases and propose fixes: /session-meta:sweep [focus]' }
+  ],
+  skills: [{ name: 'case-sweep', description: 'Sweep saved session cases for repeating failures and propose source fixes.', path: defaultSkillPath('case-sweep') }]
+}
 const REA_PLUGIN: PluginDescriptor = {
   id: 'rea', title: 'Reverse engineer anything', description: 'Investigate shipped artifacts and runtime evidence with REA.',
   switchable: { on: false },
@@ -118,6 +145,13 @@ const REA_PLUGIN: PluginDescriptor = {
   settings: [{ key: 'callTimeoutSeconds', label: 'MCP call timeout (seconds)', description: 'Client deadline for each REA operation; a timeout does not prove the operation stopped.', default: 450, min: 1, max: 1800 }],
   connections: [{ name: 'builtin-rea', description: 'Version-matched local REA MCP server; follows the REA plugin switch.' }],
   skills: [{ name: 'reverse-engineer-anything', description: 'Reverse engineer artifacts and investigate runtime behavior with REA.', path: defaultSkillPath('reverse-engineer-anything') }]
+}
+const TLDRAW_PLUGIN: PluginDescriptor = {
+  id: 'tldraw', title: 'tldraw', description: 'Read saved tldraw drawings using a bundled local MCP server and export them as images.',
+  switchable: { on: false },
+  optional: { useWhen: 'Read a saved tldraw drawing, export it, or implement a design from one.', risk: 'sensitive', enable: { kind: 'attach' } },
+  connections: [{ name: 'builtin-tldraw', description: 'Local tldraw MCP server; follows the tldraw plugin switch.' }],
+  skills: [{ name: 'tldraw-skill', description: 'Work with saved tldraw drawings.', path: defaultSkillPath('tldraw-skill') }]
 }
 const VARIANT_MANAGEMENT_PLUGIN: PluginDescriptor = {
   id: 'variant-management', title: 'Variant management', description: 'Inspect the eight variant components, compare saved versions, and refine this agent from evidence.',
@@ -141,6 +175,43 @@ const SIDE_QUESTIONS_PLUGIN: PluginDescriptor = {
   description: 'Separate, tool-free answers that use a redacted projection of the main conversation.',
   required: 'Every host can ask a side question without steering its main run.',
   sections: [{ id: 'side-question', name: 'Side-question role', description: 'Fixed instructions for an independent, tool-free side run.' }]
+}
+
+export const OPENUI_PLUGIN: PluginDescriptor = {
+  id: 'openui',
+  title: 'OpenUI Generative UI',
+  description: 'Render interactive cards, metric grids, charts, tables, tabs, timelines, callouts, forms, and action buttons in the conversation; each card is saved as a Data artifact.',
+  switchable: { on: true },
+  tools: [{ name: RENDER_UI, description: 'Render interactive UI card' }]
+}
+
+export const ARTIFACTS_PLUGIN: PluginDescriptor = {
+  id: 'artifacts',
+  title: 'Artifacts',
+  description: 'Documents, decks, sheets, designs, data cards, whiteboards and web pages kept in one shared store, which a person and an agent both edit, comment on and export.',
+  switchable: { on: true },
+  skills: [{ name: 'slide-authoring', description: 'Create and review structured slide artifacts.', path: defaultSkillPath('slide-authoring') }],
+  tools: [
+    { name: ARTIFACT_LIST, description: 'List artifacts' },
+    { name: ARTIFACT_READ, description: 'Read an artifact' },
+    { name: ARTIFACT_CREATE, description: 'Create an artifact' },
+    { name: ARTIFACT_UPDATE, description: 'Update an artifact' },
+    { name: ARTIFACT_IMPORT_WEB, description: 'Import a generated HTML file as a web artifact' },
+    { name: ARTIFACT_COMMENT, description: 'Comment on an artifact' }
+  ]
+}
+
+export const OFFICE_SUITE_PLUGIN: PluginDescriptor = {
+  id: 'office-suite',
+  title: 'Office Suite',
+  description: 'Read and generate Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) deliverables saved in the working folder and the shared files vault.',
+  switchable: { on: true },
+  tools: [
+    { name: OFFICE_READ, description: 'Read Office document (.docx, .xlsx, .pptx)' },
+    { name: OFFICE_WRITE_DOCX, description: 'Create Word document (.docx)' },
+    { name: OFFICE_WRITE_XLSX, description: 'Create Excel workbook (.xlsx)' },
+    { name: OFFICE_WRITE_PPTX, description: 'Create PowerPoint presentation (.pptx)' }
+  ]
 }
 
 export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
@@ -172,7 +243,60 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
       ? [requestCapabilityTool({ run: context.run, descriptors: context.capabilityRequests.descriptors, port: context.capabilityRequests })]
       : []
   },
+  {
+    descriptor: MONITOR_PLUGIN,
+    toolOrder: 55,
+    tools: context => context.harnessTools && context.monitors && context.monitorHost && context.allowedTools.includes(MONITOR)
+      ? monitorTools(context.monitors, context.monitorHost).filter(tool => context.allowedTools.includes(tool.name))
+      : [],
+    serverMethods: monitorServerMethods
+  },
   { descriptor: TODO_PLUGIN, toolOrder: 50, tools: context => context.harnessTools ? [todoTool(context.run)] : [] },
+  {
+    descriptor: ARTIFACTS_PLUGIN,
+    toolOrder: 49,
+    tools: context => context.harnessTools && context.artifacts && context.allowedTools.some((name) => (ARTIFACT_TOOL_NAMES as readonly string[]).includes(name))
+      ? artifactTools({ store: context.artifacts, caller: context.caller, run: context.run, runId: context.runId }).filter((tool) => context.allowedTools.includes(tool.name))
+      : [],
+    commandPrefix: 'artifacts',
+    defaultCommand: 'open',
+    commands: [
+      { name: 'open', rootOnly: true, description: 'Browse, read, edit and export the shared artifacts: /artifacts: [search]' },
+      { name: 'new', description: 'Make an artifact: /artifacts:new <doc|slides|sheet|design|data|whiteboard|web> <title>' }
+    ],
+    serverMethods: artifactServerMethods
+  },
+  {
+    descriptor: OPENUI_PLUGIN,
+    toolOrder: 51,
+    tools: context => context.harnessTools && context.allowedTools.includes(RENDER_UI)
+      ? [renderUiTool(context.run, context.artifacts
+          // A rendered card is a Data artifact in the shared store, not a file.
+          ? async (spec) => {
+              const record = await context.artifacts!.create({
+                type: 'data',
+                title: spec.title,
+                files: [{ path: 'card.json', text: `${JSON.stringify(spec, null, 2)}\n` }],
+                author: { kind: 'agent', runId: context.runId, name: context.caller.agentName ?? null },
+                origin: { sessionId: context.caller.sessionId ?? null, runId: context.runId, agentId: context.caller.agentId ?? null, projectId: context.caller.projectId ?? null }
+              })
+              return record
+            }
+          : undefined)]
+      : []
+  },
+  {
+    descriptor: OFFICE_SUITE_PLUGIN,
+    toolOrder: 52,
+    tools: context => context.harnessTools && context.allowedTools.some((name) => (OFFICE_TOOL_NAMES as readonly string[]).includes(name))
+      ? officeTools({
+          dataRoot: context.env.root,
+          caller: context.caller,
+          run: context.run,
+          runId: context.runId
+        }).filter((tool) => context.allowedTools.includes(tool.name))
+      : []
+  },
   {
     descriptor: CONNECTED_APPS_PLUGIN,
     toolOrder: 0,
@@ -183,10 +307,27 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   { descriptor: PLUGIN_AUTHORING, ...toolContribution(PLUGIN_PROPOSAL_TOOLS, 31) },
   { descriptor: TUI_INSPECTION_PLUGIN },
   {
+    descriptor: SESSION_META_PLUGIN,
+    commandPrefix: 'session-meta',
+    defaultCommand: 'list',
+    commands: [
+      { name: 'save', description: 'Save this conversation as a case with a note: /session-meta:save <note>' },
+      { name: 'list', description: 'Browse saved cases: /session-meta:list [query]' },
+      { name: 'remove', description: 'Remove a saved case: /session-meta:remove <id>' },
+      { name: 'sweep', description: 'Sweep saved cases and propose fixes: /session-meta:sweep [focus]' }
+    ],
+    ...toolContribution(CASE_TOOLS, 15),
+    serverMethods: caseServerMethods
+  },
+  {
     descriptor: REA_PLUGIN,
     availability: () => !reaRuntimeSupported()
       ? { state: 'unavailable', reason: `It needs Node 22.23.4 or later, 24.22.1 or later, or 26.12.1 or later; this is ${process.versions.node}.` }
       : reaLauncher() ? { state: 'ready' } : { state: 'unavailable', reason: 'The bundled REA package is not installed.', action: 'Reinstall the Harness with its optional dependencies.' }
+  },
+  {
+    descriptor: TLDRAW_PLUGIN,
+    availability: () => tldrawLauncher() ? { state: 'ready' } : { state: 'unavailable', reason: 'The bundled tldraw MCP package is not installed.', action: 'Reinstall the Harness with its optional dependencies.' }
   },
   { descriptor: VARIANT_MANAGEMENT_PLUGIN, commandPrefix: 'variant', defaultCommand: 'manage', commands: [
     { name: 'manage', rootOnly: true, description: 'Open the full-screen Variant manager: /variant:' },
@@ -208,12 +349,9 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
     commandPrefix: 'annotate',
     defaultCommand: 'open',
     commands: [
-      { name: 'open', rootOnly: true, description: 'Annotate a page or app and send it to the agent: /annotate: [url | --app <port> | --bridge]' },
-      { name: 'notes', description: 'Every saved web annotation, searchable' },
-      { name: 'submit', description: 'Send this session\'s unsent annotations with your request: /annotate:submit <request>' },
-      { name: 'clear', description: 'Resolve this session\'s unsent annotations and stop sharing them' }
+      { name: 'open', rootOnly: true, description: 'Annotate your running app live with the floating toolbar, in this conversation: /annotate: [what to change]' }
     ],
-    createWorldPart: ({ options }) => annotationsPart({ root: options.root }),
+    createWorldPart: ({ options }) => annotationsPart({ stateDir: options.stateDir, ...(options.annotations ? { live: options.annotations.live, bridge: options.annotations.bridge } : {}) }),
     serverMethods: annotationServerMethods
   },
   {

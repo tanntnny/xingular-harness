@@ -21,7 +21,11 @@ export interface RemoteSessionPort {
   sessionId: string
   /** A short title for the phone's header. */
   title(): string
-  send(text: string): Promise<{ runId: string }>
+  /**
+   * Sends a message as the next run. The context note is data that run is given, never part of the
+   * person's message text.
+   */
+  send(text: string, context?: string | null): Promise<{ runId: string }>
   /** One of the terminal controller's decision calls. */
   control(call: 'terminal.interrupt' | 'terminal.approve' | 'terminal.answer' | 'terminal.answers' | 'terminal.pending.wait', params: Record<string, unknown>): Promise<unknown>
   /** The conversation so far, as saved run events, oldest first. */

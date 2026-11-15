@@ -44,6 +44,13 @@ export interface WorldOptions {
   desktop?: false
   /** Enables the loopback extension bridge even when the host supplies its own isolated browser. */
   browserExtension?: { port?: number }
+  /** The host application's own browser for a session, or null when it has none. See `BrowserPartOptions.host`. */
+  browserHost?: BrowserPartOptions['host']
+  /** Annotate live: session service and the injected page bridge. */
+  annotations?: {
+    live: () => import('../annotations/live/service').LiveAnnotate | null
+    bridge: () => import('../annotations/bridge').NotesBridge
+  }
 }
 
 /** A family of world tools, switched as one plugin. */
@@ -67,7 +74,8 @@ export class World {
     this.browserEngine = disabled && !options.browserExtension ? null : createBrowserEngine({
       stateDir: options.stateDir,
       ...(disabled ? {} : options.browser),
-      extensionPort: options.browserExtension?.port
+      extensionPort: options.browserExtension?.port,
+      host: options.browserHost
     })
     this.parts.push(...BUILTIN_PLUGIN_REGISTRY.worldParts({ options, setting: (pluginId, key) => this.setting(pluginId, key), browserEngine: disabled ? null : this.browserEngine }).filter((part) => !(options.desktop === false && part.plugin.id === 'desktop')))
   }

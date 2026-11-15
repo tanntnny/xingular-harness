@@ -15,11 +15,11 @@ describe('the Harness titanium presentation', () => {
     expect(theme.name).toBe('harness-titanium')
     expect(theme.appearance).toBe('dark')
     const expected = {
-      accent: '#00b4ff', border: '#2a3038', success: '#00ff88', error: '#ff4757',
+      accent: '#b3b9f4', border: '#2a3038', success: '#6cb86e', error: '#ed7482',
       customMessageLabel: '#d4c090', userMessageBg: '#0f1216', toolErrorBg: '#1a0f10',
-      thinkingMax: '#d4c090', scrollbarTrack: '#2a3038', scrollbarThumb: '#9ca3b0',
+      thinkingMax: '#d4c090', scrollbarTrack: '#2a3038', scrollbarThumb: '#999999',
       selectedBg: SELECTION_COLORS.dark.background,
-      searchMatchBg: '#0082b3', searchMatchText: '#e8ecf4'
+      searchMatchBg: '#6f78c9', searchMatchText: '#e8ecf4'
     } as const
     for (const [token, color] of Object.entries(expected)) {
       expect(colorToHex(theme.colors[token as keyof typeof expected]), token).toBe(color)
@@ -34,7 +34,7 @@ describe('the Harness titanium presentation', () => {
     expect(theme.name).toBe('light')
     expect(theme.appearance).toBe('light')
     expect(Object.keys(theme.colors)).toHaveLength(56)
-    expect(colorToHex(theme.colors.accent)).toBe('#5a8080')
+    expect(colorToHex(theme.colors.accent)).toBe('#4a53b3')
     expect(colorToHex(theme.colors.selectedBg)).toBe(SELECTION_COLORS.light.background)
     expect(colorToHex(theme.colors.toolSuccessBg)).toBe('#e8f0e8')
   })

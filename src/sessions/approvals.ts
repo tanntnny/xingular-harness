@@ -7,6 +7,7 @@ import type { Bus } from '../core/bus'
 import { invalid } from '../core/errors'
 import { readJson, writeJson } from '../core/fs'
 import type { RunRecord } from './contracts'
+import { toolApprovalGroup, toolGroupGrant } from './toolGroups'
 
 /** Kinds of session with a switch: an agent's own conversations, and sessions in a project. */
 export const APPROVAL_KEYS = ['chat', 'pi'] as const
@@ -18,6 +19,8 @@ export interface ApprovalPolicy {
   globalTools: Record<string, string[]>
   /** Session id → approval targets always allowed there. */
   remembered: Record<string, string[]>
+  /** Explicit grant for outside-workspace filesystem writes across interactive profiles. */
+  outsideWorkspace?: boolean
 }
 
 /** Why a request is granted without asking. */
@@ -36,7 +39,7 @@ export interface ApprovalFacts {
 /** Why the standing choices grant this request, if they do. */
 export function decide(policy: ApprovalPolicy, key: string, sessionId: string, target: string): AutomaticReason | null {
   if (policy.auto[key]) return 'always'
-  if (policy.globalTools[key]?.includes(target)) return 'remembered'
+  if (policy.globalTools[key]?.includes(target) || policy.globalTools[key]?.includes(toolGroupGrant(toolApprovalGroup(target)))) return 'remembered'
   return policy.remembered[sessionId]?.includes(target) ? 'remembered' : null
 }
 
@@ -58,7 +61,7 @@ export class Approvals {
 
   read(): ApprovalPolicy {
     const stored = readJson<Partial<ApprovalPolicy>>(this.path) ?? {}
-    return { auto: stored.auto ?? {}, globalTools: stored.globalTools ?? {}, remembered: stored.remembered ?? {} }
+    return { auto: stored.auto ?? {}, globalTools: stored.globalTools ?? {}, remembered: stored.remembered ?? {}, ...(stored.outsideWorkspace === true ? { outsideWorkspace: true } : {}) }
   }
 
   private change(update: (policy: ApprovalPolicy) => void): ApprovalPolicy {
@@ -91,6 +94,13 @@ export class Approvals {
   setAuto(key: string, on: boolean): ApprovalPolicy {
     if (!(APPROVAL_KEYS as readonly string[]).includes(key)) throw invalid('Unknown harness.')
     return this.change((policy) => void (policy.auto[key] = on))
+  }
+
+  setOutsideWorkspace(on: boolean): ApprovalPolicy {
+    return this.change((policy) => {
+      if (on) policy.outsideWorkspace = true
+      else delete policy.outsideWorkspace
+    })
   }
 
   /** Always allow `target` for every session in this approval profile and state directory. */

@@ -11,6 +11,7 @@ written and the claim moves to checked behavior. Cite material as
 
 ## Focused notes
 
+- [Paperclip's agent-company workflows and product design](STUDY-0012-paperclip-agent-company.md) — source-based review of Paperclip's task ownership, org chart, delegation, reviews, governance, budgets, heartbeat operations, dashboard, and design principles; adoption candidates constrained by the current Xingular product boundary.
 - [Proactive autonomy and three feature directions](proactive-autonomy.md) — scheduled initiative,
   a human-readable agenda, UI repair, cleanup and product experiments; fresh
   [proactive-system evidence](autonomy-sources.md) and

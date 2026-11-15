@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { memorySecretStore } from '../accounts/secrets'
 import { createHarness, type Harness } from '../harness'
+import { attach } from '../plugins/api'
 import { saveRun } from '../sessions/runStore'
 import { commit, head, seed } from '../variant/store'
 import { rootWithProject } from '../../tests/helpers'
@@ -59,6 +60,19 @@ describe('/variant and /refine in a terminal', () => {
     expect(harness.terminals.takeRelaunch('variant-terminal')).toBeNull()
     expect(await call('terminal.variant.switch', { version: first })).toMatchObject({ switching: true, version: first })
     expect(harness.terminals.takeRelaunch('variant-terminal')).toMatchObject({ variantVersion: first })
+  })
+
+  it('refuses refinement mutations when disabled while keeping inspection available', async () => {
+    const { harness, call } = await setup()
+    await attach(harness, { id: 'variant-management' }, false)
+    for (const method of ['terminal.refine.prepare', 'terminal.refine.start', 'terminal.refine.adopt', 'terminal.refine.recoverLegacy', 'terminal.variant.restore', 'terminal.variant.tag', 'terminal.variant.untag', 'terminal.variant.revert', 'terminal.variant.switch']) {
+      await expect(call(method, { id: 'missing' })).rejects.toThrow('Variant management is disabled')
+    }
+    expect(await call('terminal.refine.list')).toEqual({ refinements: [] })
+    expect(await call('terminal.refine.library')).toEqual([])
+    await attach(harness, { id: 'variant-management' }, true)
+    await expect(call('terminal.refine.prepare')).rejects.not.toThrow('Variant management is disabled')
+    await expect(call('terminal.refine.recoverLegacy', { area: 'v', task: 'missing' })).rejects.not.toThrow('Variant management is disabled')
   })
 
   it('prepares a replay of the latest request typed here, and refuses one without a snapshot', async () => {

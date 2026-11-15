@@ -4,25 +4,29 @@ import { SessionManager, type AgentSession, type ExtensionUIContext } from '@ear
 import { CORE_COMMANDS, coreCommand } from '../../commands/registry'
 import { commandRoutes, promptCommandAvailable } from '../../commands/routes'
 import { BUILTIN_PLUGIN_REGISTRY } from '../../plugins/builtin'
+import type { Plugin } from '../../plugins/types'
 import { pluginCommandPrefix } from '../../plugins/commandPrefix'
 import { PageOverlay } from './pageOverlay'
 import { ModelPicker } from './modelPicker'
 import { TreePicker } from './treePicker'
-import type { AnnotateStart } from './pages/annotatePage'
 import { createCommandPage, type CommandPageId } from './commandPages'
 import { pageOverlayOptions } from './dialogGeometry'
+import type { SessionStatusEntry } from '../../sessions/sessionStatus'
 import { ResumeSessionsPage } from './sessionPicker'
 import type { SkillEntry } from './skillInvocation'
 import type { TerminalRuntime } from './runtime'
 import type { TerminalTrajectoryRun, TerminalTrajectorySnapshot } from '../trajectory'
 import type { TodoEntry } from '../opentui/model'
 import type { TerminalSubagentActivity } from '../subagentMonitor'
+import type { MonitorSnapshot } from '../../monitor/monitors'
 import { groupTerminalCommands, type TerminalCommandCompletion, type TerminalCommandHelpGroup } from '../commandHelp'
 import { createBuiltinPluginCommandHandlers } from './pluginCommands'
 import { TextPage } from './pages/textPage'
 import { createVariantCommands } from './variantCommands'
+import type { UpdateStatus } from '../../update/check'
+import { updateStatusText } from '../../update/cli'
+import { installUpdate } from '../../update/install'
 export type { TerminalCommandCompletion } from '../commandHelp'
-export { parseAnnotate } from './pluginCommands'
 
 export type FollowUpQueueEntry = { id: string; kind: 'steering' | 'followUp'; text: string; hasImages: boolean }
 
@@ -41,7 +45,12 @@ export interface TerminalCommandHost {
   runtime(): Pick<TerminalRuntime, 'newSession' | 'switchSession' | 'fork' | 'importFromJsonl' | 'reload' | 'navigateTree' | 'installationDeviceId' | 'permissions' | 'setFullPermission' | 'setGlobalTool' | 'snapshot' | 'interrupt'>
   /** The protected `accounts.*`, `plugins.*` and `hub.*` calls of this session, made with its control key. */
   /** Protected Harness calls made with this session's control key. */
-  control: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
+  control: <T = unknown>(method: string, params?: Record<string, unknown>, signal?: AbortSignal) => Promise<T>
+  /**
+   * Names what the running command waits for, as a status row with the time it has taken (INV-TUI-9).
+   * With `cancellable`, Esc fires the signal `work` receives; without it, Esc says the command cannot stop.
+   */
+  withStatus: <T>(label: string, work: (signal: AbortSignal) => Promise<T>, options?: { cancellable?: boolean }) => Promise<T>
   ui: ExtensionUIContext
   cwd(): string
   branch(): string | null
@@ -53,8 +62,12 @@ export interface TerminalCommandHost {
   todo(): Promise<readonly TodoEntry[]>
   showTodo(items: readonly TodoEntry[]): void
   plan(brief: string): void
+  /** Sends a person's text as a normal reply in this conversation. */
+  run(text: string): Promise<void>
   /** Runs `/goal` and returns the text to show (ADR-0072). */
   goal(argument: string): Promise<string>
+  /** Optional handler for `/super` (Super Agent mode). */
+  super?(argument: string): Promise<string>
   /** Asks a side question in its own tool-free session; empty text dismisses the one showing. */
   btw(question: string): Promise<void>
   shutdown(): void
@@ -64,10 +77,14 @@ export interface TerminalCommandHost {
   /** Opens a file in the person's editor and resolves once the editor closes. */
   editFile?(path: string): Promise<void>
   hotkeys?(): string
+  /** Shares an update check with the welcome header. */
+  updateFound?(status: UpdateStatus): void
   /** Follow `/remote-control` after it starts: the status bar, and pairing requests. */
   watchRemoteControl?(): void
   logs: { read(): Promise<string> }
   subagents(): readonly TerminalSubagentActivity[]
+  monitors?(): readonly MonitorSnapshot[]
+  stopMonitor?(monitorId: string): Promise<unknown>
   trajectory: {
     list(): Promise<TerminalTrajectoryRun[]>
     read(runId: string, afterSequence?: number): Promise<TerminalTrajectorySnapshot>
@@ -76,7 +93,7 @@ export interface TerminalCommandHost {
 
 const TERMINAL_DESCRIPTIONS: Record<string, string> = {
   skills: 'Inspect and use skills (reusable instructions); discover more',
-  connections: 'Manage MCP server connections (local or remote)',
+  mcp: 'Manage MCP servers and their tools',
   plugins: 'Manage plugin bundles, packages, trust and settings',
   marketplace: 'Browse Marketplace and manage catalog installs'
 }
@@ -112,10 +129,45 @@ export function createTerminalCommands(host: TerminalCommandHost) {
     if (!session.settingsManager.getEnableSkillCommands()) return []
     return session.resourceLoader.getSkills().skills.map((skill) => ({ name: skill.name, description: skill.description }))
   }
+  let builtinPlugins: Plugin[] | undefined
+  let superModeActive = false
+  let pluginRefreshAt = 0
+  const refreshBuiltinPlugins = (): void => {
+    if (Date.now() - pluginRefreshAt < 1_000) return
+    pluginRefreshAt = Date.now()
+    void host.control<Plugin[]>('plugins.list').then(plugins => {
+      builtinPlugins = plugins
+      host.changed()
+    }).catch(() => { builtinPlugins = undefined; host.changed() })
+  }
+  const builtinCommandEnabled = (command: { pluginId: string; name: string }): boolean => {
+    const contribution = builtinPlugins?.find(plugin => plugin.id === command.pluginId)?.contributions.find(item => item.kind === 'command' && item.name === command.name)
+    return command.pluginId === 'variant-management' ? contribution?.state === 'on' : contribution?.state !== 'off'
+  }
+  const requireVariantManagement = async (): Promise<void> => {
+    builtinPlugins = await host.control<Plugin[]>('plugins.list')
+    const manage = { pluginId: 'variant-management', name: 'manage' }
+    if (!builtinCommandEnabled(manage)) throw new Error('Variant management is disabled or unavailable.')
+  }
+  const guardedVariantControl: typeof host.control = async (method, params) => {
+    if (['terminal.variant.switch', 'terminal.variant.restore', 'terminal.variant.tag', 'terminal.variant.untag', 'terminal.variant.revert', 'terminal.refine.prepare', 'terminal.refine.start', 'terminal.refine.adopt', 'terminal.refine.recoverLegacy'].includes(method)) await requireVariantManagement()
+    return host.control(method, params)
+  }
+  const showText = async (title: string, text: string): Promise<void> => {
+    await host.ui.custom<void>((tui, _theme, _keys, done) => {
+      const page = new TextPage(title, text, host.changed)
+      return new PageOverlay({ page, tui, theme: () => host.ui.theme, close: () => done(undefined), changed: host.changed })
+    }, { overlay: true, overlayOptions: pageOverlayOptions('fullscreen') })
+  }
 
-  async function openPage(id: CommandPageId, options: { runId?: string; url?: string; annotate?: AnnotateStart; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; contextTab?: 'details' | 'request' | 'growth' } = {}) {
+  async function openPage(id: CommandPageId, options: { runId?: string; url?: string; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; contextTab?: 'details' | 'request' | 'growth'; caseQuery?: string } = {}) {
     let close = () => {}
-    const page = createCommandPage(host, id, { ...options, close: () => close(), navigate: (target, runId) => { close(); setTimeout(() => void openPage(target, { runId }), 0) } })
+    const page = createCommandPage(host, id, {
+      ...options,
+      showText,
+      ...(id === 'variant' ? { variant: { manageVersions: () => variantCommands.variant(''), compareVersions: (from, to) => variantCommands.variant(`diff ${from} ${to}`), refine: argument => variantCommands.refine(argument), showText } } : {}),
+      close: () => close(), navigate: (target, runId) => { close(); setTimeout(() => void openPage(target, { runId }), 0) }
+    })
     await host.ui.custom<void>((tui, _theme, _keys, done) => {
       close = () => done(undefined)
       return new PageOverlay({ page, tui, theme: () => host.ui.theme, close, changed: host.changed })
@@ -123,19 +175,11 @@ export function createTerminalCommands(host: TerminalCommandHost) {
   }
 
   const variantCommands = createVariantCommands({
-    session: () => host.session(),
-    control: host.control,
-    ui: host.ui,
-    shutdown: () => host.shutdown(),
-    showText: async (title, text) => {
-      await host.ui.custom<void>((tui, _theme, _keys, done) => {
-        const page = new TextPage(title, text, host.changed)
-        return new PageOverlay({ page, tui, theme: () => host.ui.theme, close: () => done(undefined), changed: host.changed })
-      }, { overlay: true, overlayOptions: pageOverlayOptions('fullscreen') })
-    }
+    session: () => host.session(), control: guardedVariantControl, withStatus: (label, work) => host.withStatus(label, work), ui: host.ui,
+    shutdown: () => host.shutdown(), showText
   })
 
-  const pluginHandlers = createBuiltinPluginCommandHandlers(host, openPage)
+  const pluginHandlers = createBuiltinPluginCommandHandlers(host, openPage, variantCommands)
   const pluginCommands = BUILTIN_PLUGIN_REGISTRY.commands()
   const builtinPrefixes = new Map(pluginCommands.map(command => [command.prefix, command.pluginId]))
   const prefixCache = new WeakMap<object, string>()
@@ -161,6 +205,12 @@ export function createTerminalCommands(host: TerminalCommandHost) {
 
   const runBuiltinPluginCommand = async (command: typeof pluginCommands[number], argument: string) => {
     try {
+      if (command.pluginId === 'variant-management') builtinPlugins = await host.control<Plugin[]>('plugins.list')
+      // Annotate live switches itself on when typed (pluginCommands.ts); every other plugin stays off until enabled.
+      if (command.pluginId !== 'annotations' && !builtinCommandEnabled(command)) {
+        host.ui.notify('The Variant plugin is disabled. Enable it in /plugins and reopen the terminal to use its commands.', 'info')
+        return
+      }
       const handler = pluginHandlers.get(`${command.pluginId}:${command.name}`)
       if (!handler) throw new Error(`No terminal handler for built-in plugin command ${command.pluginId}:${command.name}.`)
       await handler(argument)
@@ -228,17 +278,18 @@ export function createTerminalCommands(host: TerminalCommandHost) {
   }
 
   const completions = (): TerminalCommandCompletion[] => {
+    refreshBuiltinPlugins()
     const session = host.session()
     const prompts = session.resourceLoader.getPrompts().prompts
     const commands = new Map(BUILTINS.map(command => [command.name, command]))
     for (const command of pluginCommands) {
-      if (command.rootOnly) continue
+      if (command.rootOnly || !builtinCommandEnabled(command)) continue
       const invocation = `${command.prefix}:${command.name}`
       commands.set(invocation, { name: invocation, description: command.description, group: 'Plugins' })
     }
     for (const module of BUILTIN_PLUGIN_REGISTRY.modules) {
       const defaultCommand = module.defaultCommand && BUILTIN_PLUGIN_REGISTRY.defaultCommand(module.commandPrefix ?? module.descriptor.id)
-      if (defaultCommand) {
+      if (defaultCommand && builtinCommandEnabled(defaultCommand)) {
         const invocation = `${defaultCommand.prefix}:`
         commands.set(invocation, { name: invocation, description: defaultCommand.description, group: 'Plugins' })
       }
@@ -284,6 +335,52 @@ export function createTerminalCommands(host: TerminalCommandHost) {
           break
         }
         case 'goal': host.ui.notify(await host.goal(argument), 'info'); break
+        case 'super': {
+          if (host.super) {
+            host.ui.notify(await host.super(argument), 'info')
+            break
+          }
+          const lower = argument.toLowerCase()
+          if (!argument || lower === 'toggle' || lower === 'on' || lower === 'off') {
+            superModeActive = lower === 'on' ? true : lower === 'off' ? false : !superModeActive
+            host.ui.setStatus('super', superModeActive ? 'super' : undefined)
+            notify(superModeActive
+              ? 'Super Agent mode enabled: heavy tasks delegate to non-blocking background subagents.'
+              : 'Super Agent mode disabled.')
+            break
+          }
+          superModeActive = true
+          host.ui.setStatus('super', 'super')
+          await host.run(`[Super Agent Mode: Stay responsive in the main session and delegate heavy multi-step work via spawn_subagent with background: true.]\n\n${argument}`)
+          break
+        }
+        case 'preset': {
+          const choices = [
+            { id: 'code', label: 'Code — Software engineering, local repo & shell' },
+            { id: 'workbench', label: 'Workbench — Local files, research, documents & software' },
+            { id: 'chat', label: 'Chat — Everyday Q&A, research & interactive OpenUI cards' }
+          ]
+          let target = argument.toLowerCase()
+          if (!target) {
+            const state = await host.control<{ preset?: string }>('terminal.preset.state').catch(() => ({ preset: 'code' }))
+            const picked = await choose(`Preset (current: ${state.preset ?? 'code'})`, choices, item => item.label)
+            if (!picked) break
+            target = picked.id
+          }
+          if (!['chat', 'workbench', 'code'].includes(target)) {
+            throw new Error('Use /preset chat, /preset workbench, or /preset code.')
+          }
+          const result = await host.withStatus(`Switching preset to ${target}…`, () =>
+            host.control<{ preset: string; switching: boolean }>('terminal.preset.switch', { preset: target })
+          )
+          if (!result.switching) {
+            notify(`Already using the ${target} preset.`)
+            break
+          }
+          notify(`Switching to the ${target} preset…`)
+          host.shutdown()
+          break
+        }
         case 'quit': host.shutdown(); break
         case 'btw': await host.btw(argument); break
         case 'stop': {
@@ -291,24 +388,32 @@ export function createTerminalCommands(host: TerminalCommandHost) {
           await host.runtime().interrupt()
           break
         }
-        case 'new': await host.runtime().newSession(); break
+        case 'new': await host.withStatus('Starting a new conversation…', () => host.runtime().newSession()); break
         case 'session': {
           let path = argument
+          let status: SessionStatusEntry | undefined
           if (!path) {
-            const selected = await host.ui.custom<string | undefined>((tui, _theme, _keys, done) => {
+            const selected = await host.ui.custom<{ path: string; status?: SessionStatusEntry } | undefined>((tui, _theme, _keys, done) => {
               const page = new ResumeSessionsPage({
                 theme: () => host.ui.theme,
                 cwd: () => host.cwd(),
                 branch: () => host.branch(),
                 listSessions: signal => SessionManager.list(host.cwd(), host.sessionDirectory(), undefined, signal),
-                select: done,
+                statuses: async (nativeSessionIds, signal) => {
+                  const reply = await host.control<{ sessions: SessionStatusEntry[] }>('terminal.sessions.status', { nativeSessionIds, sessionDir: host.sessionDirectory() })
+                  return signal.aborted ? [] : reply.sessions
+                },
+                pause: async entry => { if (entry.sessionId) await host.control('terminal.sessions.pause', { sessionId: entry.sessionId }) },
+                end: async entry => { if (entry.sessionId) await host.control('terminal.sessions.end', { sessionId: entry.sessionId }) },
+                select: (selectedPath, selectedStatus) => done({ path: selectedPath, ...(selectedStatus ? { status: selectedStatus } : {}) }),
                 cancel: () => done(undefined),
                 changed: host.changed
               })
               return new PageOverlay({ page, tui, theme: () => host.ui.theme, close: () => done(undefined), changed: host.changed })
             }, { overlay: true, overlayOptions: pageOverlayOptions('fullscreen') })
             if (!selected) break
-            path = selected
+            path = selected.path
+            status = selected.status
           }
           // A conversation by its file, or by the session id its runs record (ADR-0083).
           const target = sessionFileFor(path, host.cwd(), host.sessionDirectory())
@@ -316,13 +421,17 @@ export function createTerminalCommands(host: TerminalCommandHost) {
           if (within === '..' || within.startsWith('../') || within.startsWith('..\\') || isAbsolute(within)) {
             throw new Error('Resume sessions from this account history folder.')
           }
-          await host.runtime().switchSession(target)
+          await host.withStatus('Opening the conversation…', () => host.runtime().switchSession(target))
+          // The history already holds the interrupted turn; the next message carries on from it.
+          if (status?.resumable && (status.status === 'paused' || status.status === 'interrupted')) {
+            host.ui.notify(`Reopened a ${status.status} reply. Send a message such as "continue" to pick it up.`, 'info')
+          }
           break
         }
         case 'fork': {
           const message = await choose('Fork before message', session.getUserMessagesForForking(), (item, index) => `${index + 1}. ${item.text.replace(/\s+/g, ' ').slice(0, 160)}`)
           if (message) {
-            const result = await host.runtime().fork(message.entryId)
+            const result = await host.withStatus('Forking the conversation…', () => host.runtime().fork(message.entryId))
             if (!result.cancelled && result.selectedText) host.setEditorText(result.selectedText)
           }
           break
@@ -330,7 +439,7 @@ export function createTerminalCommands(host: TerminalCommandHost) {
         case 'clone': {
           const leaf = session.sessionManager.getLeafId()
           if (!leaf) throw new Error('Nothing to clone yet')
-          const result = await host.runtime().fork(leaf, { position: 'at' })
+          const result = await host.withStatus('Cloning the conversation…', () => host.runtime().fork(leaf, { position: 'at' }))
           if (!result.cancelled) { host.setEditorText(''); notify('Cloned to new session') }
           break
         }
@@ -348,7 +457,7 @@ export function createTerminalCommands(host: TerminalCommandHost) {
           }), { overlay: true, overlayOptions: pageOverlayOptions() })
           if (selected && selected !== session.sessionManager.getLeafId()) {
             const summarize = await host.ui.confirm('Navigate session', 'Summarize the abandoned branch before navigating?')
-            const result = await host.runtime().navigateTree(selected, { summarize })
+            const result = await host.withStatus(summarize ? 'Summarizing the abandoned branch…' : 'Moving to that point…', () => host.runtime().navigateTree(selected, { summarize }))
             if (!result.cancelled && result.editorText) host.setEditorText(result.editorText)
           }
           break
@@ -395,18 +504,18 @@ export function createTerminalCommands(host: TerminalCommandHost) {
           break
         }
         case 'subagents': await openPage('subagents'); break
+        case 'monitors': await openPage('monitors'); break
+        case 'files': await openPage('files'); break
         case 'agents': await openPage('agents'); break
         case 'permissions': await openPage('permissions'); break
         case 'accounts': await openPage('accounts'); break
         case 'harness': await openPage('harness'); break
         case 'skills': await openPage('skills'); break
-        case 'connections': await openPage('connections'); break
+        case 'mcp': await openPage('connections'); break
         case 'tools': await openPage('tools'); break
         case 'plugins': await openPage('plugins'); break
         case 'marketplace': await openPage('hub'); break
-        case 'components': await openPage('components'); break
-        case 'variant': await variantCommands.variant(argument); break
-        case 'refine': await variantCommands.refine(argument); break
+        case 'prompt': await openPage('prompt'); break
         case 'name': {
           const name = argument || await host.ui.input('Session name', session.sessionName)
           if (name !== undefined) session.setSessionName(name)
@@ -416,19 +525,32 @@ export function createTerminalCommands(host: TerminalCommandHost) {
         case 'context': await openPage('context', { contextTab: argument === 'growth' ? 'growth' : argument === 'request' ? 'request' : 'details' }); break
         case 'remote-control': {
           const choice = argument.toLowerCase()
+          if (choice === 'local' || choice.startsWith('local ')) {
+            if (choice === 'local') {
+              const grant = await host.control<{ id: string; token: string; url: string }>('terminal.sessionShare.grant')
+              await host.copyText(JSON.stringify(grant))
+              notify(`Session share credentials copied. Stop with /rc local stop ${grant.id}`)
+            } else {
+              const match = /^local\s+stop\s+([a-f0-9]{32})$/.exec(choice)
+              if (!match) throw new Error('Use /rc local or /rc local stop <id>.')
+              const result = await host.control<{ stopped: boolean }>('terminal.sessionShare.stop', { id: match[1] })
+              notify(result.stopped ? 'Session share stopped.' : 'Session share not found.')
+            }
+            break
+          }
           if (choice === 'off' || choice === 'stop') {
-            await host.control('terminal.remoteControl.stop')
+            await host.withStatus('Stopping remote control…', () => host.control('terminal.remoteControl.stop'))
             notify('Remote control stopped.')
             break
           }
           if (choice && !['tailscale', 'lan', 'wifi', 'wi-fi'].includes(choice)) throw new Error('Use /remote-control, /remote-control off, /remote-control tailscale or /remote-control lan.')
-          await host.control('terminal.remoteControl.start', { interface: choice === 'tailscale' ? 'tailscale' : choice ? 'lan' : 'auto' })
+          await host.withStatus('Starting remote control…', () => host.control('terminal.remoteControl.start', { interface: choice === 'tailscale' ? 'tailscale' : choice ? 'lan' : 'auto' }))
           host.watchRemoteControl?.()
           await openPage('remote-control')
           break
         }
         case 'compact': await session.compact(argument || undefined); break
-        case 'reload': await host.runtime().reload(); notify('Trusted resources reloaded'); break
+        case 'reload': await host.withStatus('Reloading plugins, skills and connections…', () => host.runtime().reload()); notify('Trusted resources reloaded'); break
         case 'copy': {
           const response = session.getLastAssistantText()
           if (!response) throw new Error('No assistant response to copy yet')
@@ -440,10 +562,22 @@ export function createTerminalCommands(host: TerminalCommandHost) {
           const output = argument || await host.ui.input('Export path (.html or .jsonl)', 'session.html')
           if (!output) break
           const path = resolve(host.cwd(), output)
-          notify(`Exported to ${path.endsWith('.jsonl') ? session.exportToJsonl(path) : await session.exportToHtml(path, { themeName: host.ui.theme.name })}`)
+          notify(`Exported to ${path.endsWith('.jsonl') ? session.exportToJsonl(path) : await host.withStatus('Exporting the conversation…', () => session.exportToHtml(path, { themeName: host.ui.theme.name }))}`)
           break
         }
         case 'hotkeys': notify(host.hotkeys?.() ?? 'Keyboard bindings are managed by the terminal application.'); break
+        case 'update': {
+          const status = await host.withStatus('Checking for updates…', signal => host.control<UpdateStatus>('terminal.update.status', { fresh: true }, signal), { cancellable: true })
+          host.updateFound?.(status)
+          if (status.state !== 'available' || argument === 'check') { host.ui.notify(updateStatusText(status), status.state === 'unknown' ? 'warning' : 'info'); break }
+          if (!await host.ui.confirm('Update available', `Install Xingular Harness ${status.latest} with npm? (You have ${status.current}.)\n\nRuns: npm install -g @xingular/harness@${status.latest}`)) { notify('Nothing was installed.'); break }
+          host.refresh()
+          const result = await host.withStatus(`Installing ${status.latest} with npm…`, signal => installUpdate(status, { signal }), { cancellable: true })
+          if (result.ok) notify(`Installed ${result.version}. Quit and reopen xagent to use it.`)
+          else if (result.output.startsWith('Cancelled')) notify('Update cancelled. Nothing was changed by this terminal; npm may have left a partial install, so run /update again.')
+          else host.ui.notify(`npm could not install the update${result.output ? `: ${result.output.split('\n').slice(-3).join(' ')}` : ''}. Try by hand: npm install -g @xingular/harness@${status.latest}`, 'error')
+          break
+        }
       }
       host.refresh()
     } catch (error) { host.ui.notify(error instanceof Error ? error.message : String(error), 'error') }

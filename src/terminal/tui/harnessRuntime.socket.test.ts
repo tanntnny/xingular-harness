@@ -73,6 +73,22 @@ async function setup(): Promise<{ harness: Harness; runtime: TerminalRuntime; fa
 }
 
 describe('the terminal frontend as a client of the harness', () => {
+  it('saves, lists, reads and removes a case through the terminal socket', async () => {
+    const { runtime, faux, events } = await setup()
+    faux.script([faux.says('finished answer')])
+    await runtime.submit('a conversation to save')
+    await until(() => events.some(event => event.type === 'agent_settled') && runtime.session.isIdle, 'the settled reply')
+    const { controlCall } = await import('../control')
+    const saved = await controlCall<{ case: { id: string; runs: unknown[] } }>('terminal.cases.save', { sessionId: 'client-sdk', nativeSessionId: runtime.session.sessionId, note: 'A case note' })
+    expect(saved.case.runs).toHaveLength(1)
+    const cases = await controlCall<Array<{ id: string }>>('terminal.cases.list')
+    expect(cases.map(entry => entry.id)).toContain(saved.case.id)
+    const read = await controlCall<{ transcript: string }>('terminal.cases.read', { id: saved.case.id })
+    expect(read.transcript).toContain('finished answer')
+    await controlCall('terminal.cases.remove', { id: saved.case.id })
+    expect(await controlCall('terminal.cases.list')).toEqual([])
+  })
+
   it('sends turns to a live harness session and mirrors its transcript, one native session for both turns', async () => {
     const { harness, runtime, faux, events } = await setup()
     faux.script([faux.says('first answer'), faux.says('second answer')])
@@ -273,13 +289,18 @@ describe('the terminal frontend as a client of the harness', () => {
     vi.stubEnv('XINGULAR_COMPLETION_CHECK', 'off')
     const { harness, runtime, faux, events } = await setup()
     faux.script([faux.calls(['update_goal', { status: 'complete' }]), faux.says('The goal is met.')])
-    const { GOAL_CUSTOM_TYPE } = await import('../../sessions/goal')
     runtime.goal.set('Make the build green', { rounds: 3 })
-    await runtime.session.sendCustomMessage({ customType: GOAL_CUSTOM_TYPE, content: 'start', display: false } as never, { triggerTurn: true } as never)
+    await runtime.startGoal('Make the build green')
     await until(() => events.some((event) => event.type === 'agent_settled') && runtime.session.isIdle, 'the goal run to settle')
     await until(() => runtime.goal.get()?.status === 'complete', 'the goal state from the harness')
     const runId = harness.sessions.liveSessions()[0].lastRunId
     expect(loadRun(harness.env.root, runId).goalMode).toMatchObject({ objective: 'Make the build green', status: 'complete', limits: { rounds: 3 } })
+    // The person's message is the objective; the harness's goal prompt is a hidden message in the branch.
+    const messages = (runtime.session.sessionManager.getBranch() as Array<{ type?: string; message?: { role?: string; content?: unknown } }>)
+      .filter((entry) => entry.type === 'message')
+      .map((entry) => entry.message!)
+    const userText = (content: unknown): string => typeof content === 'string' ? content : (content as Array<{ text?: string }>).map((block) => block.text ?? '').join('')
+    expect(messages.filter((message) => message.role === 'user').map((message) => userText(message.content))).toEqual(['Make the build green'])
   })
 
   it('starts a new conversation when /new comes as soon as the run record settles', async () => {

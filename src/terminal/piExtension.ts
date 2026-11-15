@@ -260,6 +260,14 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
   if (slicePolicy.enabled) workSliceGuard({
     policy: slicePolicy,
     state: sliceState,
+    refreshPolicy: async () => {
+      try {
+        const settings = await controlCall<{ maxCompactions: number }>('terminal.workSlice.settings.get')
+        slicePolicy.maxCompactions = parseWorkSlice(undefined, { maxCompactions: settings.maxCompactions }).maxCompactions
+      } catch {
+        // Keep the last valid setting if the terminal control channel is unavailable.
+      }
+    },
     onRefuse: (event, reason) => { pendingRefusals.push(terminalCall('refusal', { toolCallId: event.toolCallId, name: event.toolName, code: 'work_slice', reason: reason.slice(0, 2_000) }).catch(() => {})) }
   })(pi)
 
@@ -289,12 +297,14 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
         if (gap > 0) await pause(gap, mine.signal)
         if (mine.signal.aborted || !context) break
         try {
-          const { command } = await terminalCall<{ command: { type: string; text?: string } | null }>('poll', { waitMs: POLL_WAIT_MS }, POLL_WAIT_MS + 10_000, mine.signal)
+          const { command } = await terminalCall<{ command: { type: string; text?: string; context?: string } | null }>('poll', { waitMs: POLL_WAIT_MS }, POLL_WAIT_MS + 10_000, mine.signal)
           last = Date.now()
           if (mine.signal.aborted) break
           if (command?.type === 'interrupt') context?.abort()
           else if (command?.type === 'send') {
             if (context?.ui.getEditorText().trim()) throw new Error('The terminal contains a user draft.')
+            // A context note is saved hidden before the request, so it never joins the person's message.
+            if (command.context) pi.sendMessage({ customType: 'xingular-preamble', content: command.context, display: false, details: {} }, { triggerTurn: false })
             // Pi 1.2 needs deliverAs while a run is busy; a message sent then waits for that run to finish.
             pi.sendUserMessage(command.text!, context?.isIdle() === false ? { deliverAs: 'followUp' } : undefined)
           }

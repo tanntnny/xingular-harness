@@ -14,6 +14,25 @@ export const LIVE_IDLE_MS = 30 * 60_000
 /** Follow-up messages one live session may hold. */
 export const MAX_FOLLOW_UPS = 20
 const MAX_FOLLOW_UP_CHARS = 100_000
+/** Characters a client may attach as the context note of one follow-up. */
+export const MAX_FOLLOW_UP_CONTEXT_CHARS = 8_000
+
+/**
+ * The context note a client attached to a follow-up: data its run is given, never the person's own
+ * words. Null when none was supplied; an empty note carries nothing.
+ */
+export function followUpContext(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') throw new HarnessError('invalid_request', 'A follow-up context must be text.')
+  if (value.length > MAX_FOLLOW_UP_CONTEXT_CHARS) throw new HarnessError('invalid_request', `A follow-up context holds at most ${MAX_FOLLOW_UP_CONTEXT_CHARS} characters.`)
+  return value.trim() || null
+}
+
+/** One queued message and the note its sender attached to it. */
+interface FollowUp {
+  text: string
+  context: string | null
+}
 
 export interface LiveSessionStatus {
   sessionId: string
@@ -40,7 +59,8 @@ interface Entry {
   runs: number
   openedAt: string
   idleSince: string | null
-  followUps: string[]
+  /** Messages waiting for the active run to settle, oldest first, each with the context its sender attached. */
+  followUps: FollowUp[]
   closeWhenIdle: boolean
   timer: ReturnType<typeof setTimeout> | null
 }
@@ -49,8 +69,8 @@ export interface LiveSessionsOptions {
   idleMs?: number
   /** Reads a settled run, to decide whether its queued follow-ups go now. */
   record(runId: string): RunRecord | null
-  /** Starts a follow-up as the next run of the session. */
-  followUp(sessionId: string, lastRunId: string, text: string): Promise<void>
+  /** Starts a follow-up as the next run of the session, with the context note its sender attached. */
+  followUp(sessionId: string, lastRunId: string, text: string, context: string | null): Promise<void>
   log?(message: string): void
 }
 
@@ -76,7 +96,7 @@ export class LiveSessions {
   private readonly watchers = new Map<string, Set<(event: unknown) => void>>()
   private readonly unsubscribers = new Map<Entry, () => void>()
   /** Follow-ups of a session closed at a pin change, handed to the session that replaces it. */
-  private readonly parked = new Map<string, string[]>()
+  private readonly parked = new Map<string, FollowUp[]>()
   private readonly idleMs: number
   private readonly endListeners = new Set<(sessionId: string) => void>()
 
@@ -178,10 +198,10 @@ export class LiveSessions {
     const dispatch = record && record.terminalReason !== 'slice_complete'
       && (record.status === 'completed' || (record.status === 'interrupted' && record.terminalCode === 'user_abort'))
     if (!dispatch) return
-    const text = entry.followUps.shift()!
-    void this.options.followUp(sessionId, runId, text).catch((error) => {
-      // The message is not lost: it goes back to the front of the queue.
-      entry.followUps.unshift(text)
+    const next = entry.followUps.shift()!
+    void this.options.followUp(sessionId, runId, next.text, next.context).catch((error) => {
+      // The message is not lost: it goes back to the front of the queue, with its context.
+      entry.followUps.unshift(next)
       this.options.log?.(`a follow-up did not start: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
@@ -210,22 +230,23 @@ export class LiveSessions {
 
   /**
    * Queues a message for after the active run, or reports that the session is idle so the caller
-   * starts it now.
+   * starts it now. The message keeps the context note its sender attached, in queue order.
    */
-  queue(sessionId: string, text: string): { queued: number } | { idle: true; lastRunId: string } {
+  queue(sessionId: string, text: string, context?: string | null): { queued: number } | { idle: true; lastRunId: string } {
     const entry = this.entries.get(sessionId)
     if (!entry) throw new HarnessError('not_found', 'This session has no live session. Start a run with live: true first.')
     if (!text.trim() || text.length > MAX_FOLLOW_UP_CHARS) throw new HarnessError('invalid_request', `A follow-up needs text of at most ${MAX_FOLLOW_UP_CHARS} characters.`)
+    const note = followUpContext(context)
     if (!entry.activeRunId) return { idle: true, lastRunId: entry.lastRunId }
     if (entry.followUps.length >= MAX_FOLLOW_UPS) throw new HarnessError('invalid_request', `A session holds at most ${MAX_FOLLOW_UPS} follow-up messages.`)
-    entry.followUps.push(text)
+    entry.followUps.push({ text, context: note })
     return { queued: entry.followUps.length }
   }
 
-  /** Drops the queued follow-ups and returns them, oldest first. */
+  /** Drops the queued follow-ups and returns their text, oldest first. */
   clearQueue(sessionId: string): string[] {
     const entry = this.entries.get(sessionId)
-    return entry ? entry.followUps.splice(0) : []
+    return entry ? entry.followUps.splice(0).map((item) => item.text) : []
   }
 
   /**
@@ -283,7 +304,7 @@ export class LiveSessions {
       runs: entry.runs,
       openedAt: entry.openedAt,
       idleSince: entry.idleSince,
-      followUps: [...entry.followUps]
+      followUps: entry.followUps.map((item) => item.text)
     }
   }
 

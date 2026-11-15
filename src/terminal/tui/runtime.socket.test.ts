@@ -51,7 +51,39 @@ async function setup(input: Partial<TerminalPrepareInput> = {}, packagePrompts =
   return { harness, runtime, ui, account, notify }
 }
 
+/** A Pi message's text, whether it is a string or blocks. */
+const messageText = (content: unknown): string => typeof content === 'string' ? content : (content as Array<{ text?: string }>).map((block) => block.text ?? '').join('')
+
+/** The messages of a session branch, in order; a custom message is a message of its own there. */
+interface BranchMessage { role: string; content: unknown; display?: boolean; customType?: string }
+const branchMessages = (runtime: { session: { sessionManager: { getBranch(): unknown } } }) =>
+  (runtime.session.sessionManager.getBranch() as Array<{ type?: string; message?: { role?: string; content?: unknown; display?: boolean }; customType?: string; content?: unknown; display?: boolean }>)
+    .flatMap((entry): BranchMessage[] => {
+      if (entry.type === 'message') return [{ role: entry.message?.role ?? 'unknown', content: entry.message?.content, display: entry.message?.display }]
+      if (entry.type === 'custom_message') return [{ role: 'custom', content: entry.content, display: entry.display, customType: entry.customType }]
+      return []
+    })
+
 describe('a native SDK runtime on the actual Harness terminal socket', () => {
+  it('starts a goal with the objective as the message and the harness goal prompt hidden', async () => {
+    vi.stubEnv('XINGULAR_COMPLETION_CHECK', 'off')
+    const { runtime } = await setup()
+    const ai = await import('@earendil-works/pi-ai')
+    const faux = ai.fauxProvider()
+    runtime.services.modelRuntime.registerNativeProvider(faux.provider)
+    await runtime.session.setModel(faux.getModel())
+    faux.setResponses([ai.fauxAssistantMessage(ai.fauxToolCall('update_goal', { status: 'complete' }), { stopReason: 'toolUse' }), ai.fauxAssistantMessage('Done')])
+    runtime.goal.set('Make the build green', { rounds: 3 })
+    await runtime.startGoal('Make the build green')
+    await runtime.session.waitForIdle()
+    const messages = branchMessages(runtime)
+    expect(messages.filter((message) => message.role === 'user').map((message) => messageText(message.content))).toEqual(['Make the build green'])
+    const note = messages.find((message) => message.role === 'custom' && messageText(message.content).includes('Continue working toward the active thread goal.'))
+    expect(note?.display).toBe(false)
+    expect(note?.customType).toBe('xingular-goal')
+    expect(messageText(note?.content)).toContain('User set the goal: "Make the build green"')
+  })
+
   it('resolves model-tool current against each active run and not after settlement', async () => {
     const { harness } = await setup()
     const connection = connectionFromEnv()
@@ -83,9 +115,20 @@ describe('a native SDK runtime on the actual Harness terminal socket', () => {
     faux.setResponses([ai.fauxAssistantMessage('Done'), ai.fauxAssistantMessage('Done')])
     await runtime.session.prompt('/xdiag:')
     await runtime.session.prompt('/xdiag: item')
-    const branch = JSON.stringify(runtime.session.sessionManager.getBranch())
+    const entries = runtime.session.sessionManager.getBranch() as Array<{ type?: string; message?: { role?: string; content?: unknown; display?: boolean } }>
+    const branch = JSON.stringify(entries)
     expect(branch).toContain('Diagnose current-session')
     expect(branch).toContain('Diagnose item')
+    // The person's message is the command they typed; Pi's expansion is a hidden note (ADR-0089).
+    const messages = branchMessages(runtime)
+    expect(messages.filter((message) => message.role === 'user').map((message) => messageText(message.content))).toEqual(['/xdiag:', '/xdiag: item'])
+    const notes = messages.filter((message) => message.role === 'custom')
+    expect(notes).toHaveLength(2)
+    expect(notes.map((note) => note.display)).toEqual([false, false])
+    expect(notes.map((note) => messageText(note.content))).toEqual([
+      expect.stringContaining('Expanded from /xdiag::\n\nDiagnose current-session'),
+      expect.stringContaining('Expanded from /xdiag: item:\n\nDiagnose item')
+    ])
     await runtime.reload()
     expect(names()).toEqual(expect.arrayContaining(['xdiag:', 'xdiag:sweep']))
   })
@@ -419,6 +462,30 @@ describe('a native SDK runtime on the actual Harness terminal socket', () => {
     await terminalCall('begin', { text: 'Next parent run' })
     const next = await controlCall<{ children: Array<{ relation: string; goal: string }> }>('terminal.subagents.monitor')
     expect(next.children).toEqual([expect.objectContaining({ relation: 'main', goal: 'Next parent run' })])
+    await terminalCall('settled', { aborted: true })
+  })
+
+  it('serves active background monitors and stops them on terminal.monitors.stop', async () => {
+    const { harness } = await setup()
+    await terminalCall('begin', { text: 'Monitor parent' })
+    const parentId = harness.runs.activeForSession('offline-sdk')!.runId
+
+    const host = {
+      runId: parentId,
+      emit: vi.fn(),
+      exec: vi.fn(async (_cmd, _scope, options) => new Promise<{ exitCode: number | null }>((resolve) => {
+        options.signal.addEventListener('abort', () => resolve({ exitCode: null }), { once: true })
+      })),
+      approveOutside: vi.fn(async () => true)
+    }
+    const started = await harness.monitors.start(host, { title: 'Vite server', command: 'npm run dev' })
+
+    const list = await controlCall<{ monitors: Array<{ monitorId: string; title: string; status: string }> }>('terminal.monitors.list')
+    expect(list.monitors).toEqual([expect.objectContaining({ monitorId: started.monitorId, title: 'Vite server', status: 'running' })])
+
+    const stopped = await controlCall<{ monitorId: string; status: string }>('terminal.monitors.stop', { monitorId: started.monitorId })
+    expect(stopped).toMatchObject({ monitorId: started.monitorId, status: 'ended' })
+
     await terminalCall('settled', { aborted: true })
   })
 

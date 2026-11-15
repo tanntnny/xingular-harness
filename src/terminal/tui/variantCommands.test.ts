@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { lineDiff, parseRefineArguments, renderDiffs } from './variantCommands'
 
-describe('/refine arguments', () => {
+describe('/variant:refine arguments', () => {
   it('reads leading options and keeps the rest as guidance', () => {
     expect(parseRefineArguments('--k 2 --mode sequential --model a/b --executor-model c/d how it verifies edits')).toEqual({ k: 2, mode: 'sequential', improverModel: 'a/b', executorModel: 'c/d', guidance: 'how it verifies edits' })
     expect(parseRefineArguments('"why it skips --k flags"')).toEqual({ guidance: 'why it skips --k flags' })

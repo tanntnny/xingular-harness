@@ -36,6 +36,17 @@ export function onlyWaitingForChildren(runningToolNames: readonly string[]): boo
 
 /** The tools that block a reply until its children settle. */
 export const CHILD_WAIT_TOOLS: ReadonlySet<string> = new Set(['wait_subagents', 'spawn_subagent'])
+/** The tools that park a reply on a background command (ADR-0097). */
+export const MONITOR_WAIT_TOOLS: ReadonlySet<string> = new Set(['monitor', 'monitor_wait'])
+/** How long past its deadline a parked wait still pauses the stall watch; it never pauses it for ever. */
+export const MONITOR_STALL_GRACE_MS = 5 * 60_000
+
+/** Whether every tool still running is a wait on a monitor whose own deadline has not passed (plus a grace). */
+export function waitingOnMonitors(now: number, runningToolNames: readonly string[], deadlines: readonly number[]): boolean {
+  if (!runningToolNames.length || !runningToolNames.every((name) => MONITOR_WAIT_TOOLS.has(name))) return false
+  return deadlines.some((deadline) => now < deadline + MONITOR_STALL_GRACE_MS)
+}
+
 /** How long a child may stay unsettled after it was told to stop before its parent's own watch resumes. */
 export const CHILD_STOP_GRACE_MS = 5 * 60_000
 

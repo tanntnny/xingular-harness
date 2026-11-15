@@ -1,3 +1,4 @@
+import { outsideSearchBox } from './search'
 import type { AgentSession, Theme } from '@earendil-works/pi-coding-agent'
 import { CURSOR_MARKER, stripTerminalSequences, visibleWidth, type TUI } from '@earendil-works/pi-tui'
 import { describe, expect, it, vi } from 'vitest'
@@ -37,28 +38,27 @@ describe('the model picker', () => {
     const { picker } = setup({ defaultModel: { provider: 'openai', id: 'gpt-5' } })
     const rows = plain(picker)
     expect(rows).toHaveLength(24)
-    expect(rows[0]).toMatch(/^ {2}Model +Refreshing model catalogs…$/)
-    expect(rows[0]).toHaveLength(78)
-    expect(rows[1]).toBe('─'.repeat(80))
-    expect(rows.some(row => row.includes('Type to search') && row.includes('4 models'))).toBe(true)
+    expect(rows[1]).toMatch(/^ {2}Model +Refreshing model catalogs…$/)
+    expect(rows[0]).toBe('─'.repeat(80))
+    expect(rows[2]).toBe('')
+    expect(rows.some(row => row.includes('Search…'))).toBe(true)
     expect(rows.some(row => /^ {2}❯ ✓ claude-sonnet +anthropic$/.test(row))).toBe(true)
     expect(rows.some(row => /^ {6}gpt-5 +openai · default$/.test(row))).toBe(true)
     expect(rows.join('\n')).not.toContain('Model name:')
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
-    await vi.waitFor(() => expect(plain(picker)[0]).not.toContain('Refreshing'))
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
+    await vi.waitFor(() => expect(plain(picker)[1]).not.toContain('Refreshing'))
   })
 
   it('fits its content inside a padded dialog for a host that centers pages', () => {
     const { picker } = setup({ tui: { terminal: { columns: 80, rows: 24 }, centeredDialogs: true } as unknown as TUI })
     const rows = plain(picker, 64)
     expect(rows.length).toBeLessThan(19)
-    expect(rows.slice(0, 2)).toEqual(Array(2).fill(''))
-    expect(rows[2]).toMatch(/^ {4}Model +Esc$/)
-    expect(rows[3]).toBe('')
-    expect(rows.slice(-2)).toEqual(Array(2).fill(''))
-    expect(rows.join('\n')).not.toContain('Esc cancel')
-    expect(rows.filter(row => row.includes('─'))).toHaveLength(2)
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯]/)
+    expect(rows[0]).toMatch(/^─+$/)
+    expect(rows[1]).toMatch(/^ {2}Model/)
+    expect(rows[2]).toBe('')
+    expect(rows.at(-1)).toMatch(/Esc/)
+    expect(rows.filter(row => row.includes('─'))).toHaveLength(3)
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯]/)
   })
 
   it('uses the model for this session with Enter, and saves it as the default with Ctrl+S', () => {

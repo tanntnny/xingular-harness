@@ -4,6 +4,7 @@
 // same flow is tested without a terminal.
 import type { Attachment } from '../plugins/attachments'
 import type { Contribution, Plugin } from '../plugins/types'
+import { statusMark } from './tui/glyphs'
 
 export interface MenuUi {
   select(title: string, options: string[]): Promise<string | undefined>
@@ -35,7 +36,7 @@ const here = (attachment: Attachment, projectId: string | null): boolean => {
   return attachment.global
 }
 
-const mark = (on: boolean): string => (on ? '●' : '○')
+const mark = (on: boolean): string => (on ? statusMark('on').char : statusMark('off').char)
 
 /** What can be switched or trusted from here: each found or installed plugin, and each item of the rest that has a switch. */
 export function menuRows(plugins: readonly Plugin[], projectId: string | null): MenuRow[] {
@@ -60,7 +61,7 @@ export function menuRows(plugins: readonly Plugin[], projectId: string | null): 
   return rows
 }
 
-const kindWord = (entry: Contribution): string => (entry.kind === 'connection' ? 'connected app' : entry.kind === 'code' ? 'extension' : entry.kind)
+const kindWord = (entry: Contribution): string => (entry.kind === 'connection' ? 'MCP server' : entry.kind === 'code' ? 'extension' : entry.kind)
 
 const SWITCH_OFF_PROJECT = 'Switch off for this project'
 const SWITCH_ON_PROJECT = 'Switch on for this project'

@@ -53,6 +53,12 @@ export interface DaemonOptions {
 }
 
 /** Runs the long-lived harness in this process until it is stopped. */
+/** Whether this daemon's credentials come from a connected host rather than a file store. */
+export function daemonUsesHostSecrets(launch: DaemonLaunch | undefined, profile: InteractiveProfile, paths: { accountState?: string | null }): boolean {
+  if (paths.accountState) return false
+  return launch?.secrets === 'host' || profile.secretBackend.kind === 'host'
+}
+
 export async function runDaemon(paths: StandalonePaths, profile: InteractiveProfile, dependencies: Pick<StandaloneDependencies, 'createHarness' | 'hostSecretStore'> = {}, options: DaemonOptions = {}): Promise<number> {
   const files = daemonFiles(paths.stateDir)
   // A first run may come before anything has made the state folder.
@@ -86,9 +92,11 @@ export async function runDaemon(paths: StandalonePaths, profile: InteractiveProf
     }
   })
   // A profile whose credentials a host keeps is served by that host, when it is connected. This holds
-  // whoever started the daemon: the credentials are the host's, not the launch's.
-  const hostSecrets = launch?.secrets === 'host' || profile.secretBackend.kind === 'host'
+  // whoever started the daemon: the credentials are the host's, not the launch's. A launch that names
+  // another state's accounts (`--account-state`) takes that state's own credential file instead.
+  const hostSecrets = daemonUsesHostSecrets(launch, profile, paths)
   const extra: Partial<HarnessOptions> = {
+    personalShell: hub.personalShell,
     ...(launch ? {
       ...(launch.productName ? { productName: launch.productName } : {}),
       ...(launch.browser !== undefined ? { browser: launch.browser } : {}),
@@ -188,6 +196,8 @@ export interface DaemonTerminalOptions {
   createSessionId?: () => string
   /** Reattach to this detached session instead of starting a new one. */
   attach?: DetachedTerminal
+  /** Override the build identity in tests; a packaged terminal uses its own CLI bundle identity. */
+  build?: string
   /** Start the daemon when none runs. False for a window that must not be the one to start it. */
   startDaemon?: boolean
 }
@@ -218,7 +228,8 @@ export async function runDaemonTerminal(options: DaemonTerminalOptions): Promise
     if (error && typeof error === 'object') (error as { beforeFrontend?: boolean }).beforeFrontend = !frontendStarted
     throw error
   }
-  const client = await connectDaemon(paths, { start: options.startDaemon !== false && !options.attach, anyVersion: Boolean(options.attach), ...(options.spawn ? { spawn: options.spawn } : {}) }).catch(early)
+  const build = options.build ?? runningBuild()
+  const client = await connectDaemon(paths, { start: options.startDaemon !== false && !options.attach, anyVersion: Boolean(options.attach), ...(build ? { build } : {}), ...(options.spawn ? { spawn: options.spawn } : {}) }).catch(early)
   const newSessionId = options.createSessionId ?? randomUUID
   let cwd = options.attach?.cwd ?? options.cwd
   let current = options.attach
@@ -228,7 +239,9 @@ export async function runDaemonTerminal(options: DaemonTerminalOptions): Promise
   let ended = false
   try {
     const status = await client.call<{ variantScope: string }>('daemon.status')
-    const variantScope = paths.variant ?? status.variantScope ?? profile.defaultVariantScope
+    let activePreset = paths.preset ?? undefined
+    let variantScope = paths.variant ?? activePreset ?? status.variantScope ?? profile.defaultVariantScope
+    if (activePreset) await client.call('presets.seed', { preset: activePreset }).catch(() => undefined)
     let worktreeId: string | null = null
     if (paths.worktree && !options.attach) {
       const worktree = await enterWorktree(client, cwd, paths.worktree)
@@ -238,10 +251,14 @@ export async function runDaemonTerminal(options: DaemonTerminalOptions): Promise
     let variantVersion: string | null = null
     for (;;) {
       const sessionFolder = options.attach && attach ? options.attach.sessionFolder : terminalSessionFolder(paths.dataRoot, cwd)
+      const runFields = {
+        ...(worktreeId ? { worktreeId } : {}),
+        ...(activePreset ? { preset: activePreset } : {})
+      }
       const launch = await client.call<TerminalLaunch>('terminal.prepare', {
         ...current, cwd, sessionFolder,
         variant: { scope: variantScope, ...(variantVersion ? { version: variantVersion } : {}) },
-        ...(worktreeId ? { run: { worktreeId } } : {}),
+        ...(Object.keys(runFields).length > 0 ? { run: runFields } : {}),
         ...(attach ? { attach: true } : {})
       }, 120_000)
       attach = false
@@ -266,6 +283,12 @@ export async function runDaemonTerminal(options: DaemonTerminalOptions): Promise
         process.stdout.write(`Opening ${next.cwd}.\n`)
         cwd = next.cwd
         worktreeId = next.worktreeId ?? null
+      } else if (next.preset) {
+        activePreset = next.preset
+        variantScope = next.preset
+        variantVersion = null
+        await client.call('presets.seed', { preset: next.preset }).catch(() => undefined)
+        process.stdout.write(`Switching this terminal to preset ${next.preset}.\n`)
       } else if (next.variantVersion) {
         process.stdout.write(`Switching this conversation to variant version ${next.variantVersion.slice(0, 8)}.\n`)
         variantVersion = next.variantVersion

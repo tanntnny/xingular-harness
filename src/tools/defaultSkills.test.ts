@@ -7,9 +7,20 @@ import { loadSkill } from './dispatch'
 import '../plugins/builtin'
 
 it('advertises and loads the shipped skill without a variant', () => {
-  expect(defaultSkillPaths(null)).toEqual([defaultSkillPath()])
+  expect(defaultSkillPaths(null)).toEqual([defaultSkillPath(), defaultSkillPath('web-artifacts-builder')])
+  expect(loadSkill(null, 'web-artifacts-builder')).toContain('bundle-artifact.sh')
   expect(loadSkill(null, '')).toContain('plugin-authoring')
   expect(loadSkill(null, 'plugin-authoring')).toContain('pi.registerCommand')
+})
+
+it('loads the bundled web builder and lets a pinned variant replace it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'web-builder-skill-'))
+  const folder = join(dir, 'skills', 'web-artifacts-builder')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'SKILL.md'), 'Variant web builder')
+  expect(loadSkill(null, 'web-artifacts-builder')).toContain('artifact_import_web')
+  expect(loadSkill(dir, 'web-artifacts-builder')).toBe('Variant web builder')
+  expect(defaultSkillPaths(dir)).not.toContain(defaultSkillPath('web-artifacts-builder'))
 })
 
 it('tells the model where a skill is installed and what it must not copy', () => {
@@ -23,7 +34,7 @@ it('preserves a pinned variant skill with the same name', () => {
   const folder = join(dir, 'skills', 'plugin-authoring')
   mkdirSync(folder, { recursive: true })
   writeFileSync(join(folder, 'SKILL.md'), 'Variant instructions')
-  expect(defaultSkillPaths(dir)).toEqual([])
+  expect(defaultSkillPaths(dir)).toEqual([defaultSkillPath('web-artifacts-builder')])
   expect(loadSkill(dir, 'plugin-authoring')).toBe('Variant instructions')
 })
 
@@ -134,9 +145,9 @@ it('ignores discovered paths that are not a skill folder\'s SKILL.md', () => {
 
 it('ships a plugin\'s skill only with that plugin, by exact contribution id', () => {
   const folders = (contributions: string[]) => defaultSkillPaths(null, contributions).map(path => path.split('/').at(-2))
-  expect(folders([])).toEqual(['plugin-authoring'])
-  expect(folders(['desktop/skill/desktop'])).toEqual(['plugin-authoring', 'desktop'])
+  expect(folders([])).toEqual(['plugin-authoring', 'web-artifacts-builder'])
+  expect(folders(['desktop/skill/desktop'])).toEqual(['plugin-authoring', 'web-artifacts-builder', 'desktop'])
   // A package that names a skill the same does not switch a shipped one on.
-  expect(folders(['someone-else/skill/desktop', 'desktop/skill/other'])).toEqual(['plugin-authoring'])
+  expect(folders(['someone-else/skill/desktop', 'desktop/skill/other'])).toEqual(['plugin-authoring', 'web-artifacts-builder'])
   expect(loadSkill(null, 'desktop', undefined, ['desktop/skill/desktop'])).toContain('accessibility tree')
 })

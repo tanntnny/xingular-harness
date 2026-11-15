@@ -6,6 +6,7 @@ import { createSettingsModel, type SettingsModelHost } from './settingsModel'
 function setup(confirmed = true) {
   const browser = { backend: 'isolated' as 'isolated' | 'brave', allowPrivate: false }
   const extension = { state: 'stopped' as 'stopped' | 'pairing' | 'waiting' | 'connected' | 'paused', paired: false, connected: false, paused: false }
+  const workSlice = { maxCompactions: 4 }
   const session = {
     autoCompactionEnabled: true,
     autoRetryEnabled: true,
@@ -25,6 +26,11 @@ function setup(confirmed = true) {
   const control = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'terminal.browser.config') return { ...browser }
     if (method === 'terminal.browser.extension.status') return { ...extension }
+    if (method === 'terminal.workSlice.settings.get') return { ...workSlice }
+    if (method === 'terminal.workSlice.settings.update') {
+      workSlice.maxCompactions = params?.maxCompactions as number
+      return { ...workSlice }
+    }
     if (method === 'terminal.browser.extension.start') {
       Object.assign(extension, { state: 'pairing', paired: false, connected: false, paused: false })
       return { status: { ...extension }, pairingCode: '38671:ABCDEF012345' }
@@ -40,9 +46,11 @@ function setup(confirmed = true) {
     }
     throw new Error(`Unexpected control call: ${method}`)
   })
+  const input = vi.fn(async () => '4' as string | undefined)
   const ui = {
     theme: { name: 'Test' },
     confirm: vi.fn(async () => confirmed),
+    input,
     select: vi.fn(async () => 'Brave profile'),
     notify: vi.fn()
   } as unknown as ExtensionUIContext
@@ -53,7 +61,7 @@ function setup(confirmed = true) {
     refresh,
     control: control as unknown as SettingsModelHost['control']
   })
-  return { model, browser, control, refresh, ui }
+  return { model, browser, workSlice, control, refresh, ui, input }
 }
 
 describe('terminal settings model', () => {
@@ -64,11 +72,36 @@ describe('terminal settings model', () => {
     await model.load()
 
     expect(control).toHaveBeenCalledWith('terminal.browser.config')
+    expect(control).toHaveBeenCalledWith('terminal.workSlice.settings.get')
+    expect(model.items()).toContainEqual(expect.objectContaining({ id: 'workSlice.maxCompactions', tab: 'Context', label: 'Compactions per reply', value: '4' }))
     expect(model.items()).toContainEqual(expect.objectContaining({
       id: 'browser.allowPrivate', tab: 'Browser', label: 'Private address access', value: 'Off'
     }))
     expect(model.items()).toContainEqual(expect.objectContaining({ id: 'browser.backend', value: 'Isolated browser' }))
     expect(model.items()).toContainEqual(expect.objectContaining({ id: 'browser.connection', value: 'stopped' }))
+  })
+
+  it('updates the shared compaction guard and accepts zero for unlimited', async () => {
+    const { model, workSlice, control, refresh, input } = setup()
+    await model.load()
+    input.mockResolvedValueOnce('0')
+
+    await model.apply('workSlice.maxCompactions')
+
+    expect(input).toHaveBeenCalledWith('Compactions per reply', '4')
+    expect(control).toHaveBeenCalledWith('terminal.workSlice.settings.update', { maxCompactions: 0 })
+    expect(workSlice.maxCompactions).toBe(0)
+    expect(model.items()).toContainEqual(expect.objectContaining({ id: 'workSlice.maxCompactions', value: 'Unlimited' }))
+    expect(refresh).toHaveBeenCalledOnce()
+  })
+
+  it('rejects a non-whole compaction limit before saving it', async () => {
+    const { model, control, input } = setup()
+    await model.load()
+    input.mockResolvedValueOnce('1.5')
+
+    await expect(model.apply('workSlice.maxCompactions')).rejects.toThrow('Enter a non-negative whole number')
+    expect(control).not.toHaveBeenCalledWith('terminal.workSlice.settings.update', expect.anything())
   })
 
   it('requires confirmation before selecting the signed-in Brave profile', async () => {

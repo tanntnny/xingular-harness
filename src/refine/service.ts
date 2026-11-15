@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import type { Bus } from '../core/bus'
 import { HarnessError, invalid, notFound } from '../core/errors'
-import { readJsonOr, safeId } from '../core/fs'
+import { readJsonOr, safeId, writeJson } from '../core/fs'
 import { findRun, listRuns, readEvents } from '../sessions/runStore'
 import type { RunRecord } from '../sessions/contracts'
 import * as store from '../variant/store'
@@ -14,7 +14,7 @@ import { PI_SURFACE } from '../variant/surface'
 import { diffSummary, readVariant, type VariantDiff } from '../variant/variant'
 import type { VariantTrust } from '../variant/trust'
 import { DEFAULT_REFINE_HOST, type RefineHost } from './host'
-import { Library, libraryAreas, libraryScopes } from './library'
+import { Library, hasExperience, libraryAreas, libraryScopes } from './library'
 import { PiExecutor, PiImprover, RETAINED_WORKSPACE, type ImproverSettings, type RefineRuntime } from './pi'
 import { checkGuidance, checkWorkPrompts } from './prompts'
 import { readSummary, refineDir, runRefinement, type RefineEvent, type RefineSummary } from './runner'
@@ -285,18 +285,45 @@ export class Refinements {
     store.commit(root, summary.scope, variant, { kind: 'refinement', refineId: id, label, note: summary.selection?.why?.slice(0, 500) }, { tunedFor: model ? { model } : null })
     const adopted = store.head(root, summary.scope)!
     if (options.tag) store.tag(root, summary.scope, options.tag, adopted.fingerprint)
+    if (label === summary.selection?.chosenLabel && hasExperience(summary.experience)) {
+      const entry = new Library(root, summary.scope, summary.area).add(summary.taskId, variant, {
+        why: summary.selection.why, label, runId: `${id}-${label}`, experience: summary.experience
+      })
+      if (entry) {
+        summary.libraryEntry = entry
+        writeJson(join(refineDir(root, id), 'summary.json'), summary)
+        this.options.bus.emit({ type: 'library.changed', scope: summary.scope })
+      }
+    }
     this.options.bus.emit({ type: 'variants.changed', scope: summary.scope })
     return adopted
   }
 
-  library(scope: string): { area: string; entries: ReturnType<Library['list']> }[] {
+  library(scope: string): { area: string; entries: ReturnType<Library['list']>; legacyEntries: ReturnType<Library['legacyEntries']> }[] {
     const root = this.options.root()
-    return libraryAreas(root, scope).map((area) => ({ area, entries: new Library(root, scope, area).list() }))
+    return libraryAreas(root, scope).map((area) => {
+      const library = new Library(root, scope, area)
+      return { area, entries: library.list(), legacyEntries: library.legacyEntries() }
+    })
   }
 
-  libraryEntry(scope: string, area: string, task: string): { experience: string | null; variant: Record<string, string> } {
+  libraryEntry(scope: string, area: string, task: string, archived = false): { experience: string | null; variant: Record<string, string> } {
     const library = new Library(this.options.root(), scope, area)
-    return { experience: library.experienceText(task), variant: library.variantOf(task) }
+    return archived
+      ? { experience: library.legacyExperienceText(task), variant: library.legacyVariantOf(task) }
+      : { experience: library.experienceText(task), variant: library.variantOf(task) }
+  }
+
+  recoverLegacy(scope: string, area: string, task: string): store.VersionRecord {
+    const library = new Library(this.options.root(), scope, area)
+    if (!library.legacyEntries().some(entry => entry.task === task)) throw invalid('That archived experience does not exist.')
+    const variant = library.legacyVariantOf(task)
+    if (!Object.keys(variant).length) throw invalid('That archived experience has no saved variant to recover.')
+    const untrusted = this.options.trust.review(variant).filter(plugin => !plugin.trusted)
+    if (untrusted.length) throw new HarnessError('plugin_untrusted', `Trust the plugin code first: ${untrusted.map(plugin => plugin.path).join(', ')}.`, 'Review the plugin files, trust them, then recover the archived variant.')
+    const record = store.commit(this.options.root(), scope, variant, { kind: 'import', note: `Recovered archived variant ${area}/${task}` })
+    this.options.bus.emit({ type: 'variants.changed', scope })
+    return record
   }
 
   forget(scope: string, area: string, tasks: string[]): void {

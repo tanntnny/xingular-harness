@@ -77,7 +77,9 @@ it('runs probes and improvers as Pi sessions, harvests the edited variant, and r
   expect(chosen['memory.md']).toBe('Credits are negative amounts and count toward the total.\n')
   expect(store.head(root, 'ledger')!.fingerprint).toBe(summary.baseFingerprint)
   expect(readFileSync(join(dir, 'rollouts', 'agg1', 'deliverables', 'reply.md'), 'utf8')).toBe('Total: 85.15')
-  expect(new Library(root, 'ledger').list().map((entry) => entry.cue)).toEqual(['When a ledger mixes credits and debits'])
+  expect(summary.libraryEntry).toBeNull()
+  expect(summary.experience).toMatchObject({ cue: 'When a ledger mixes credits and debits' })
+  expect(new Library(root, 'ledger').list()).toEqual([])
 
   // Every execution and improver session is an ordinary recorded run, marked by its trigger.
   const runs = listRuns(root, {})
@@ -88,6 +90,8 @@ it('runs probes and improvers as Pi sessions, harvests the edited variant, and r
   // Adopting makes the chosen harness the head.
   const adopted = harness.refine.adopt(id)
   expect(adopted.fingerprint).toBe(summary.chosenFingerprint)
+  expect(harness.refine.get(id).libraryEntry).not.toBeNull()
+  expect(new Library(root, 'ledger').list().map((entry) => entry.cue)).toEqual(['When a ledger mixes credits and debits'])
 })
 
 // PROP-0002: retained workspaces are kept whole for measurement and never reach the method.

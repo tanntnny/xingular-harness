@@ -209,7 +209,7 @@ describe('workspace Bash sandbox', () => {
     expect(escapeRequests).toHaveLength(0)
   })
 
-  it.skipIf(!sandboxAvailable)('runs read-only Bash with reads, a discarded temp folder, and no writes or network', async () => {
+  it.skipIf(!sandboxAvailable)('runs read-only Bash with network access, reads and a discarded temp folder, but no local writes', async () => {
     const { base, root } = workspaceFixture()
     writeFileSync(join(root, 'notes.txt'), 'readable')
     const target = join(root, 'created.txt')
@@ -250,11 +250,19 @@ describe('workspace Bash sandbox', () => {
     const tempRoot = temp.text.trim().split('\n').at(-1)!
     expect(existsSync(tempRoot)).toBe(false)
 
-    const server = createServer((socket) => socket.end())
+    const dns = await run(`node -e "require('node:dns').lookup('localhost', (err) => process.exit(err ? 1 : 0))"`)
+    expect(dns.exitCode, dns.text).toBe(0)
+
+    let sshBanner = ''
+    const server = createServer((socket) => {
+      socket.on('data', (data) => { sshBanner += data.toString(); socket.end('not an ssh server\r\n') })
+    })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     try {
       const port = (server.address() as AddressInfo).port
-      expect((await run(`exec 3<>/dev/tcp/127.0.0.1/${port}`)).exitCode).not.toBe(0)
+      expect((await run(`exec 3<>/dev/tcp/127.0.0.1/${port}`)).exitCode).toBe(0)
+      await run(`ssh -o BatchMode=yes -o ConnectTimeout=3 -o UserKnownHostsFile=/dev/null -p ${port} 127.0.0.1 true`)
+      expect(sshBanner).toMatch(/^SSH-2\.0-/)
     } finally {
       server.close()
     }

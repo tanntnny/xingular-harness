@@ -1,6 +1,7 @@
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
 
 import { ACTIVE_SUBAGENT_STATUSES, type TerminalSubagentActivity } from '../subagentMonitor'
+import { statusMark } from '../tui/glyphs'
 import { getWorkingSpinnerFrames } from '../tui/workingStatus'
 
 const MAX_VISIBLE_ROWS = 3
@@ -39,12 +40,12 @@ function safe(text: string): string {
 
 function mark(status: TerminalSubagentActivity['status'], frame: string): { mark: string; tone: SubagentTone } {
   switch (status) {
-    case 'completed': return { mark: '✓', tone: 'success' }
-    case 'failed': return { mark: '✕', tone: 'error' }
-    case 'interrupted': return { mark: '!', tone: 'muted' }
-    case 'queued': return { mark: '○', tone: 'muted' }
+    case 'completed': return { mark: statusMark('done').char, tone: 'success' }
+    case 'failed': return { mark: statusMark('failed').char, tone: 'error' }
+    case 'interrupted': return { mark: statusMark('stopped').char, tone: 'muted' }
+    case 'queued': return { mark: statusMark('waiting').char, tone: 'muted' }
     case 'waiting_for_approval':
-    case 'waiting_for_input': return { mark: '●', tone: 'accent' }
+    case 'waiting_for_input': return { mark: statusMark('live').char, tone: 'accent' }
     case 'running': return { mark: frame, tone: 'warning' }
   }
 }

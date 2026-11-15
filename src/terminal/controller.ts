@@ -45,7 +45,8 @@ export interface PolicyReply {
   workspaceRoot?: string
   requiresApproval?: boolean
   rememberable?: boolean
-  standing?: 'full' | 'switch' | 'none'
+  rememberOutside?: boolean
+  standing?: 'full' | 'switch' | 'workspace' | 'none'
 }
 
 export interface ControllerHooks {
@@ -65,6 +66,7 @@ export interface ControllerHooks {
   workspaceBoundaryBypass(run: ActiveRun, tool: string, args: unknown): Promise<boolean>
   /** Saves a user-selected tool grant in the shared local approval store. */
   allowToolGlobally(target: string): void
+  allowOutside?(): void
   /** The native conversation identity changed. */
   native(nativeSessionId: string): void
   /**
@@ -85,8 +87,9 @@ interface Delivery {
   resolve: () => void
   reject: (error: Error) => void
 }
-
-type Command = { type: 'interrupt' } | { type: 'send'; text: string }
+type Command = { type: 'interrupt' }
+  /** One instruction for the native process: its text and the context note it carries. */
+  | { type: 'send'; text: string; context?: string }
 
 const READY_TIMEOUT_MS = 90_000
 const ACK_TIMEOUT_MS = 25_000
@@ -268,8 +271,11 @@ export class TerminalController {
     this.enqueue({ type: 'interrupt' })
   }
 
-  /** Hands the native process an instruction and waits until it acknowledges the prompt. */
-  async send(runId: string, text: string): Promise<void> {
+  /**
+   * Hands the native process an instruction and waits until it acknowledges the prompt. A context
+   * note reaches the run as hidden context, not as part of the person's message.
+   */
+  async send(runId: string, text: string, context?: string | null): Promise<void> {
     if (this.disposed) throw new HarnessError('terminal_not_ready', 'Reopen the terminal before sending instructions.')
     if (this.activeRun || this.delivery) throw new HarnessError('session_busy', 'This terminal has an active task or delivery.')
     const deadline = Date.now() + READY_TIMEOUT_MS
@@ -286,7 +292,7 @@ export class TerminalController {
     // Delivery can fail while the native process is still starting the turn. Observe it immediately.
     void ack.catch(() => {})
     try {
-      this.enqueue({ type: 'send', text })
+      this.enqueue({ type: 'send', text, ...(context ? { context } : {}) })
       await ack
     } catch (error) {
       this.ready = false
@@ -450,19 +456,23 @@ export class TerminalController {
     if (call === 'terminal.approve' && request.type === 'approval' && this.hooks.resolveApproval) {
       if (data.decision !== 'approved' && data.decision !== 'denied') throw new HarnessError('invalid_request', 'Choose approve or deny.')
       const alwaysAllow = data.alwaysAllow === true
-      if (alwaysAllow && request.rememberable !== true) throw new HarnessError('invalid_request', 'This approval cannot be remembered for other sessions.')
+      if (alwaysAllow && request.rememberable !== true && request.rememberOutside !== true) throw new HarnessError('invalid_request', 'This approval cannot be remembered for other sessions.')
       let decision: ApprovalDecision = data.decision
       if (decision === 'approved' && request.direct === true) {
         const operation = request.operation as { tool?: unknown; args?: unknown } | undefined
         const tool = typeof operation?.tool === 'string' ? operation.tool : ''
         const current = await this.hooks.policy(run, tool, operation?.args ?? {})
         if (!current.allowed && !current.requiresApproval) decision = 'denied'
-        if (alwaysAllow && current.rememberable !== true) {
+        if (alwaysAllow && !(request.rememberOutside === true ? current.rememberOutside === true : current.rememberable === true)) {
           request.rememberable = false
           throw new HarnessError('invalid_request', 'This tool can no longer be allowed across sessions. Review the approval again.')
         }
       }
-      if (decision === 'approved' && alwaysAllow) this.hooks.allowToolGlobally(String(request.target ?? ''))
+      if (decision === 'approved' && alwaysAllow) {
+        if (request.rememberOutside === true && this.hooks.allowOutside) this.hooks.allowOutside()
+        else if (request.rememberable === true) this.hooks.allowToolGlobally(String(request.target ?? ''))
+        else throw new HarnessError('invalid_request', 'This approval cannot be remembered.')
+      }
       this.hooks.resolveApproval(String(request.runId ?? run.runId), requestId, decision)
       return {}
     }
@@ -494,11 +504,12 @@ export class TerminalController {
       action,
       operation,
       rememberable: policy.rememberable === true,
+      rememberOutside: policy.rememberOutside === true,
       standing: policy.standing
     })
     this.setPending(key, {
       type: 'approval', requestId: key, runId: run.runId, target: tool, action,
-      operation, rememberable: policy.rememberable === true, direct: true
+      operation, rememberable: policy.rememberable === true, rememberOutside: policy.rememberOutside === true, direct: true
     })
     this.seen.set(key, response)
     try {

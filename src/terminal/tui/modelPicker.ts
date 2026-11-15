@@ -6,9 +6,10 @@
 import type { AgentSession, Theme } from '@earendil-works/pi-coding-agent'
 import { matchesKey, truncateToWidth, type Component, type Focusable, type TUI } from '@earendil-works/pi-tui'
 
-import { centerDialogChromeRows, centerDialogContentWidth, centerDialogFrame, contentWidth, pageFrame, safeText, tabStrip } from './chrome'
+import { CENTER_DIALOG_CHROME_ROWS, CHROME_ROWS, centerDialogContentWidth, centerDialogFrame, contentWidth, pageFrame, pageHeader, safeText, tabStrip } from './chrome'
 import { centeredDialogHost, dialogFits, pageRows } from './dialogGeometry'
 import { FilterList, type ListRow } from './list'
+import { statusMark } from './glyphs'
 
 type PiModel = NonNullable<AgentSession['model']>
 type ModelCatalog = Pick<AgentSession['modelRuntime'], 'getAvailableSnapshot' | 'getModel' | 'getError' | 'refresh'>
@@ -46,7 +47,7 @@ export class ModelPicker implements Component, Focusable {
     this.scoped = options.scoped.map(item => options.runtime.getModel(item.model.provider, item.model.id) ?? item.model)
     this.scope = this.scoped.length ? 'scoped' : 'all'
     this.list = new FilterList<PiModel>({
-      theme: options.theme, search: 'always', noun: ['model', 'models'], empty: 'No models are available for this account.',
+      theme: options.theme, search: 'always', empty: 'No models are available for this account.',
       searchContext: () => this.scope === 'all' ? 'all models' : 'scoped models',
       onActivate: row => { if (row.data) this.finish(row.data, false) },
       onCancel: () => this.cancel()
@@ -75,7 +76,7 @@ export class ModelPicker implements Component, Focusable {
       Number(this.isCurrent(right)) - Number(this.isCurrent(left)) || Number(this.isDefault(right)) - Number(this.isDefault(left)) || left.provider.localeCompare(right.provider))
     const rows: ListRow<PiModel>[] = ordered.map(model => ({
       id: keyOf(model), data: model,
-      label: `${this.isCurrent(model) ? '✓' : ' '} ${safeText(model.id)}`,
+      label: `${this.isCurrent(model) ? statusMark('on').char : ' '} ${safeText(model.id)}`,
       detail: `${safeText(model.provider)}${this.isDefault(model) ? ' · default' : ''}`,
       tone: 'muted',
       searchText: `${model.provider} ${model.provider}/${model.id} ${model.id} ${model.name ?? ''}${this.isDefault(model) ? ' default' : ''}`
@@ -152,12 +153,14 @@ export class ModelPicker implements Component, Focusable {
       this.status ? theme.fg('muted', this.status) : '',
       this.error ? theme.fg('error', this.error) : ''
     ].filter(Boolean)
-    const chromeRows = centered ? centerDialogChromeRows(rows) : 4
+    const chromeRows = centered ? CENTER_DIALOG_CHROME_ROWS : CHROME_ROWS
     const lines = this.list.render(inner, Math.max(2, rows - chromeRows - 1 - (notes.length ? notes.length + 1 : 0)))
-    if (this.scoped.length) lines.splice(this.list.pinnedRows, 0, tabStrip(SCOPES, this.scope, inner, theme, 'sub'))
+    if (this.scoped.length) lines.splice(this.list.pinnedRows, 0, tabStrip(SCOPES, this.scope, inner, theme))
     if (notes.length) lines.push('', ...notes)
     const hint = `Enter use · Ctrl+S set as default${this.scoped.length ? ' · Tab scope' : ''} · Esc cancel`
-    if (centered) return centerDialogFrame({ title: 'Model', body: lines.map(line => truncateToWidth(line, inner, '')), width, rows, theme })
-    return pageFrame({ title: 'Model', meta: this.status || undefined, body: lines.map(line => truncateToWidth(line, inner, '')), footer: hint, width, rows, theme })
+    const header = pageHeader({ title: 'Model', meta: this.status || undefined, tabs: [], activeId: '', width: inner, theme })
+    const body = lines.map(line => truncateToWidth(line, inner, ''))
+    if (centered) return centerDialogFrame({ header, body, footer: hint, width, rows, theme })
+    return pageFrame({ header, body, footer: hint, width, rows, theme })
   }
 }

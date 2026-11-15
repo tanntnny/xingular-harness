@@ -53,7 +53,7 @@ export class WorktreesPage implements TerminalPage {
 
   constructor(private readonly options: WorktreesPageOptions) {
     this.list = new FilterList<Row>({
-      theme: options.theme, search: 'always', noun: ['worktree', 'worktrees'], empty: 'No worktrees yet',
+      theme: options.theme, search: 'always', empty: 'No worktrees yet',
       onActivate: row => { if (row.data) void this.activateRow(row.data) }
     })
   }

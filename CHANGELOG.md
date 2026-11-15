@@ -2,6 +2,250 @@
 
 ## Unreleased
 
+- **Presets are `chat`, `workbench` and `code`; `office` merged into Chat.** Chat now carries the `office-suite` plugin and the document guidance, so a document, spreadsheet or presentation needs no separate preset. `workbench` is a new preset with its own variant scope and instructions for reviewing evidence and improving how the assistant behaves. `office` stays a legacy preset id: `parsePresetId` still accepts it and its variant still seeds and pins, so a recorded session or run that names it resumes on the variant it started with, but `parseSelectablePresetId`, `/preset` and `--preset` offer only the three. `presets.seed` reports every preset id, including the legacy one.
+
+- **Shared artifact store (ADR-0111):** Add typed, versioned artifacts (Docs, Slides, Sheets, Design, Data, Whiteboard, Web) in `<data root>/artifact-store/`, with `artifacts.*` server methods, five `artifact_*` model tools, `artifact.updated` run events, comments, exports (Markdown, Word, HTML, zip, CSV, Excel, PowerPoint text), and the terminal `/artifacts:` page. `render_ui` cards are saved as Data artifacts; earlier `.openui` vault cards are copied in once. The default deck theme is named (`/* theme: midnight */`) and positions freely placed elements; the format text shown to the agent lists the formulas, styles and elements a host editor supports.
+
+- **Plan-mode network research:** Allow Bash network access and SSH while retaining the local read-only sandbox. Remote effects are not technically blocked; planning instructions prohibit remote changes (ADR-0110).
+
+- **Session cases in the terminal:** Fix `/session-meta:save` reporting an error after saving, and restore listing and reading saved cases through the terminal's structured case routes.
+- **SDK build:** Export the existing `VaultFileRef` type instead of the nonexistent `VaultFileRevision`, so package builds complete.
+
+## 2.3.22-unstable
+
+- **A reply ends on the next move the work surfaced (ADR-0079 amendment).** Reporting used to name a next step only for a blocked handoff. It now asks the agent to close with the exact command to run, screen or button to check, test to try or review to give whenever the work surfaced one, say what it would show and ask which move you want — in prose, with no heading of its own — and to say the work is done and stop when there is none. `REPORTING_GUIDANCE` is 6,592 characters against its 12,000 budget, and `src/prompt/compile.test.ts` keeps it under 6,700.
+
+- **The terminal names itself, in the prompt and the header (ADR-0109).** A session's identity line read `You are an AI agent running in Xingular Agent.` The standalone terminal now supplies `TERMINAL_PRODUCT_NAME` (`Xingular Agent CLI`) as its product name, so its prompt says `running on Xingular Agent CLI` and its welcome header, remote-control page, session titles, MCP client name and a fresh Wiki's `home.md` carry the same name. The identity text says `running on` for every surface, a host keeps its own name, and nothing branches on `CallerContext.surface`, so a terminal session and a host session still compile the same prompt (INV-PAR-1).
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.21-unstable
+
+- **A composer draft survives a question dock and the plan run's end.** The dock swaps the composer out while it is open, so the replacement textarea started empty; the typed draft stayed in the application but was no longer shown, and the next keystroke overwrote it. The remounted composer now takes the draft and caret back. `python3 scripts/verify-terminal.py --draft-only` covers it.
+
+- **Actionable blocked handoffs:** Encourage the agent to consider an evidence-based command, screen, or information to share when a person can help unblock missing work or evidence.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.20-unstable
+
+- **macOS terminal shortcuts:** Request the kitty keyboard protocol when available, add Ctrl+] as a fallback for the `/btw` full-page toggle, and support Cmd+Backspace to delete to the start of the composer line when the terminal forwards it. The terminal guide explains Option-key setup and Ctrl+U as a fallback.
+
+- **Annotate live: the page bridge is the only target (ADR-0108).** `/annotate:` no longer asks which
+  kind of page or app to use. The agent injects the toolbar script into your project's entry file (it
+  asks only when several candidates exist), you open the dev page, and `annotate_live_open` waits for
+  the page to connect: one page is used at once, several are listed once for you to choose. The
+  capture-browser (`web`) and DevTools-port (`cdp`) targets, `annotate_live_discover_pages`, and
+  `annotations.capture.discover|discoverPages|launch|open` are removed; `annotations.capture.attach`
+  accepts only the bridge. The isolated-world "stronger assurance" option is gone.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.19-unstable
+
+- **Annotate target selection:** If `/annotate:` does not identify one exact page, the agent lists
+  connected Page Bridge and DevTools pages in a chat table and waits for the person's choice. It
+  rechecks the selected page and opens that exact window; stale or ambiguous choices are listed again.
+  Discovery omits bridge credentials and URL query strings/fragments. If no live page is found, the
+  agent asks for a page address, DevTools port or bridge setup.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.18-unstable
+
+- **Annotate live: `/annotate:` is one message to the same agent, and the page toolbar is the only interface.**
+  Annotate live is now an optional built-in capability (the `annotations` plugin id, off until switched on;
+  typing `/annotate:` switches it on everywhere and says so). `/annotate: [page, port or what to change]` is an ordinary
+  message with your model, effort, account, history, tools and permissions; the agent loads the `annotate-live` skill, opens the
+  toolbar with `annotate_live_open`, and waits for your batches with a one-shot `monitor` that reads a durable journal
+  (`<state>/annotate-live/`). Batches reach the agent one at a time, in the order sent; Apply or Discard releases the next. A
+  batch is either a fix or **three alternatives** written into a local HTML, JSX/TSX, Vue, Svelte or Astro source, which you cycle
+  and choose in the toolbar before the usual Before/After review. Queued and unreviewed work survives a stop, an interruption
+  and a restart; a page reload or hot reload reconnects by itself. The Before/After move checks every path first and never
+  overwrites an edit made in the meantime: it stops, and the agent asks you. A batch that cannot be restored cannot be discarded.
+  New tools: `annotate_live_open|begin|ready|ack|status`. Page text is untrusted data throughout.
+  **Removed:** `/annotate:notes`, `/annotate:submit`, `/annotate:clear`, the full-screen Annotate page, `page_notes_list` and
+  `page_notes_read`, the `annotations.*` note/send/review server methods, `annotations.capture.inspect|setPick|stopInspect|next` and every
+  `terminal.annotations.*` call; added `annotations.live.status`. **Destructive, authorized migration:** on first use after the upgrade every
+  legacy annotation record in `<data root>/annotations/` (unsent, shared and resolved) is permanently deleted and you are told once (page 13, ADR-0106).
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.17-unstable
+
+- **Session cases: save a conversation with a note, browse the library, and sweep it for fixes.**
+  The built-in `session-meta` plugin ships switched off. With it on, `/session-meta:save <note>` freezes
+  the conversation's settled runs into `cases/<id>/` (a note, a bounded digest of what the agent was
+  told and did, and the run ids), `/session-meta:` opens a full-screen library, and `/session-meta:sweep [focus]`
+  has the agent group similar cases and write a report plus one design proposal per pattern in the
+  owning repository. `case_save`, `cases_list` and `cases_read` are the model tools; the `case-sweep`
+  skill is self-contained. The case files are canonical and the new `cases` table in `index.sqlite`
+  is derived. No product code is changed by a sweep (page 08, ADR-0104).
+
+- **Pointer movement no longer changes terminal UI state or styling.** Lists, tabs, prompt choices,
+  panels and links ignore hover; keyboard navigation, mouse clicks, wheel scrolling and drag-to-select
+  text remain available.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.16-unstable
+
+- **Plugin Discover reads like a directory, and the manager gains Errors and Stats.** `/plugins` now
+  opens on Discover with a position heading, the boxed search, a marketplace counts line filtered by
+  `ctrl+s`, and one flat list of two-line rows: a check or circle for the install state, the bright
+  name, a muted marketplace and either the published install count or the version, then the muted
+  description. Wide terminals no longer split Discover into a detail pane; Enter opens a scrollable
+  Details page. The catalog's optional `stats.installs` is authored metadata and is never measured by
+  the harness. The tab strip is Discover, Installed, Marketplaces, Errors and Stats, where Errors
+  lists every part that failed to load plus catalog, marketplace and proposal failures, and Stats
+  counts plugins, parts, kinds, sources and marketplace entries. Overflow indicators now say how many
+  rows are hidden (`↓ 3747 more`).
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.15-unstable
+
+- **Every command that waits shows a status.** A slash command that has not finished after 250 ms
+  shows the working row with a spinner, what it is doing and the time it has taken; command pages show
+  the name of each pending Harness call at their foot. `/update` now says `Checking for updates…` and
+  `Installing X with npm…`, Esc cancels it (the npm child stops; it also times out after 10 minutes),
+  and quitting no longer leaves npm running. `/reload`, `/remote-control`, `/export`, `/new`,
+  `/session`, `/fork`, `/clone`, `/history`, `/desktop:`, `/annotate:submit` and `/variant:refine`
+  name their wait. Typing while a command runs now says which command is running and whether Esc can
+  stop it, instead of "Finish or cancel the active command first." Esc leaves the Harness page while an
+  action runs (INV-TUI-9, PAR-021).
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.14-unstable
+
+- **Annotations sent from the page reach the conversation, and the terminal asks to confirm them.** A client terminal now delivers an annotation send through its live session; it used to wait 90 s for a Pi handshake that never arrives, which left no user turn and held the composer on "Finish or cancel the active command first." The annotate page also opens the confirmation itself when an annotation from the page waits for it, and a toolbar Send with unconfirmed annotations says so instead of "Nothing to send".
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.13-unstable
+
+- Added an explicit saved outside-project write permission shared across eligible interactive sessions, with Allow once and revocation controls. Tool approval settings now support dynamic groups that include future members while retaining existing individual grants.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.12-unstable
+
+- **Neutral annotator chrome, one gradient action, and a border-only selection.** The toolbar has no
+  border of its own, every non-accent control, label, divider, prompt field, queue drawer, pin and
+  chip is neutral gray instead of violet-tinted, and the primary action (`Send`/`Queue`, `Apply`)
+  carries the only colour: a blue-to-violet gradient. Pressed toggles (`Pick`, `Before`/`After`) use a
+  light gray fill, and the selection outline is a 2 px border with no tint, glow or freeze pulse, in
+  both the picker and the search/reveal overlay.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.11-unstable
+
+- **Retarget an annotation to the component around it.** The annotator popover now carries **Parent**
+  and **Child** chips (`Alt+↑` / `Alt+↓`) that walk the frozen target one level at a time through the
+  composed tree, so a note can be about the card, list row or section instead of the button inside it.
+  Slots and zero-size wrappers are stepped over, excluded content and `document.body` stop the walk
+  with a toast, text selections offer no retargeting, and the target stays an ordinary element target,
+  so pins, reveal, delivery and both front ends are unchanged. Chips carry `data-retarget`, not
+  `data-action`, so moving the target never sends the comment.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.10-unstable
+
+- **A frosted annotator tray with icon controls and an eased selection outline, in both front ends.**
+  The in-page floating toolbar (`annotations/pageScript.ts`) is one flat glass surface: rounded
+  rectangles instead of pills, a semi-transparent tinted backdrop with blur, hairline groups, and a
+  glyph on every action (`Pick`, queued, `Send`, `Apply`, `Discard`, `Annotate more`, close), with the
+  before/after preview toggle kept as a labelled two-state switch. The hover outline is a single
+  reused rectangle that glides between components over 140ms ease-out-quint, snaps into place the
+  first time and fades in, mirroring the impeccable live overlay; a click freezes it with one
+  expanding ring. Accent, popover, queue drawer, pins and reveal outline share the same violet, and
+  `prefers-reduced-motion`, forced-colors, and a no-`backdrop-filter` fallback are all handled.
+  Presentation only: no command, protocol, or behaviour change, and the App's `AnnotatePanel` is
+  unchanged.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.9-unstable
+
+- **In-page floating annotator toolbar and zero-configuration auto-injection.**
+  - **Live floating toolbar:** Built a Closed-Shadow-DOM toolbar floating over any real web page or app, eliminating separation between website and DevTools app commands. Features a toggleable element picker (`p` / toolbar button) that allows clicking buttons and routing across pages normally without capturing annotations until re-enabled.
+  - **Annotation queueing and prompt send:** Capturing notes places numbered pins and queues them in an expandable drawer. An inline prompt input (`q`) bundles instructions with all queued notes to send them in a single batch to the agent for direct code editing.
+  - **Working-tree Before/After review:** When the agent finishes code changes, the toolbar and terminal surface a review dock (`b`, `y`, `x`, `n`) to preview Before/After changes in the live app, Apply the fix and resolve notes, Discard to re-queue, or Annotate more.
+  - **Zero-configuration auto-injection:** Running `/annotate:` with no arguments discovers workspace entry files (`index.html`, `app/layout.tsx`, `src/app/layout.tsx`, `+layout.svelte`, `app.vue`, etc.) and auto-injects the loopback bridge script with clean comment markers (`<!-- xagent:annotate:start -->` and `{/* xagent:annotate:start */}`), cleaning up on exit or signal interrupts.
+  - **Agent model tool (`page_notes_attach`):** Added a model tool with `detect`, `inject`, and `cleanup` actions so agents can autonomously locate project layouts and mount or remove the toolbar.
+  - **Server methods & parity:** Added `annotations.bridge.inject`, `annotations.bridge.cleanup`, and `annotations.bridge.candidates` server RPC methods, keeping parity across the terminal TUI and desktop host.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.8-unstable
+
+- **Option to always allow desktop control.** A person can now set desktop control to always allow access across all non-forbidden apps without asking per app each time. The setting is kept on this device in `desktop.json` (`alwaysAllow: true`), and can be toggled via `xagent desktop always-allow [on|off]`, the `/desktop:` terminal menu, server RPC (`desktop.setAlwaysAllow`), or directly on the first-time app prompt ("Always allow all apps"). Forbidden applications (terminals, System Settings, Keychain Access, Password managers, Script Editor) remain strictly blocked, and consequential actions (send, buy, delete, account changes, Return key) continue to require explicit human decisions per ADR-0095.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.7-unstable
+
+- **Terminal pages share one visual language (ADR-0101).** Every page, centred dialog and block draws an accent rule, a header with the title before its tabs, and a dim italic hint. The search box is rounded and lights up while it is active. A selected row carries a `❯` and an accent label instead of a filled bar. Statuses are glyphs (`✓ ✗ ⚠ ○ ●`) from one table, and attention is yellow. Plugins Installed groups rows into Needs attention, User and Built-in, with Type and Source columns; Settings and the package actions move into each plugin's Enter menu. The doctor table shows glyphs and no header. The chat's palette and the App's tokens are unchanged. Terminal only; the App's own screens are a separate follow-up.
+
+- **Claude Code marketplaces are built in, and their plugins install (ADR-0100).** The Marketplace
+  now includes `claude-plugins-official` and `anthropic-agent-skills` next to the Xingular Hub. Hide one
+  in Plugins > Marketplaces and restore it from the same tab; add others from GitHub as before. A plugin
+  in a repository sub-folder, with a relative path, or described as a skill bundle installs from an
+  immutable snapshot of one commit, fetched from `codeload.github.com`, extracted by a bounded extractor
+  that refuses links and unsafe paths, and checked against a digest on every listing. 316 of the 317
+  official plugins install; installs stay switched off and untrusted, and hooks, LSP servers and setup
+  commands stay inactive. The terminal groups plugins by marketplace with a Source filter, and
+  `xagent hub` gains `marketplace list|add|refresh|remove|restore-defaults`, `list --marketplace
+  --search --limit --offset`, and `marketplace/plugin[@version]` names. New method
+  `hub.marketplaces.restoreDefaults`; new optional `builtin` and `hiddenDefaults` fields on the overview, and `packageSource` on each receipt (reported, not stored). A skill
+  bundle's declared skills are now the whole set when its manifest says `strict: false`. Repository names
+  with `.` or `..` segments are refused. ADR-0092 is superseded.
+- **A new welcome header.** The empty terminal now opens with Bolt, a small orange robot mascot, in the
+  top-left corner, with the product name and version, the model, thinking level and account, and the
+  working folder and branch beside it, then `Welcome back!` and the `/help` hint. It replaces the
+  centered block `X` and tagline. Below 40 columns the mascot is dropped.
+- **Update detection (ADR-0099).** The terminal checks npm once a day, in the background, for a newer
+  version on its own channel (`unstable` for `-unstable` builds, otherwise `latest`). A newer version
+  shows in the welcome header (`→ 2.3.7-unstable available`, with a `/update` hint) or as one notice in
+  a resumed conversation. `/update` checks again, asks, and installs the exact version with
+  `npm install -g`; `/update check` and `xagent update --check` only report. New: `update.status`
+  (read-only; no install method), a `/doctor` "Harness version" check, and the App's Settings banner and
+  `/update` reply, which report only because the App bundles its own Harness. Turn checks off with
+  `XINGULAR_HARNESS_NO_UPDATE_CHECK=1`; they are also off in CI and in a source checkout.
+- **New terminal brand colours.** Blue is now `#b3b9f4` (accent, links, plan mode, `/help`, command
+  and skill tokens, and the pages drawn by the Pi theme) and orange is `#ca7c5e` (the mascot and
+  other primary marks). Link hover is `#d5d8f9`; the Pi theme's deep blue is `#6f78c9`.
+- **The `/btw` block can fill the page.** `Alt+M` (`app.sideQuestion.expand`, rebindable) toggles the
+  side-question dock between its short answer window and a full-page height that follows the terminal
+  rows; the composer stays visible, and a new question or a dismissal starts compact. Terminal only; the
+  App's side-question screen is a separate follow-up.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.6-unstable
+
+- **The agent can run a command in the background and pause until it ends (ADR-0097).** `monitor`,
+  `monitor_wait` and `monitor_stop` are on for every session with harness tools. In notify mode the
+  lines the agent asked for (`match`) reach it between its steps as untrusted data; with `wait: true` the
+  reply parks inside the tool call, makes no model request, and resumes when the command exits, a line
+  matches or the time limit passes. A monitor runs in the same sandbox and plan-mode scope as Bash, ends
+  with its run, and is stopped if it prints too much. New: `monitors.list`, `monitors.stop`, the
+  `monitors.changed` notice, and `monitor.started|output|parked|resumed|ended` run events. The terminal
+  has the tools but no `/monitors` page or in-process registration yet (PAR-025).
+- **A session list shows where each session stands, and can pause or end it (ADR-0096).**
+  `sessions.status` reports working, waiting, paused, interrupted, failed or idle per saved history;
+  `sessions.pause` interrupts the reply a live session is working on; `sessions.end` interrupts and
+  closes it. The terminal's `/session` page (also `/resume`) shows the status and takes `Ctrl+P` (pause)
+  and a double `Ctrl+E` (end). Pause is an interrupt: no run state changes, and `paused` is derived from
+  a `user_abort` stop. The run index gains a `native_session_id` column (migration 9, backfilled).
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.5-unstable
+
 - **Built-in plugins can ship dormant, and the agent can ask for them.** A plugin with an `optional`
   block (`useWhen`, `risk`, `requires`, how it is enabled) is listed with its readiness in `plugins.list`
   and in `/plugins`. An attended agent calls `request_capability`; the person answers a question card
@@ -30,6 +274,8 @@
   as Pi is given them, named by frontmatter `name`) in terminals and structured sessions.
 - **A long required skill is cut on its own.** The 12,000-character budget of `required-skills` is shared
   out per skill; each cut skill ends with a notice naming it, `skill_load <name>` and its `SKILL.md` path.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
 
 ## 2.3.4-unstable
 

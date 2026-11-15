@@ -20,7 +20,7 @@ import type { ToolSpec } from '../tools/types'
 import { PLAN_REPAIR_CUSTOM_TYPE, PLAN_REPAIR_INSTRUCTIONS, finalizePlanOutcome } from './planMode'
 import { MAX_CHECKPOINT_CHECKS, MAX_CHECKPOINT_FILES, MAX_CHECKPOINT_SUMMARY, type Checkpoint, type CheckpointCheck, type TodoItem } from './contracts'
 import { withTransientRetry } from '../pi/retryPolicy'
-import { STALL_CHECK_MS, onlyWaitingForChildren, replyStalled } from './stallWatch'
+import { STALL_CHECK_MS, onlyWaitingForChildren, replyStalled, waitingOnMonitors } from './stallWatch'
 import { activeToolBeat, derivedReason, type SliceState } from './workSlice'
 import type { GoalController, GoalState } from './goal'
 import { goalStopOutcome, handoffFields, stopCheckpointReason, stopSummary } from './goalStop'
@@ -43,12 +43,17 @@ import type { ActiveRun } from './registry'
 export { EFFORTS }
 export type { Effort }
 
+/** A steer the harness writes for the model alone: it is never a message the person's surfaces show. */
+export const HIDDEN_STEER_TYPE = 'xingular-steer'
+
 /** What one turn needs once its prompt is compiled and its tools are chosen. */
 export interface TurnParams {
   runId: string
   /** Child runs may not gain tools registered by extensions outside their snapshot. */
   restrictTools?: boolean
   settle?: () => Promise<void>
+  /** The deadlines of the monitor waits parked now; the stall watch pauses only until they pass (ADR-0097). */
+  monitorWaits?: () => number[]
   /**
    * A live session (ADR-0083): called instead of disposing the Pi session when the run settles, so
    * the next run of the conversation can use it again. `close` asks to end the session instead,
@@ -86,7 +91,7 @@ export interface TurnParams {
   onRefusal?: (toolCallId: string, name: string, refusal: Refusal) => void
   images?: { mediaType: string; data: string }[]
   requiresImageInput?: boolean
-  /** App-origin notes placed before the text of the request. */
+  /** Context saved as hidden messages before the request: the app's notes and a client's follow-up note. */
   preamble?: string | null
   /** Unattended: no project extensions, no context files, settings held in memory. */
   automatic?: boolean
@@ -168,7 +173,7 @@ export interface PiSessionLike {
   steer?(text: string): Promise<'handled' | 'queued'>
   /** Drops queued messages Pi has not delivered. */
   clearQueue?(): unknown
-  sendCustomMessage?(message: { customType: string; content: string; display: boolean; details: unknown }, options: { triggerTurn: boolean }): Promise<void>
+  sendCustomMessage?(message: { customType: string; content: string; display: boolean; details: unknown }, options: { triggerTurn?: boolean; deliverAs?: 'steer' | 'followUp' | 'nextTurn' }): Promise<void>
   abort(): Promise<void>
   dispose(): void
   compact?(instructions?: string): Promise<unknown>
@@ -424,7 +429,7 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
     if (run.finished || stalled) return
     const at = Date.now()
     const tools = [...toolsInFlight.values()]
-    if (run.waiting || onlyWaitingForChildren(tools.map((tool) => tool.name))) {
+    if (run.waiting || onlyWaitingForChildren(tools.map((tool) => tool.name)) || waitingOnMonitors(at, tools.map((tool) => tool.name), params.monitorWaits?.() ?? [])) {
       progressAt = at
       return
     }
@@ -468,7 +473,14 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
     const index = pendingSteers.lastIndexOf(text)
     if (index >= 0) pendingSteers.splice(index, 1)
   }
-  run.onSteer(async (text) => {
+  run.onSteer(async (text, options) => {
+    // A hidden steer is the harness's own text, not the person's: it goes to the model without
+    // entering the transcript, and it is not a `message.steered` the surfaces would show (ADR-0089).
+    if (options?.hidden) {
+      if (!session.sendCustomMessage) throw new HarnessError('provider_error', 'The Pi session cannot receive a hidden message.')
+      await session.sendCustomMessage({ customType: HIDDEN_STEER_TYPE, content: text, display: false, details: {} }, { deliverAs: 'steer' })
+      return
+    }
     if (!accepting || !session.steer) throw new HarnessError('run_not_active', 'This reply is not accepting messages.')
     pendingSteers.push(text)
     try {
@@ -724,10 +736,11 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
       if (!session.sendCustomMessage) throw new HarnessError('provider_error', 'The Pi session cannot receive a hidden note.')
       await session.sendCustomMessage({ customType: note.customType, content: note.content, display: false, details: {} }, { triggerTurn: false })
     }
-    const command = /^\/(\S+)/.exec(params.text)?.[1]
-    if (params.preamble && command) {
-      if (!session.sendCustomMessage) throw new HarnessError('provider_error', 'The Pi session cannot receive the command context.')
-      await session.sendCustomMessage({ customType: 'xingular-preamble', content: params.preamble, display: false, details: {} }, { triggerTurn: false })
+    if (params.preamble) {
+      if (!session.sendCustomMessage) throw new HarnessError('provider_error', 'The Pi session cannot receive the request context.')
+      // A preamble is context data, and says so: the person's own text stays their message.
+      const content = `[Harness context update — not a user message]\n\n${params.preamble}`
+      await session.sendCustomMessage({ customType: 'xingular-preamble', content, display: false, details: {} }, { triggerTurn: false })
     }
     let initialBashInstruction: string | undefined
     if (params.initialBashContext) {
@@ -806,7 +819,8 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
       await session.sendCustomMessage({ customType: 'xingular-initial-bash', content: initialBashInstruction, display: false, details: {} }, { triggerTurn: false })
       initialBashInstruction = undefined
     }
-    const prompt = params.preamble && !command ? `${params.preamble}\n\n${params.text}` : params.text
+    // Context reaches the model as hidden messages only: the person's own text stays their message.
+    const prompt = params.text
     const images = (params.images ?? []).map((image) => ({ type: 'image', mimeType: image.mediaType, data: image.data }))
     accepting = true
     try {

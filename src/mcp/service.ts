@@ -20,7 +20,14 @@ import type { SessionBroker } from '../sessions/sessions'
 import type { ToolSession, ToolSpec } from '../tools/types'
 import { allowed, Connections, webUrl } from './connections'
 import { isSignInRequired, McpManager, signInRequired } from './manager'
-import { builtinConnections, REA_CONNECTION_ID, REA_SKILL_CONTRIBUTION, reaLauncher, reaRuntimeSupported } from './builtinConnections'
+import { builtinConnections, REA_CONNECTION_ID, REA_SKILL_CONTRIBUTION, TLDRAW_CONNECTION_ID, TLDRAW_SKILL_CONTRIBUTION, reaLauncher, reaRuntimeSupported, tldrawLauncher } from './builtinConnections'
+
+const BUILTIN_CONNECTOR_SKILLS: Record<string, string> = {
+  [REA_CONNECTION_ID]: REA_SKILL_CONTRIBUTION,
+  [TLDRAW_CONNECTION_ID]: TLDRAW_SKILL_CONTRIBUTION
+}
+
+const TLDRAW_READ_TOOLS = new Set(['tldraw_read', 'tldraw_list', 'tldraw_search', 'tldraw_get_shapes'])
 import { signIn, type OAuthHost } from './oauth'
 import type { AppOAuthClients, Connection, HttpConfig, LaunchConfig, McpSource, McpTrace } from './types'
 
@@ -163,16 +170,19 @@ export class ConnectedApps implements SessionBroker {
     this.manager = new McpManager(this.oauth)
     options.bus.on((notice) => {
       if (notice.type !== 'plugins.changed') return
-      const sessions = new Map<string, boolean>()
-      for (const grant of this.grants.values()) {
-        let allowed = false
-        try {
-          allowed = builtinConnections(options.env.root, grant.caller).length > 0
-            && (!grant.capabilities || grant.capabilities.connectors.includes(REA_CONNECTION_ID) && grant.capabilities.contributions.includes(REA_SKILL_CONTRIBUTION))
-        } catch { /* no open data root */ }
-        sessions.set(grant.sessionId, (sessions.get(grant.sessionId) ?? false) || allowed)
+      for (const [id, skill] of Object.entries(BUILTIN_CONNECTOR_SKILLS)) {
+        const sessions = new Map<string, boolean>()
+        for (const grant of this.grants.values()) {
+          if (grant.capabilities && !grant.capabilities.connectors.includes(id)) continue
+          let allowed = false
+          try {
+            allowed = builtinConnections(options.env.root, grant.caller).some(connection => connection.id === id)
+              && (!grant.capabilities || grant.capabilities.connectors.includes(id) && grant.capabilities.contributions.includes(skill))
+          } catch { /* no open data root */ }
+          sessions.set(grant.sessionId, (sessions.get(grant.sessionId) ?? false) || allowed)
+        }
+        for (const [sessionId, allowed] of sessions) if (!allowed) void this.manager.close(id, sessionId)
       }
-      for (const [sessionId, allowed] of sessions) if (!allowed) void this.manager.close(REA_CONNECTION_ID, sessionId)
     })
   }
 
@@ -227,8 +237,8 @@ export class ConnectedApps implements SessionBroker {
 
   private async reachable(session: BrokerSession): Promise<Connection[]> {
     const scope = { agentId: session.caller.agentId, projectId: session.caller.projectId }
-    const scoped = [...this.connections.forScope(scope).filter(connection => connection.id !== REA_CONNECTION_ID), ...builtinConnections(this.options.env.root, scope)]
-    const frozen = session.capabilities ? scoped.filter((connection) => session.capabilities!.connectors.includes(connection.id) && (connection.id !== REA_CONNECTION_ID || session.capabilities!.contributions.includes(REA_SKILL_CONTRIBUTION))) : scoped
+    const scoped = [...this.connections.forScope(scope).filter(connection => !(connection.id in BUILTIN_CONNECTOR_SKILLS)), ...builtinConnections(this.options.env.root, scope)]
+    const frozen = session.capabilities ? scoped.filter((connection) => session.capabilities!.connectors.includes(connection.id) && (!BUILTIN_CONNECTOR_SKILLS[connection.id] || session.capabilities!.contributions.includes(BUILTIN_CONNECTOR_SKILLS[connection.id]!))) : scoped
     const policy = this.options.policy.connections
     // Nothing to narrow: the application is not asked.
     if (!policy || !frozen.length) return frozen
@@ -241,6 +251,7 @@ export class ConnectedApps implements SessionBroker {
       if (!reaRuntimeSupported()) throw new HarnessError('mcp_unavailable', 'REA requires Node 22.23.4+, 24.22.1+, or 26.12.1+. Start the Harness with a supported Node runtime.')
       if (!reaLauncher()) throw new HarnessError('mcp_unavailable', 'The bundled REA runtime is missing or has the wrong version. Reinstall the Harness package.')
     }
+    if (connection.id === TLDRAW_CONNECTION_ID && !tldrawLauncher()) throw new HarnessError('mcp_unavailable', 'The bundled tldraw MCP runtime is missing or has the wrong version. Reinstall the Harness package with optional dependencies.')
     return this.connections.launch(connection)
   }
 
@@ -274,6 +285,7 @@ export class ConnectedApps implements SessionBroker {
           config = await this.launch(connection)
           const client = await this.manager.client(session.sessionId, config)
           for (const tool of (await client.listTools({}, { timeout: 15000 })).tools) {
+            if (connection.id === TLDRAW_CONNECTION_ID && !TLDRAW_READ_TOOLS.has(tool.name)) continue
             const alias = `mcp_${createHash('sha256').update(`${connection.id}:${tool.name}`).digest('hex').slice(0, 12)}_${tool.name.replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 40)}`
             tools.push({ name: alias, description: `${connection.name}: ${tool.description ?? tool.name}`, inputSchema: tool.inputSchema, connectionId: connection.id, tool: tool.name })
           }
@@ -291,7 +303,7 @@ export class ConnectedApps implements SessionBroker {
           return { tools, errors: [] }
         } catch (error) {
           const unauthorized = isSignInRequired(error)
-          const message = unauthorized ? signInRequired(connection).message : connection.id === REA_CONNECTION_ID && error instanceof HarnessError ? error.message : `${connection.name} could not load its tools. Check its scope in Capability → Connectors.`
+          const message = unauthorized ? signInRequired(connection).message : connection.id in BUILTIN_CONNECTOR_SKILLS && error instanceof HarnessError ? error.message : `${connection.name} could not load its tools. Check its scope in Capability → Connectors.`
           if (unauthorized) await this.manager.close(connection.id, session.sessionId)
           this.connectionFailed(connection.id, unauthorized)
           return { tools: [], errors: [{ connection: connection.name, message }] }
@@ -343,7 +355,7 @@ export class ConnectedApps implements SessionBroker {
       const client = await this.manager.client(session.sessionId, config)
       // Access can be revoked while a server starts. Recheck after the final await before dispatch.
       if (!(await this.reachable(session)).some(connection => connection.id === tool.connectionId)) throw new HarnessError('mcp_access_denied', 'Connection access was revoked before the call started.')
-      if (tool.connectionId === REA_CONNECTION_ID && !builtinConnections(this.options.env.root, session.caller).length) throw new HarnessError('mcp_access_denied', 'Connection access was revoked before the call started.')
+      if (tool.connectionId in BUILTIN_CONNECTOR_SKILLS && !builtinConnections(this.options.env.root, session.caller).some(connection => connection.id === tool.connectionId)) throw new HarnessError('mcp_access_denied', 'Connection access was revoked before the call started.')
       this.valid(session)
       this.activeRun(session)
       const connection = this.calls.get(toolCallId)!.connection
@@ -390,7 +402,7 @@ export class ConnectedApps implements SessionBroker {
     run.emit('tool.started', { toolCallId, name: tool, summary: connection.name })
     if (!isRead && !preview) {
       const action = JSON.stringify(proposal ?? this.connections.scrub(args, connection.id), null, 2)
-      const decision = await run.requestApproval({ requestId: `mcp-${newId()}`, target: connection.name, action: `${tool}\n${action}`, standing: 'switch', timeoutMs: 300_000 })
+      const decision = await run.requestApproval({ requestId: `mcp-${newId()}`, target: connection.name, action: `${tool}\n${action}`, standing: apply ? 'none' : 'switch', timeoutMs: 300_000 })
       if (decision !== 'approved') {
         run.emit('tool.completed', { toolCallId, name: tool, ok: false })
         throw new HarnessError('mcp_denied', 'The user denied the MCP operation or its approval expired.')

@@ -38,11 +38,12 @@ async function start(hubOptions: Partial<ConstructorParameters<typeof HostHub>[0
   // A short folder: a Unix socket path has a small length limit.
   const dir = mkdtempSync(join(tmpdir(), 'hh-'))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
-  const harness = createHarness({ dataRoot: join(dir, 'data'), stateDir: join(dir, 'state'), secrets: memorySecretStore(), sessionFactory: factory() })
+  let harness: Harness
+  const hub = new HostHub({ root: () => harness.env.root, awayMs: 0, ...hubOptions })
+  harness = createHarness({ dataRoot: join(dir, 'data'), stateDir: join(dir, 'state'), secrets: memorySecretStore(), sessionFactory: factory(), personalShell: hub.personalShell })
   cleanup.push(() => harness.close())
   mkdirSync(join(dir, 'state'), { recursive: true })
   harness.accounts.create('Main', 'apiKey')
-  const hub = new HostHub({ root: () => harness.env.root, awayMs: 0, ...hubOptions })
   const server = await serveSocket(harness, join(dir, 'state', 'h.sock'), {}, { hub })
   cleanup.push(() => server.close())
   const clients: HarnessClient[] = []
@@ -65,6 +66,89 @@ const events = (client: HarnessClient): RunEvent[] => {
 }
 
 describe('a host on the shared harness', () => {
+  it('routes personal shells only to their creating connection and forgets them on disconnect', async () => {
+    const { connect, hub } = await start()
+    const first = await connect()
+    const second = await connect()
+    const plain = await connect()
+    const calls: Array<{ method: string; params: unknown }> = []
+    for (const client of [first, second]) {
+      for (const method of ['create', 'attach', 'write', 'resize', 'close']) {
+        client.handle(`personalShell.${method}`, params => {
+          calls.push({ method, params })
+          if (method === 'create') return { id: 'native' }
+          if (method === 'attach') return { id: 'native', data: 'eA==', cursor: '1', truncated: false, exited: false, exitCode: null }
+          return null
+        })
+      }
+    }
+    await first.call('host.register', { name: 'first', personalShell: true })
+    await second.call('host.register', { name: 'second', personalShell: true })
+    expect(await plain.call('personalShell.status')).toMatchObject({ available: false })
+    await expect(plain.call('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24 })).rejects.toMatchObject({ code: 'host_unavailable' })
+    expect(await first.call('personalShell.status')).toMatchObject({ available: true })
+    const { id } = await first.call<{ id: string }>('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24 })
+    expect(id).not.toBe('native')
+    await expect(second.call('personalShell.write', { id, data: 'secret' })).rejects.toMatchObject({ code: 'not_found' })
+    await expect(plain.call('personalShell.attach', { id })).rejects.toMatchObject({ code: 'host_unavailable' })
+    expect(await first.call('personalShell.attach', { id })).toMatchObject({ id, data: 'eA==' })
+    await first.call('personalShell.write', { id, data: 'hello' })
+    await first.call('personalShell.resize', { id, cols: 90, rows: 30 })
+    expect(calls).toContainEqual({ method: 'write', params: { id: 'native', data: 'hello' } })
+    await first.call('personalShell.close', { id })
+    await expect(first.call('personalShell.attach', { id })).rejects.toMatchObject({ code: 'not_found' })
+    const other = await first.call<{ id: string }>('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24 })
+    first.close()
+    await first.closed
+    await until(() => !hub.hostNames().includes('first'))
+    const reconnected = await connect()
+    await reconnected.call('host.register', { name: 'first', personalShell: true })
+    await expect(reconnected.call('personalShell.attach', { id: other.id })).rejects.toMatchObject({ code: 'not_found' })
+  })
+
+  it('invalidates shells when a host is replaced or withdraws its backend', async () => {
+    const { connect } = await start()
+    const first = await connect()
+    const closed: string[] = []
+    first.handle('personalShell.create', () => ({ id: 'native' }))
+    first.handle('personalShell.close', params => { closed.push(`first:${params.id}`) })
+    await first.call('host.register', { name: 'host', personalShell: true })
+    const created = await first.call<{ id: string }>('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24 })
+    const replacement = await connect()
+    replacement.handle('personalShell.create', () => ({ id: 'native' }))
+    replacement.handle('personalShell.close', params => { closed.push(`replacement:${params.id}`) })
+    await replacement.call('host.register', { name: 'host', personalShell: true })
+    await expect(first.call('personalShell.write', { id: created.id, data: 'x' })).rejects.toMatchObject({ code: 'host_unavailable' })
+    await expect(replacement.call('personalShell.write', { id: created.id, data: 'x' })).rejects.toMatchObject({ code: 'not_found' })
+    const next = await replacement.call<{ id: string }>('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24 })
+    await replacement.call('host.register', { name: 'host' })
+    expect(await replacement.call('personalShell.status')).toMatchObject({ available: false })
+    await replacement.call('host.register', { name: 'host', personalShell: true })
+    await expect(replacement.call('personalShell.attach', { id: next.id })).rejects.toMatchObject({ code: 'not_found' })
+    await until(() => closed.length === 2)
+    expect(closed).toEqual(['first:native', 'replacement:native'])
+  })
+
+  it('does not expose a shell created after its connection is replaced', async () => {
+    const { connect } = await start()
+    const first = await connect()
+    let finish: ((value: { id: string }) => void) | undefined
+    let started = false
+    const closed: string[] = []
+    first.handle('personalShell.create', () => new Promise(resolve => { started = true; finish = resolve }))
+    first.handle('personalShell.close', params => { closed.push(params.id) })
+    await first.call('host.register', { name: 'host', personalShell: true })
+    const creating = first.call('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24 })
+    await until(() => started)
+    expect(started).toBe(true)
+    const replacement = await connect()
+    await replacement.call('host.register', { name: 'host', personalShell: true })
+    finish!({ id: 'late' })
+    await expect(creating).rejects.toMatchObject({ code: 'host_unavailable' })
+    await until(() => closed.length > 0)
+    expect(closed).toEqual(['late'])
+  })
+
   it('needs a name to register', async () => {
     const { connect } = await start()
     const client = await connect()

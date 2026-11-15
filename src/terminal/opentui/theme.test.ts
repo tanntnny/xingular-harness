@@ -11,7 +11,7 @@ describe('cache hit colors', () => {
 
 describe('theme color blending', () => {
   it('blends the warm primary and warning colors smoothly', () => {
-    expect(blendHexColor(opentuiTheme.primary, opentuiTheme.warning, 0.5)).toBe('#f4c391')
+    expect(blendHexColor(opentuiTheme.primary, opentuiTheme.warning, 0.5)).toBe('#e0a051')
   })
 
   it('clamps the blend amount and keeps invalid colors unchanged', () => {

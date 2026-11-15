@@ -87,8 +87,11 @@ callable result for one run.
   extension's namespace. Neither is exposed as a bare plugin alias. Standalone prompt templates
   retain their existing form. See page 11 for routing and collision rules.
 - **Release-owned REA plugin.** `rea` ships switched off and owns a version-matched upstream skill and local MCP server. The plugin attachment controls both for each caller; the server is a virtual connector, never a saved `connections.json` entry. Its calls use the connected-apps broker and approvals. Its `callTimeoutSeconds` plugin setting defaults to 450 seconds. Enabling the plugin grants no tool permissions.
+- **Release-owned tldraw plugin.** `tldraw` is disabled by default and owns a skill and virtual local MCP connector, scoped and frozen like REA. The pinned optional MCP package and export CLI are installed with the Harness's optional dependencies; enabling the plugin does not install, download, or grant permissions. Every MCP call requires approval. The broker exposes only the MCP server's four read operations because its shape-writing operations can produce invalid tldraw records. The MCP process runs with the user's OS permissions and accepts absolute paths outside its default folder; its file validation is structural only. The export CLI needs its Puppeteer browser and a supported Node version; installs that omit optional packages or lifecycle scripts may leave it unavailable. An existing Hub-owned `tldraw-skill` is not removed automatically; the selected built-in skill takes precedence over discovered skills, while a pinned variant skill still wins.
 - **Release-owned inspection skill.** The `tui-inspection` built-in plugin owns the on-demand `tui-inspection` skill. Its switch uses the existing attachment store and its selected contribution enters the frozen capability set. Structured runs and terminal preparation load it only when selected; a same-named pinned variant skill wins independently. Its optional external inspection tool is never downloaded automatically.
+- **Release-owned session meta.** The `session-meta` built-in plugin ships switched off and optional. It owns `case_save`, `cases_list`, `cases_read`, the `/session-meta:` commands and the `case-sweep` skill. Its switch uses the attachment store; the selected tools and skill enter the frozen capability set. Enabling it grants no tool permission: saving writes only the local case store (page 08), and the sweep reads cases and source and writes a report and proposals. No external devkit plugin is needed.
 - **Installed package recovery.** Plugin listing keeps configured or Marketplace-receipted package sources visible when no contribution can be discovered. The recovery row cannot be enabled and names its source; receipt-owned removal and update checks use that source, not a potentially colliding manifest name.
+- **Web artifact builder.** The release-owned `web-artifacts-builder` skill is available on demand in structured and terminal sessions as the default workflow for Web artifacts. A pinned variant skill with the same name wins. The skill grants no filesystem, network, artifact-tool or other permission. Its upstream scripts and Apache-2.0 license ship with it.
 - **Plugin authoring.** `plugin_propose` creates a pending proposal, not an installation. The
   release-owned `plugin-authoring` skill is available on demand in structured and terminal sessions;
   a pinned variant's skill of the same name wins. It adds no trust or permission
@@ -118,7 +121,7 @@ callable result for one run.
   (`plugins/optional.ts`). `optionalManifest` depends only on what the release ships, never on what a
   person switched on, so text built from it may sit in the stable prefix (`INV-PRM-2`). The block
   grants nothing: enabling still adds no tool approval or code trust (`INV-CAP-3`). `rea`,
-  `lessons` and `desktop` (page 13) carry the block today. `Plugin.optional` in `plugins.list` adds the live `availability`;
+  `tldraw`, `lessons` and `desktop` (page 13) carry the block today. `Plugin.optional` in `plugins.list` adds the live `availability`;
   the terminal shows it as a row badge and a sentence in the description. The agent reaches these
   plugins through `request_capability` (page 07), owned by the required `capability-requests` plugin.
 - **Contribution switches are strict.** `CapabilitySet.contributions` lists what is switched on, so an
@@ -180,6 +183,10 @@ callable result for one run.
   owner fail closed with owner diagnostics, including collisions between a template and an extension
   command. Package `harness.defaultPrompt` can select only its own unambiguous template for the
   namespace root. Ownership does not change attachment, code trust or permission rules.
+- **INV-PLG-13** A marketplace snapshot is fetched by full commit from an allowed host, extracted by
+  the bounded link-free extractor into a private folder, checked against the reviewed commit, and
+  digested before it is put in place; it runs no code and arrives switched off and untrusted. It is
+  trusted only while its folder matches the receipt's digest.
 - **INV-CAP-1** A capability set only narrows. `intersect` never adds access; a run's set is
   frozen when it starts (`INV-RUN-2`). An agent profile's `plugins` list keeps only the parent's
   contributions of those plugins (required plugins always stay) and drops the tools they own; it
@@ -223,23 +230,39 @@ metadata or availability:
 
 The broad `/harness` browser joins saved plugin/contribution metadata with actual session skills and
 tool registration. A saved on/off state does not prove a resource loaded; origins and owners
-distinguish same-name resources. `/plugins` presents Discovery, Installed and Marketplaces in one
-page; trust and proposal review are reached from Installed. `/marketplace` (alias `/hub`) opens the
+distinguish same-name resources. `/plugins` presents Discover, Installed, Marketplaces, Errors and Stats in one
+page; trust and proposal review are reached from Installed. Discover lists one flat two-line row per
+catalog entry, filtered by marketplace with `ctrl+s`, and Errors lists parts that failed to load. `/marketplace` (alias `/hub`) opens the
 same manager. The existing plugin services handle switching, trust, settings, package installation,
 update and removal. Marketplace-owned package removal through `plugins.remove` delegates to Hub so
 the exact receipt and its resources stay consistent.
 
-Claude Code marketplace sources may be imported from a local directory or manifest, a GitHub
-repository, or a public `raw.githubusercontent.com` manifest. The manifest is untrusted data and
-import runs no code. Marketplace entries are cached per device and survive failed refreshes;
-removing a marketplace does not uninstall its receipts. Currently exact-version npm entries on the
-default registry and GitHub entries pinned to a full commit can be installed. A relative repository-root
-entry can also be installed when its GitHub marketplace itself is pinned to a full commit; other source types are
-listed with a warning and refused. Relative local plugin paths are explicitly deferred: copying from an arbitrary mutable directory cannot guarantee an immutable, symlink-safe snapshot against concurrent replacement with portable path-based Node operations. The source is listed with a warning and installation fails closed without writing a package or receipt. Safe support needs descriptor-relative traversal or an equivalent native snapshot backend, followed by content-bound review and receipt-owned cleanup. Receipts retain the original marketplace and plugin source alongside
-the managed package source. Marketplace source changes share the Hub installation locks. A Claude
-listing's internal catalog version includes a digest of its entry, so changed metadata or source
-cannot be installed through an earlier selection with the same advertised version. Component paths
-declared only in the marketplace entry are reported as inactive; they are not passed to the loader.
+Claude Code marketplaces come from three places. The Harness ships with two built in,
+`anthropics/claude-plugins-official` and `anthropics/skills`; removing one only hides it, and adding
+its source again (or "restore") shows it. A person may add others from a GitHub repository, a public
+`raw.githubusercontent.com` manifest, or a local directory or manifest. A manifest is untrusted
+data and reading it runs no code. Marketplace entries are cached per device, are read only when the
+person refreshes, and survive failed refreshes; removing a marketplace does not uninstall its
+receipts. A GitHub marketplace is read at one commit, learned from the repository archive's global
+header, and every relative plugin path is pinned to it, so a version names exact bytes.
+
+What installs, by source: an exact-version npm package on the default registry; a GitHub repository
+pinned to a full commit; and, as an immutable snapshot (`snapshot` delivery), a sub-folder of such a
+repository, a relative path in a commit-pinned GitHub marketplace, or any of these whose marketplace
+entry declares skills, commands or agents (ADR-0100). A snapshot is the plugin's folder from the
+commit's archive, extracted by a bounded extractor that writes only plain files, refuses links and
+unsafe or colliding paths, and checks the archive names the reviewed commit. It lives in
+`<data>/hub/snapshots/<receipt name>/`, its tree digest is in the receipt, and it is `installed`
+only while the folder still matches that digest. A folder with no plugin manifest gets one written
+from the entry, and `strict: false` makes the listed skills the whole set. Relative paths in a local
+marketplace, `command` and `archive` sources, custom registries, floating npm and unpinned GitHub
+sources are listed with a warning and refused, writing no package or receipt. The only download hosts
+are `raw.githubusercontent.com` and `codeload.github.com`. Receipts retain the original marketplace
+and plugin source alongside the managed package source. Marketplace source changes share the Hub
+installation locks. A Claude listing's internal catalog version includes a digest of its entry, so
+changed metadata or source cannot be installed through an earlier selection with the same advertised
+version. Skills, commands and agents declared in a marketplace entry reach the loader only through
+the written manifest of a snapshot.
 Claude plugin compatibility is partial. The loader discovers default and declared skill folders,
 file-backed command paths as prompt templates, and default or declared agent Markdown files as
 package profiles, including nested agent directories up to eight levels and 50 files. Claude command
@@ -251,7 +274,7 @@ recipes in terminal `/mcp` and App MCP management; they are never connected or c
 Definitions with headers, environment, commands, URL parameters or other fields remain inactive. The plugin listing
 reports unsupported hooks, other MCP forms, LSP, settings and other detected components as an inactive
 compatibility diagnostic; none is executed or configured by discovery. Installation
-still arrives switched off and code is untrusted. (PROP-0013, PROP-0047, ADR-0092.)
+still arrives switched off and code is untrusted. (PROP-0013, PROP-0047, ADR-0092, ADR-0100.)
 
 ### Claude Code input compatibility
 
@@ -262,15 +285,15 @@ Claude Code itself.
 
 | Area | Supported | Inactive or ignored | Refused or omitted |
 |---|---|---|---|
-| Plugin metadata | `name`, `description` and `version` may fall back to `plugin.json`, `.claude-plugin/plugin.json` or `.codex-plugin/plugin.json` when `package.json` has no name; Claude `commands`, `agents` and `skills` path declarations are read. | Unknown Claude metadata is ignored; `defaultEnabled` does not override Harness attachments. Marketplace-only component paths are reported but are not loader paths. | Invalid or unsafe relative declarations are omitted and diagnosed. |
+| Plugin metadata | `name`, `description` and `version` may fall back to `plugin.json`, `.claude-plugin/plugin.json` or `.codex-plugin/plugin.json` when `package.json` has no name; Claude `commands`, `agents` and `skills` path declarations are read. | Unknown Claude metadata is ignored; `defaultEnabled` does not override Harness attachments. Skills, commands and agents declared only in a marketplace entry reach the loader through the manifest written for a snapshot; for other sources they are reported but are not loader paths. | Invalid or unsafe relative declarations are omitted and diagnosed. |
 | Commands | File-backed Markdown in default or declared command folders becomes a Pi prompt template; discovery reads top-level Markdown files only, up to 50. | Inline/named command maps and Claude-specific command substitutions are not interpreted. | Invalid or unsafe paths are omitted. |
 | Agents | Markdown profiles with `name` and `description`; a bounded subset of tool fields is translated into Harness profile fields. | Claude-qualified naming, `plugins`, `variant` and unsupported profile metadata do not carry over; collisions are reported. | Profiles with `disallowedTools`, whose restrictions the Harness cannot enforce faithfully, are rejected. |
-| Skills | Default and declared folders contribute text skills; foreign declared folders are bounded to two directory levels and 100 skills. | Claude-specific frontmatter, substitutions and permission behavior are not guaranteed; Harness and Pi rules apply. | Invalid paths and symlinked resources observed during discovery are skipped. |
+| Skills | Default and declared folders contribute text skills; a manifest with `strict: false` and a `skills` list (a marketplace skill bundle) contributes only the listed skills; foreign declared folders are bounded to two directory levels and 100 skills. | Claude-specific frontmatter, substitutions and permission behavior are not guaranteed; Harness and Pi rules apply. | Invalid paths and symlinked resources observed during discovery are skipped. |
 | Hooks | None from Claude hook declarations. A separate `harness.hooks` declaration is governed by Harness trust and attachment rules. | Claude `hooks` metadata and `hooks/hooks.json` remain inactive. | Claude hook commands are never executed. |
 | LSP | None. | `lspServers` and `.lsp.json` are diagnosed and remain inactive. | LSP servers are not launched. |
 | Settings and other components | No Claude plugin settings, output styles, workflows, channels, themes, monitors, evaluations or dependencies are loaded. | Detected declarations are reported as compatibility warnings; `defaultEnabled` is ignored. | No component code or setup command is run from these fields. |
 | MCP servers | A `type: http` or `type: sse` server with an HTTPS URL can become an inert setup recipe when it has no credentials, query, fragment, non-default port or interpolation. | Discovery never saves, connects or grants approval; recipes require explicit review and save in terminal `/mcp` or App MCP management as disabled configurations. | Definitions with headers, environment, commands or other fields are omitted. |
-| Marketplace sources | Exact-version npm on the default registry and GitHub sources pinned to a full commit; a repository-root relative plugin only when its marketplace is pinned to the matching commit. | Unsupported entries remain inspectable with a warning. | Arbitrary local relative paths, command/archive sources, custom registries, floating npm and unpinned GitHub sources are refused. |
+| Marketplace sources | Exact-version npm on the default registry; GitHub sources pinned to a full commit; sub-folders and relative paths of a commit-pinned GitHub marketplace, as immutable snapshots (ADR-0100). Two Claude marketplaces are built in and can be hidden and restored. | Unsupported entries remain inspectable with a warning. | Relative paths in local marketplaces, command/archive sources, custom registries, floating npm, unpinned GitHub sources and non-GitHub hosts are refused. |
 
 Manifest files are size-bounded and opened without following a final-component symlink; parent
 directory symlinks are rejected when checked. The path-based check/open and resource check/use

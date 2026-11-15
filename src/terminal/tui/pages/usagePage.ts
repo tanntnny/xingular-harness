@@ -4,6 +4,7 @@
 import type { Theme } from '@earendil-works/pi-coding-agent'
 import { matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 
+import type { Limit } from '../../../accounts/store'
 import type { UsageLimitsReport } from '../../../usage/limits/types'
 import type { UsagePeriod, UsageRow, UsageScope, UsageSummary, UsageTotals } from '../../../usage/types'
 import type { TabInfo } from '../chrome'
@@ -104,6 +105,31 @@ function share(value: number, total: number): string {
 
 function tokensOf(row: UsageTotals): number {
   return row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens + row.outputTokens
+}
+
+function remainingPercent(limit: Limit): number | null {
+  return limit.remainingPercent
+    ?? (limit.usedPercent != null
+      ? Math.max(0, Math.min(100, 100 - limit.usedPercent))
+      : limit.remaining != null && limit.limit != null && limit.limit > 0
+        ? Math.max(0, Math.min(100, (limit.remaining / limit.limit) * 100))
+        : null)
+}
+
+function absoluteLimit(limit: Limit): string {
+  return limit.remaining != null
+    ? `${limit.unit === 'usd' ? money(limit.remaining) : limit.unit === 'currency' ? `${limit.remaining.toFixed(2)} ${limit.detail ?? ''}`.trim() : count(limit.remaining)} left`
+    : limit.limit != null
+      ? `limit ${count(limit.limit)}${limit.unit && limit.unit !== 'percent' ? ` ${limit.unit}` : ''}`
+      : ''
+}
+
+function windowLabel(limit: Limit): string {
+  const label = oneLine(limit.label)
+  if (limit.windowMinutes === 300 || /^5-hour window$/i.test(label)) return '5 hours'
+  if (limit.windowMinutes === 10_080 || /^weekly window$/i.test(label)) return 'Weekly'
+  if (limit.windowMinutes === 43_200 || /^monthly window$/i.test(label)) return 'Monthly'
+  return label
 }
 
 type BarTone = 'success' | 'warning' | 'error' | 'dim'
@@ -322,6 +348,50 @@ export class UsagePage implements TerminalPage {
     return { header, body }
   }
 
+  private accountsContent(width: number, theme: Theme, report: UsageLimitsReport): { header: string[]; body: string[] } {
+    const header = this.error ? wrapTextWithAnsi(theme.fg('error', this.error), width) : []
+    const body: string[] = []
+    for (const account of report.accounts) {
+      if (body.length) body.push('')
+      const health = account.health === 'ok' ? '' : ` · ${oneLine(account.health)}`
+      body.push(theme.bold(oneLine(account.label)) + theme.fg('dim', `${account.plan ? ` · ${oneLine(account.plan)}` : ''}${health}`))
+      if (!account.providers.length) {
+        body.push(theme.fg('dim', '  No limit readings.'))
+        continue
+      }
+      for (const provider of account.providers) {
+        const providerName = oneLine(provider.provider)
+        if (provider.source === 'unavailable') {
+          body.push(theme.fg('warning', `  ${providerName}: unavailable`))
+        } else if (account.providers.length > 1) {
+          body.push(theme.fg('muted', `  ${providerName}`))
+        }
+        if (!provider.limits.length && provider.source !== 'unavailable') {
+          body.push(theme.fg('dim', '  No limit readings.'))
+        }
+        for (const limit of provider.limits) {
+          const percent = remainingPercent(limit)
+          const rejected = limit.status === 'rejected'
+          const value = percent === null ? absoluteLimit(limit) || '—' : `${Math.round(percent)}% left`
+          const reset = until(limit.resetsAt)
+          const labelWidth = width >= 55 ? 12 : width >= 35 ? 8 : 6
+          const label = truncateToWidth(windowLabel(limit), labelWidth, '')
+          const prefix = `  ${label}${' '.repeat(Math.max(1, labelWidth - visibleWidth(label) + 1))}`
+          const available = width - visibleWidth(prefix) - visibleWidth(value) - 4
+          const resetWidth = visibleWidth(reset)
+          const barWidth = Math.max(0, Math.min(16, available - (reset ? resetWidth + 2 : 0)))
+          const compactBarWidth = barWidth >= 2 ? barWidth : Math.max(0, Math.min(4, available))
+          const barText = compactBarWidth >= 2 ? `${bar(percent, compactBarWidth, theme, rejected)} ` : ''
+          const left = prefix + barText + theme.fg(barTone(percent, rejected), value)
+          const right = visibleWidth(left) + resetWidth + 2 <= width ? theme.fg('dim', reset) : ''
+          body.push(spread(left, right, width))
+        }
+      }
+    }
+    if (!report.accounts.length) body.push(theme.fg('dim', 'No accounts.'))
+    return { header, body }
+  }
+
   private limitsContent(width: number, theme: Theme): { header: string[]; body: string[] } {
     const report = this.tab === 'accounts' ? this.allLimits : this.limits
     const header: string[] = []
@@ -329,6 +399,7 @@ export class UsagePage implements TerminalPage {
       header.push(theme.fg(this.error ? 'error' : 'dim', this.error ?? (this.busy ? 'Reading provider limits…' : 'No limit readings yet.')))
       return { header, body: [] }
     }
+    if (this.tab === 'accounts') return this.accountsContent(width, theme, report)
     if (this.error) header.push(...wrapTextWithAnsi(theme.fg('error', this.error), width))
     const body: string[] = []
     const barWidth = Math.max(8, Math.min(16, Math.floor(width / 6)))
@@ -341,7 +412,7 @@ export class UsagePage implements TerminalPage {
       }
       for (const provider of account.providers) {
         body.push('')
-        const source = this.tab === 'accounts' ? `cached · ${provider.source}` : provider.source === 'provider' ? '' : provider.source
+        const source = provider.source === 'provider' ? '' : provider.source
         const meta = [source, ago(provider.observedAt)].filter(Boolean).join(' · ')
         const tone = provider.source === 'unavailable' ? 'warning' : 'muted'
         body.push(...wrapTextWithAnsi(theme.fg(tone, `  ${provider.provider}${meta ? ` · ${meta}` : ''}${provider.reason ? ` · ${oneLine(provider.reason)}` : ''}`), width))
@@ -349,23 +420,13 @@ export class UsagePage implements TerminalPage {
           body.push('')
           const reset = until(limit.resetsAt)
           body.push(...wrapTextWithAnsi(spread(theme.bold(`  ${oneLine(limit.label)}`), theme.fg('dim', reset), width), width))
-          const used = limit.usedPercent ?? null
-          const remainingPercent = limit.remainingPercent
-            ?? (used === null
-              ? limit.remaining !== null && limit.remaining !== undefined && limit.limit !== null && limit.limit !== undefined && limit.limit > 0
-                ? Math.max(0, Math.min(100, (limit.remaining / limit.limit) * 100))
-                : null
-              : Math.max(0, Math.min(100, 100 - used)))
+          const percent = remainingPercent(limit)
           const rejected = limit.status === 'rejected'
-          const tone = barTone(remainingPercent, rejected)
-          const absolute = limit.remaining !== null && limit.remaining !== undefined
-            ? `${limit.unit === 'usd' ? money(limit.remaining) : limit.unit === 'currency' ? `${limit.remaining.toFixed(2)} ${limit.detail ?? ''}`.trim() : count(limit.remaining)} left`
-            : limit.limit !== null && limit.limit !== undefined
-              ? `limit ${count(limit.limit)}${limit.unit && limit.unit !== 'percent' ? ` ${limit.unit}` : ''}`
-              : ''
-          const value = remainingPercent === null ? absolute || '—' : `${Math.round(remainingPercent)}% left`
-          const suffix = remainingPercent !== null && absolute ? `  ${theme.fg('dim', absolute)}` : ''
-          body.push(...wrapTextWithAnsi(`  ${bar(remainingPercent, barWidth, theme, rejected)}  ${theme.fg(tone, value)}${suffix}`, width))
+          const tone = barTone(percent, rejected)
+          const absolute = absoluteLimit(limit)
+          const value = percent === null ? absolute || '—' : `${Math.round(percent)}% left`
+          const suffix = percent !== null && absolute ? `  ${theme.fg('dim', absolute)}` : ''
+          body.push(...wrapTextWithAnsi(`  ${bar(percent, barWidth, theme, rejected)}  ${theme.fg(tone, value)}${suffix}`, width))
         }
       }
     }

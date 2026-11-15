@@ -69,10 +69,12 @@ function setup(extensionCommands: TestExtensionCommand[] = [{
     refresh: vi.fn(), changed: vi.fn(), showHelp: vi.fn(), todo: vi.fn(async () => []), showTodo: vi.fn(), shutdown: vi.fn(), setEditorText: vi.fn(), copyText: vi.fn(async () => {}),
     subagents: () => [],
     plan: vi.fn(),
+    run: vi.fn(async () => {}),
     goal: vi.fn(async () => 'No goal is currently set.'),
     btw: vi.fn(async () => {}),
+    withStatus: vi.fn(async (_label: string, work: (signal: AbortSignal) => Promise<unknown>) => work(new AbortController().signal)) as unknown as TerminalCommandHost['withStatus'],
     control: vi.fn(async (method: string) => ({
-      'accounts.list': { accounts: [], pools: [], defaults: {} }, 'plugins.session': { projectId: null }, 'plugins.list': [],
+      'accounts.list': { accounts: [], pools: [], defaults: {} }, 'plugins.session': { projectId: null }, 'plugins.list': [{ id: 'annotations', contributions: [{ kind: 'command', name: 'open', state: 'on' }] }, { id: 'variant-management', contributions: [{ kind: 'command', name: 'manage', state: 'on' }, { kind: 'command', name: 'refine', state: 'on' }] }],
       'hub.list': { entries: [], installed: [], origin: 'bundled' },
       'terminal.components.list': { items: [], addedIds: [], writable: false, fingerprint: null }
     })[method]) as unknown as TerminalCommandHost['control'],
@@ -213,29 +215,36 @@ describe('owned terminal commands', () => {
 
   it('keeps built-in command prefixes reserved and reports a colliding extension owner', async () => {
     const handler = vi.fn(async () => {})
-    const { commands, ui } = setup([{
+    const { commands, host, ui } = setup([{
       name: 'notes', invocationName: 'notes', description: 'Other notes',
       sourceInfo: { path: '/project/extensions/annotate.ts' }, handler
     }])
     const names = commands.completions().map(item => item.name)
-    expect(names).toContain('annotate:notes')
     expect(names).toContain('annotate:')
+    // The old subcommands are gone, and an extension cannot take their place under the reserved prefix.
+    expect(names).not.toContain('annotate:notes')
     await commands.execute('/annotate:notes')
-    expect(ui.custom).toHaveBeenCalledOnce()
     expect(handler).not.toHaveBeenCalled()
+    expect(host.run).not.toHaveBeenCalled()
     expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining('/project/extensions/annotate.ts'), 'error')
   })
 
-  it('routes the annotation namespace root and notes command, with no duplicate /annotate:annotate', async () => {
+  it('/annotate: is an ordinary message in the same conversation, with no page, and no duplicate /annotate:annotate', async () => {
     const { commands, host, ui } = setup()
-    for (const route of ['/annotate:', '/annotate: localhost:5173', '/annotate:notes']) await commands.execute(route)
-    expect(ui.custom).toHaveBeenCalledTimes(3)
-    expect(host.refresh).toHaveBeenCalledTimes(3)
+    for (const route of ['/annotate:', '/annotate: localhost:5173']) await commands.execute(route)
+    expect(host.run).toHaveBeenCalledTimes(2)
+    expect((host.run as unknown as { mock: { calls: string[][] } }).mock.calls[1][0]).toContain('localhost:5173')
+    expect(ui.custom).not.toHaveBeenCalled()
     expect(ui.notify).not.toHaveBeenCalled()
     expect(commands.completions().map(item => item.name)).not.toContain('annotate:annotate')
     await commands.execute('/annotate:annotate')
-    expect(ui.custom).toHaveBeenCalledTimes(3)
+    expect(host.run).toHaveBeenCalledTimes(2)
     expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining('Unknown plugin command: /annotate:annotate'), 'error')
+    for (const retired of ['/annotate:submit', '/annotate:clear']) {
+      ui.notify = vi.fn() as never
+      await commands.execute(retired)
+      expect(host.run).toHaveBeenCalledTimes(2)
+    }
   })
 
   it('routes first-class Harness pages and keeps their former routes as hidden aliases', async () => {
@@ -296,34 +305,35 @@ describe('owned terminal commands', () => {
     expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining('Unknown command: /typo'), 'error')
   })
 
-  it('populates completion from builtins and loaded resources', () => {
+  it('populates completion from builtins and loaded resources', async () => {
     const { commands } = setup()
+    await vi.waitFor(() => expect(commands.completions().some(item => item.name === 'variant:')).toBe(true))
     const names = commands.completions().map(item => item.name)
-    expect(names).toEqual(expect.arrayContaining(['model', 'session', 'history', 'accounts', 'review', 'effort', 'thinking', 'doctor', 'worktree', 'trajectory', 'subagents', 'agents', 'connections', 'log', 'permissions', 'marketplace', 'components', 'annotate:', 'annotate:notes', 'annotate:submit', 'annotate:clear']))
+    expect(names).toEqual(expect.arrayContaining(['model', 'session', 'history', 'accounts', 'review', 'effort', 'thinking', 'doctor', 'worktree', 'trajectory', 'subagents', 'agents', 'mcp', 'log', 'permissions', 'marketplace', 'prompt', 'variant:', 'variant:refine', 'annotate:']))
+    expect(names).not.toContain('annotate:notes')
     expect(names).not.toContain('resume')
     expect(names).not.toContain('tree')
     expect(names).not.toContain('side')
     expect(commands.completions().find(item => item.name === 'btw')?.aliases).toEqual(['side'])
     expect(commands.completions().find(item => item.name === 'marketplace')?.aliases).toEqual(['hub'])
-    expect(commands.completions().find(item => item.name === 'connections')?.aliases).toEqual(['mcp'])
-    expect(names).not.toContain('mcp')
+    expect(names).not.toContain('connections')
     expect(names).not.toContain('hub')
     expect(names).not.toContain('skill:diagnose')
     expect(new Set(names).size).toBe(names.length)
     for (const name of ['plugin:doctor', 'plugin:trajectory', 'plugin:subagents', 'plugin:worktree']) expect(names).not.toContain(name)
-    expect(names).toEqual(expect.arrayContaining(['annotate:', 'annotate:notes', 'annotate:submit', 'annotate:clear', 'deploy:deploy']))
+    expect(names).toEqual(expect.arrayContaining(['annotate:', 'deploy:deploy']))
   })
 
-  it('finds the single Connections palette entry by either command name', () => {
+  it('finds MCP management through one command name', () => {
     const { commands } = setup()
-    for (const query of ['connections', 'mcp']) {
-      const entries = matchPalette(commands.completions(), query).filter(item => item.name === 'connections' || item.name === 'mcp')
-      expect(entries).toMatchObject([{ name: 'connections', aliases: ['mcp'] }])
-    }
+    const entries = matchPalette(commands.completions(), 'mcp').filter(item => item.name === 'mcp')
+    expect(entries).toEqual([{ name: 'mcp', description: 'Manage MCP servers and their tools', group: 'Harness' }])
+    expect(commands.completions().some(item => item.name === 'connections')).toBe(false)
   })
 
   it('shows help as ordered groups, including loaded extension and prompt commands', async () => {
     const { commands, host, ui } = setup()
+    await vi.waitFor(() => expect(commands.completions().some(item => item.name === 'variant:')).toBe(true))
     await commands.execute('/help')
 
     const groups = vi.mocked(host.showHelp).mock.calls[0]![0]
@@ -338,11 +348,11 @@ describe('owned terminal commands', () => {
     expect(runCommands).toContainEqual({ name: 'btw', aliases: ['side'], description: 'Ask a side question without interrupting: /btw <question>' })
     expect(runCommands.map(command => command.name)).not.toContain('side')
     expect(groups.find(group => group.name === 'Inspect')?.commands.map(command => command.name)).toEqual(['copy', 'export', 'todo', 'trajectory', 'log', 'context'])
-    expect(groups.find(group => group.name === 'Harness')?.commands.map(command => command.name)).toEqual(expect.arrayContaining(['accounts', 'plugins', 'marketplace', 'settings', 'doctor', 'worktree', 'subagents', 'agents', 'connections']))
+    expect(groups.find(group => group.name === 'Harness')?.commands.map(command => command.name)).toEqual(expect.arrayContaining(['accounts', 'plugins', 'marketplace', 'settings', 'doctor', 'worktree', 'subagents', 'agents', 'mcp']))
     expect(groups.find(group => group.name === 'Harness')?.commands).toContainEqual({ name: 'marketplace', aliases: ['hub'], description: 'Browse Marketplace and manage catalog installs' })
-    expect(groups.find(group => group.name === 'Harness')?.commands).toContainEqual({ name: 'connections', aliases: ['mcp'], description: 'Manage MCP server connections (local or remote)' })
-    expect(groups.find(group => group.name === 'Harness')?.commands.map(command => command.name)).not.toContain('mcp')
-    expect(groups.find(group => group.name === 'Plugins')?.commands.map(command => command.name)).toEqual(expect.arrayContaining(['annotate:', 'annotate:notes', 'annotate:submit', 'annotate:clear', 'deploy:deploy']))
+    expect(groups.find(group => group.name === 'Harness')?.commands).toContainEqual({ name: 'mcp', description: 'Manage MCP servers and their tools' })
+    expect(groups.find(group => group.name === 'Harness')?.commands.map(command => command.name)).not.toContain('connections')
+    expect(groups.find(group => group.name === 'Plugins')?.commands.map(command => command.name)).toEqual(expect.arrayContaining(['annotate:', 'deploy:deploy', 'variant:', 'variant:refine']))
     expect(groups.find(group => group.name === 'Prompts')?.commands).toEqual([{ name: 'review', description: 'Review code' }])
     expect(ui.notify).not.toHaveBeenCalled()
   })
@@ -505,6 +515,18 @@ describe('owned terminal commands', () => {
     shown.dispose()
   })
 
+  it('copies and revokes a local session share without displaying its token', async () => {
+    const { commands, host, ui } = setup()
+    const grant = { id: 'a'.repeat(32), token: 'secret', url: 'http://127.0.0.1:123/session' }
+    vi.mocked(host.control).mockImplementation((async (method: string) => method === 'terminal.sessionShare.grant' ? grant : { stopped: true }) as never)
+    await commands.execute('/rc local')
+    expect(host.copyText).toHaveBeenCalledWith(JSON.stringify(grant))
+    expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining(grant.id), 'info')
+    expect(JSON.stringify(vi.mocked(ui.notify).mock.calls)).not.toContain(grant.token)
+    await commands.execute(`/rc local stop ${grant.id}`)
+    expect(host.control).toHaveBeenCalledWith('terminal.sessionShare.stop', { id: grant.id })
+  })
+
   it('starts remote control and opens its page through /rc, and stops it with /rc off', async () => {
     const { commands, host, ui } = setup()
     host.watchRemoteControl = vi.fn()
@@ -553,15 +575,15 @@ describe('owned terminal commands', () => {
     expect(shown.page.tabs().map(tab => tab.title)).toEqual(['Accounts', 'Pools'])
     const rows = shown.render(100).map(stripTerminalSequences)
     expect(rows).toHaveLength(24)
-    expect(rows[0]).toContain('Accounts')
-    expect(rows[0]).toContain('Pools')
+    expect(rows[1]).toContain('Accounts')
+    expect(rows[1]).toContain('Pools')
     shown.dispose()
   })
 
   it.each([
     ['/accounts', ['Accounts', 'Pools']], ['/permissions', ['Overview', 'Tools']],
-    ['/plugins', ['Plugins', 'Trust', 'Packages', 'Proposals']], ['/marketplace', ['Marketplace', 'Installed']], ['/hub', ['Marketplace', 'Installed']],
-    ['/components', ['Overview', 'Foundation', 'Variant', 'Skills', 'Plugins', 'Connections', 'Tools', 'Library']], ['/harness', ['Overview', 'Foundation', 'Variant', 'Skills', 'Plugins', 'Connections', 'Tools', 'Library']], ['/skills', ['Overview', 'Foundation', 'Variant', 'Skills', 'Plugins', 'Connections', 'Tools', 'Library']], ['/mcp', ['Overview', 'Foundation', 'Variant', 'Skills', 'Plugins', 'Connections', 'Tools', 'Library']], ['/connections', ['Overview', 'Foundation', 'Variant', 'Skills', 'Plugins', 'Connections', 'Tools', 'Library']], ['/tools', ['Overview', 'Foundation', 'Variant', 'Skills', 'Plugins', 'Connections', 'Tools', 'Library']], ['/settings', expect.any(Array)],
+    ...['/plugins', '/marketplace', '/hub'].map(command => [command, ['Discover', 'Installed', 'Marketplaces', 'Errors', 'Stats']] as [string, string[]]),
+    ...['/prompt', '/harness', '/skills', '/mcp', '/tools'].map(command => [command, ['Overview', 'Foundation', 'Variant', 'Prompt', 'Plugins', 'Skills', 'MCPs', 'Tools']] as [string, string[]]), ['/settings', expect.any(Array)],
     ['/trajectory', ['Runs', 'Events']], ['/subagents', ['Subagents']], ['/agents', ['Agents']], ['/worktree', ['Worktrees']], ['/doctor', ['Doctor']], ['/log', ['Diagnostics', 'Run Events']]
   ])('opens %s as its own page with local tabs', async (command, tabs) => {
     const { commands, ui } = setup()
@@ -572,9 +594,9 @@ describe('owned terminal commands', () => {
     if (Array.isArray(tabs)) expect(titles).toEqual(tabs)
     else expect(titles.length).toBeGreaterThan(1)
     const rows = shown.render(100).map(stripTerminalSequences)
-    expect(rows[0]).toContain(titles.length === 8 ? shown.page.tabs().find(tab => tab.id === shown.page.activeTab())!.title : titles[0]!)
+    expect(rows[1]).toContain(titles.length === 8 ? shown.page.tabs().find(tab => tab.id === shown.page.activeTab())!.title : titles[0]!)
     if (titles.length === 8) {
-      if (command === '/mcp' || command === '/connections') expect(shown.page.activeTab()).toBe('connections')
+      if (command === '/mcp') expect(shown.page.activeTab()).toBe('connections')
       expect(shown.page.presentation).toBe('fullscreen')
       expect(ui.custom).toHaveBeenCalledWith(expect.any(Function), { overlay: true, overlayOptions: { anchor: 'top-left', width: '100%', maxHeight: '100%' } })
     }

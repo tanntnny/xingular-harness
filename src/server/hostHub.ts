@@ -8,6 +8,7 @@
 // The hub holds no application's name or concept (INV-BND-2): a host says what it is called and what
 // it supplies when it registers.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 
 import { HarnessError } from '../core/errors'
 import type { Directory } from '../core/env'
@@ -15,11 +16,12 @@ import type { SecretStore } from '../accounts/secrets'
 import type { DoctorCheck, DoctorContext } from '../doctor/types'
 import type { BrokerSession, BrokeredTools } from '../mcp/service'
 import type { RefineHost } from '../refine/host'
+import type { PersonalShellBackend } from '../personalShell/contracts'
 import type { RunEvent } from '../sessions/contracts'
 import type { ToolPolicy } from '../sessions/policy'
 import { findRun } from '../sessions/runStore'
 import type { ToolProvider, ToolSession, ToolSpec } from '../tools/types'
-import { remoteDirectory, remotePolicy, remoteSecrets, remoteTools } from './remote'
+import { remoteDirectory, remotePersonalShell, remotePolicy, remoteSecrets, remoteTools } from './remote'
 import type { RpcPeer } from './rpc'
 
 /** What a host tells the harness when it registers. */
@@ -33,6 +35,7 @@ export interface HostRegistration {
   /** The names of the tools it offers through the connected-apps broker, and a sentence for the discovery tool. */
   broker?: { names: string[]; note?: string } | false
   refine?: boolean
+  personalShell?: boolean
 }
 
 interface Host {
@@ -68,6 +71,7 @@ export class HostHub {
   private readonly byPeer = new Map<RpcPeer, Host>()
   private readonly owners = new Map<string, string>()
   private readonly unowned = new Set<string>()
+  private readonly shells = new Map<string, { peer: RpcPeer; id: string }>()
   private readonly arrivals = new Set<(name: string) => void>()
   private installed = { tools: false, broker: false, refine: false }
 
@@ -77,6 +81,59 @@ export class HostHub {
    * having to say so.
    */
   readonly origin = new AsyncLocalStorage<RpcPeer>()
+
+  /** Shell identifiers are scoped to the connection that created them, not the host name. */
+  readonly personalShell: PersonalShellBackend = {
+    available: () => Boolean(this.shellHost()),
+    create: async input => {
+      const host = this.shellHost()
+      if (!host) throw new HarnessError('host_unavailable', 'No personal shell backend is connected for this caller.')
+      const backend = remotePersonalShell(host.peer)
+      const created = await backend.create(input)
+      if (this.shellHost() !== host) {
+        void backend.close(created.id).catch(() => undefined)
+        throw new HarnessError('host_unavailable', 'The personal shell host disconnected during creation.')
+      }
+      if (typeof created?.id !== 'string' || !created.id || created.id.length > 256) throw new HarnessError('invalid_data', 'The host returned an invalid shell identifier.')
+      const id = randomUUID()
+      this.shells.set(id, { peer: host.peer, id: created.id })
+      return { id }
+    },
+    attach: async (id, cursor) => {
+      const shell = this.shellFor(id)
+      const result = await remotePersonalShell(shell.peer).attach(shell.id, cursor)
+      return { ...result, id }
+    },
+    write: (id, data) => { const shell = this.shellFor(id); return remotePersonalShell(shell.peer).write(shell.id, data) },
+    resize: (id, size) => { const shell = this.shellFor(id); return remotePersonalShell(shell.peer).resize(shell.id, size) },
+    close: async id => {
+      const shell = this.shellFor(id)
+      await remotePersonalShell(shell.peer).close(shell.id)
+      this.shells.delete(id)
+    }
+  }
+
+  private shellHost(): Host | undefined {
+    const peer = this.origin.getStore()
+    const host = peer ? this.byPeer.get(peer) : undefined
+    return host?.registration.personalShell && this.hosts.get(host.name) === host ? host : undefined
+  }
+
+  private shellFor(id: string): { peer: RpcPeer; id: string } {
+    const host = this.shellHost()
+    const shell = this.shells.get(id)
+    if (!host) throw new HarnessError('host_unavailable', 'No personal shell backend is connected for this caller.')
+    if (!shell || shell.peer !== host.peer) throw new HarnessError('not_found', 'Personal shell not found.')
+    return shell
+  }
+
+  private forgetShells(peer: RpcPeer, close = false): void {
+    for (const [id, shell] of this.shells) {
+      if (shell.peer !== peer) continue
+      this.shells.delete(id)
+      if (close) void remotePersonalShell(peer).close(shell.id).catch(() => undefined)
+    }
+  }
 
   /** Secrets from the host that supplies them; with none connected a call fails, never answers empty. */
   readonly secrets: SecretStore = {
@@ -174,7 +231,13 @@ export class HostHub {
     const name = typeof registration?.name === 'string' ? registration.name.trim() : ''
     if (!name) throw new HarnessError('invalid_request', 'A host needs a name.')
     const previous = this.hosts.get(name)
-    if (previous && previous.peer !== peer) this.byPeer.delete(previous.peer)
+    if (previous && previous.peer !== peer) {
+      this.byPeer.delete(previous.peer)
+      this.forgetShells(previous.peer, true)
+    }
+    const former = this.byPeer.get(peer)
+    if (former && former.name !== name && this.hosts.get(former.name) === former) this.hosts.delete(former.name)
+    if (former && (!registration.personalShell || former.name !== name)) this.forgetShells(peer, true)
     const host: Host = { name, peer, registration, brokerNames: new Set(registration.broker ? registration.broker.names : []) }
     if (registration.secrets) host.secrets = remoteSecrets(peer)
     if (registration.policy) host.policy = remotePolicy(peer)
@@ -201,6 +264,7 @@ export class HostHub {
 
   /** A connection closed. Its sessions stay its own, so the host finds them again when it reconnects. */
   drop(peer: RpcPeer): void {
+    this.forgetShells(peer)
     const host = this.byPeer.get(peer)
     if (!host) return
     this.byPeer.delete(peer)

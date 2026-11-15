@@ -60,6 +60,21 @@ describe('terminal browser service boundary', () => {
     expect(() => browser.importSkill('review')).toThrow('already exists')
   })
 
+  it('keeps reusable prompts and rules readable in Prompt and skills in Skills', async () => {
+    const { data, browser } = setup()
+    for (const kind of ['prompts', 'rules', 'skills']) {
+      const directory = join(data, 'registry', kind)
+      mkdirSync(directory, { recursive: true })
+      writeFileSync(join(directory, 'example.md'), `${kind} content`)
+    }
+    const snapshot = await browser.snapshot()
+    for (const kind of ['prompts', 'rules', 'skills']) {
+      const item = snapshot.items.find(entry => entry.componentId === `${kind}/example`)
+      expect(item?.section).toBe(kind === 'skills' ? 'skills' : 'prompt')
+      expect((await browser.read(item!.id)).content).toBe(`${kind} content`)
+    }
+  })
+
   it('rejects symlinked imports and previews replaced with symbolic links', async () => {
     const { root, browser, data } = setup()
     const folder = join(root, 'review')

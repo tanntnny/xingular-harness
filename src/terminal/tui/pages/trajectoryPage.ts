@@ -131,11 +131,11 @@ export class TrajectoryPage implements TerminalPage {
 
   constructor(private readonly options: TrajectoryPageOptions) {
     this.runList = new FilterList<TerminalTrajectoryRun>({
-      theme: options.theme, search: 'always', noun: ['run', 'runs'], empty: 'No runs recorded for this native session yet',
+      theme: options.theme, search: 'always', empty: 'No runs recorded for this native session yet',
       onActivate: row => { if (row.data) void this.selectRun(row.data) }
     })
     this.eventList = new FilterList<RunEvent>({
-      theme: options.theme, search: 'always', noun: ['event', 'events'], empty: 'No recorded events',
+      theme: options.theme, search: 'always', empty: 'No recorded events',
       onActivate: () => { this.detailOffset = 0; this.options.changed() }
     })
   }
@@ -347,8 +347,7 @@ export class TrajectoryPage implements TerminalPage {
       this.options.changed()
       return { handled: true, render: true }
     }
-    if (event.type === 'click' && event.button !== 'left') return undefined
-    if (event.type !== 'click' && event.type !== 'move') return undefined
+    if (event.type !== 'click' || event.button !== 'left') return undefined
     if (this.section === 'runs') {
       if (event.y < this.listStart || event.y >= this.listEnd) return undefined
       return this.runList.handleMouse({ ...event, y: event.y - this.listStart })

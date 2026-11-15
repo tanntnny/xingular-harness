@@ -48,6 +48,23 @@ async function ready(overrides: Partial<BrowserPageOptions> = {}) {
 }
 
 describe('unified Harness browser', () => {
+  it('shows a per-file diff for a pinned Variant file', async () => {
+    let snapshot: BrowserSnapshot
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'terminal.browser.snapshot') { await Promise.resolve(); return snapshot }
+      if (method === 'terminal.browser.read') return { content: params?.latest ? 'after' : 'before' }
+      return {}
+    })
+    const result = setup({ section: 'variant', call: call as BrowserPageOptions['call'] })
+    snapshot = result.snapshot
+    snapshot.items.push({ id: 'variant:systemprompt.md', section: 'variant', name: 'systemprompt.md', description: 'c1 · System prompt: role', owner: 'Variant', origin: 'Variant', status: 'Changed in latest', read: true })
+    await vi.waitFor(() => expect(plain(result.page, 116, 36)).toContain('systemprompt.md'))
+    result.page.handleInput('systemprompt.md')
+    clickAction(result.page, 'Compare pinned and latest')
+    await vi.waitFor(() => expect(plain(result.page, 116, 36)).toContain('- before'))
+    expect(plain(result.page, 116, 36)).toContain('+ after')
+  })
+
   it('shows actual skills, inspects before acting and inserts an invocation only when Use is chosen', async () => {
     const { page, useSkill } = await ready()
     expect(plain(page)).toContain('Available now')
@@ -100,6 +117,19 @@ describe('unified Harness browser', () => {
     expect(call.mock.calls.some(([method]) => method === 'terminal.browser.importSkill')).toBe(false)
   })
 
+  it('creates a skill only after confirmation', async () => {
+    const { page, call, ui } = await ready()
+    ui.input.mockResolvedValueOnce('Review kit')
+    ui.confirm.mockResolvedValueOnce(false)
+    clickAction(page, 'Create library item')
+    await vi.waitFor(() => expect(ui.confirm).toHaveBeenCalled())
+    expect(call.mock.calls.some(([method]) => method === 'terminal.browser.createComponent')).toBe(false)
+    ui.input.mockResolvedValueOnce('Review kit')
+    ui.confirm.mockResolvedValueOnce(true)
+    clickAction(page, 'Create library item')
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('terminal.browser.createComponent', { kind: 'skills', name: 'Review kit' }))
+  })
+
   it.each([[24, 10], [56, 13], [92, 26]])('bounds its layout at %s columns and %s rows', async (width, rows) => {
     const { page } = await ready()
     const rendered = page.render(width, rows)
@@ -117,10 +147,30 @@ describe('unified Harness browser', () => {
     snapshot.items.push({ id: 'mcp', section: 'connections', name: 'Local server', description: 'Last checked yesterday', owner: 'Connected apps', origin: 'Local', status: 'Last check passed' })
     page.handleInput('\t')
     page.handleInput('\x1b[C')
-    page.handleInput('\x1b[C')
     expect(plain(page)).toContain('Local server')
     expect(plain(page)).not.toContain('Connected ✓')
     expect(call.mock.calls.every(([method]) => method === 'terminal.browser.snapshot')).toBe(true)
+  })
+
+  it('shows plugin MCP recipes in the MCP list and saves them only as reviewed disabled setup', async () => {
+    const { page, snapshot, call, ui } = setup({ section: 'connections' })
+    snapshot.plugins.push({ id: 'package:docs', title: 'Docs plugin', description: 'Remote docs tools.', source: 'package', version: '1.0.0', path: null, runsCode: false,
+      trust: 'none', code: null, install: null, extends: [], required: null, manage: 'files', settings: [], connectorTemplates: [{ id: 'docs', name: 'Docs MCP', description: 'Documentation search.',
+        url: 'https://mcp.example.com/mcp', auth: 'none', oauthClient: null, oauthScopes: [], docsUrl: null, fields: [], setup: [], notice: 'Review before saving. No connection or approval is created automatically.' }],
+      attachment: null, contributions: [] })
+    await vi.waitFor(() => expect(plain(page, 116, 36)).toContain('Docs MCP'))
+    expect(plain(page, 116, 36)).toContain('inert setup')
+    expect(call.mock.calls.every(([method]) => method === 'terminal.browser.snapshot')).toBe(true)
+    page.handleInput('\r')
+    expect(plain(page, 116, 36)).toContain('Set up Docs MCP server')
+    ui.input.mockResolvedValueOnce('Docs MCP').mockResolvedValueOnce('https://mcp.example.com/mcp').mockResolvedValueOnce('60')
+    ui.select.mockResolvedValueOnce('None').mockResolvedValueOnce('Everywhere')
+    clickAction(page, 'Set up Docs MCP server')
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('terminal.browser.connections.save', {
+      input: expect.objectContaining({ name: 'Docs MCP', kind: 'remote', enabled: false, url: 'https://mcp.example.com/mcp', auth: 'none', global: true, catalogId: 'plugin:package:docs/docs' })
+    }))
+    expect(ui.confirm).toHaveBeenCalledWith('Save Docs MCP?', expect.stringContaining('No connection or approval is created automatically.'))
+    expect(call.mock.calls.some(([method]) => method === 'terminal.browser.connections.test')).toBe(false)
   })
 
   it.each([false, true])('shows the %s REA virtual connection without saved connection actions or calls', async enabled => {
@@ -131,11 +181,11 @@ describe('unified Harness browser', () => {
     expect(screen).toContain(enabled ? 'Enabled' : 'Disabled')
     expect(screen).toContain('Manage attachment and code trust')
     expect(screen).toContain('Configure plugin settings')
-    expect(screen).not.toContain('Edit connection configuration')
-    expect(screen).not.toContain('Test connection and list its tools')
-    expect(screen).not.toContain('Remove connection')
-    expect(screen).not.toContain('Enable connection')
-    expect(screen).not.toContain('Disable connection')
+    expect(screen).not.toContain('Edit MCP server configuration')
+    expect(screen).not.toContain('Test MCP server and list its tools')
+    expect(screen).not.toContain('Remove MCP server')
+    expect(screen).not.toContain('Enable MCP server')
+    expect(screen).not.toContain('Disable MCP server')
     page.handleInput('\r')
     for (const [width, rows] of [[36, 16], [116, 36]]) {
       const rendered = page.render(width!, rows!)
@@ -244,7 +294,7 @@ describe('unified Harness browser', () => {
     const { page } = await ready()
     page.handleInput('\t')
     page.handleInput('\x1b[C')
-    expect(page.activeTab()).toBe('plugins')
+    expect(page.activeTab()).toBe('connections')
     page.handleInput('\x1b[D')
     expect(page.activeTab()).toBe('skills')
     page.handleInput('\t')
@@ -270,21 +320,21 @@ describe('unified Harness browser', () => {
     const overlay = new PageOverlay({ page, tui, theme: () => theme, close: vi.fn(), changed: vi.fn() })
     const render = () => overlay.render(terminal.columns).map(stripTerminalSequences)
     expect(render()).toHaveLength(40)
-    expect(render()[0]).toContain('Foundation')
+    expect(render()[1]).toContain('Foundation')
     page.handleInput('\r')
     page.handleInput('\x1b[B')
     page.handleInput('\r')
     await vi.waitFor(() => expect(render().join('\n')).toContain('FIRST'))
-    expect(render()[0]).toContain('Skills')
+    expect(render()[1]).toContain('Skills')
     expect(render().join('\n')).toContain('Library skill')
     terminal.columns = 40
     terminal.rows = 20
     expect(render()).toHaveLength(20)
-    expect(render()[0]).toContain('Skills 4/8')
+    expect(render()[1]).toContain('Skills 6/8')
     expect(render().at(-1)).toContain('Esc back/close')
     expect(render().join('\n')).toContain('FIRST')
-    overlay.handleMouse({ type: 'click', button: 'left', x: 30, y: 0, screenX: 30, screenY: 0, width: 40, height: 20, shift: false, alt: false, ctrl: false })
-    expect(page.activeTab()).toBe('plugins')
+    overlay.handleMouse({ type: 'click', button: 'left', x: 30, y: 1, screenX: 30, screenY: 1, width: 40, height: 20, shift: false, alt: false, ctrl: false })
+    expect(page.activeTab()).toBe('connections')
     expect(render().join('\n')).not.toContain('FIRST')
     overlay.dispose()
   })
@@ -293,7 +343,7 @@ describe('unified Harness browser', () => {
     const { page } = setup({ call: () => new Promise(() => {}) })
     page.handleInput('\t')
     page.handleInput('\x1b[C')
-    expect(page.activeTab()).toBe('plugins')
+    expect(page.activeTab()).toBe('connections')
     expect(plain(page)).toContain('Reading Harness resources')
     page.selectTab('foundation')
     expect(page.activeTab()).toBe('foundation')
@@ -302,8 +352,8 @@ describe('unified Harness browser', () => {
 
   it('saves a local MCP definition disabled with masked environment input and no test call', async () => {
     const { page, ui, call } = setup({ section: 'connections' })
-    await vi.waitFor(() => expect(plain(page)).toContain('Add connection'))
-    ui.select.mockResolvedValueOnce('Add connection').mockResolvedValueOnce('Local command (stdio)').mockResolvedValueOnce('Everywhere')
+    await vi.waitFor(() => expect(plain(page)).toContain('Add MCP server'))
+    ui.select.mockResolvedValueOnce('Add MCP server').mockResolvedValueOnce('Local command (stdio)').mockResolvedValueOnce('Everywhere')
     ui.input.mockResolvedValueOnce('Local fixture').mockResolvedValueOnce('node').mockResolvedValueOnce('["server.mjs"]')
       .mockResolvedValueOnce('').mockResolvedValueOnce('ACCESS_KEY').mockResolvedValueOnce('60')
     ui.secretInput.mockResolvedValueOnce('private-value')
@@ -318,8 +368,8 @@ describe('unified Harness browser', () => {
 
   it('cancels local MCP setup when the transport selection is dismissed', async () => {
     const { page, ui, call } = setup({ section: 'connections' })
-    await vi.waitFor(() => expect(plain(page)).toContain('Add connection'))
-    ui.select.mockResolvedValueOnce('Add connection').mockResolvedValueOnce(undefined)
+    await vi.waitFor(() => expect(plain(page)).toContain('Add MCP server'))
+    ui.select.mockResolvedValueOnce('Add MCP server').mockResolvedValueOnce(undefined)
     page.handleInput('\x1b[Z')
     page.handleInput('\r')
     await vi.waitFor(() => expect(ui.select).toHaveBeenCalledTimes(2))

@@ -76,9 +76,21 @@ describe('person-controlled components in a terminal', () => {
     expect(await row()).toMatchObject({ status: 'Disabled for this scope' })
   })
 
+  it('creates and imports inert library items through the protected terminal', async () => {
+    const { root, call } = await setup()
+    const file = join(root, 'checklist.md')
+    writeFile(file, 'Check every item.\n')
+    await call('terminal.browser.createComponent', { kind: 'skills', name: 'Audit' })
+    await call('terminal.browser.importDocument', { kind: 'rules', path: file })
+    const listed = await call<{ items: Array<{ id: string }> }>('terminal.components.list')
+    expect(listed.items.map(item => item.id)).toContain('skills/audit')
+    expect(listed.items.map(item => item.id)).toContain('rules/checklist')
+    await expect(call('terminal.browser.importDocument', { kind: '../outside', path: file })).rejects.toMatchObject({ code: 'invalid_request' })
+  })
+
   it('requires the private control key for browser reads, imports and connection mutations', async () => {
     const { connection, call } = await setup()
-    for (const method of ['terminal.browser.snapshot', 'terminal.browser.read', 'terminal.browser.importSkill', 'terminal.browser.connections.save']) {
+    for (const method of ['terminal.browser.snapshot', 'terminal.browser.read', 'terminal.browser.importSkill', 'terminal.browser.importDocument', 'terminal.browser.createComponent', 'terminal.browser.connections.save']) {
       await expect(socketCall(connection, method, { id: 'variant:systemprompt.md', path: '/tmp', input: {} })).rejects.toMatchObject({ code: 'unauthorized' })
     }
     const snapshot = await call<{ variant: { pinned: string; latest: string }; items: { id: string }[] }>('terminal.browser.snapshot')

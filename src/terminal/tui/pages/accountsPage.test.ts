@@ -1,3 +1,4 @@
+import { outsideSearchBox } from '../search'
 import type { Theme } from '@earendil-works/pi-coding-agent'
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui'
 import { describe, expect, it, vi } from 'vitest'
@@ -42,17 +43,17 @@ describe('the Accounts page', () => {
     expect(page.presentation).toBe('fullscreen')
     expect(plain(page).join('\n')).toContain('Reading accounts…')
     page.activate()
-    await vi.waitFor(() => expect(plain(page).some(row => row.includes('Type to search'))).toBe(true))
+    await vi.waitFor(() => expect(plain(page).some(row => row.includes('Search…'))).toBe(true))
     const rows = plain(page)
     expect(page.tabs().map(tab => tab.title)).toEqual(['Accounts', 'Pools'])
-    expect(rows).toContain('Accounts')
-    expect(rows.some(row => row.startsWith('❯ ● Work') && row.endsWith('Ready · current'))).toBe(true)
+    expect(rows.map(row => row.trim())).toContain('Accounts')
+    expect(rows.some(row => row.startsWith('❯ ✓ Work') && row.endsWith('Ready · current'))).toBe(true)
     expect(rows.some(row => row.startsWith('  ○ Personal') && row.endsWith('Sign in again'))).toBe(true)
     expect(rows.some(row => row.includes('+ Add account'))).toBe(true)
     expect(rows.some(row => row.includes('Check all accounts'))).toBe(true)
     expect(rows.join('\n')).toContain('Health: Ready')
     expect(rows.join('\n')).toContain('Plan: pro')
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
   })
 
   it('shortens the current-session status so account names stay visible on narrow terminals', async () => {
@@ -65,7 +66,7 @@ describe('the Accounts page', () => {
   it('shows account details beside the list on wide layouts', async () => {
     const { page } = await ready()
     const rows = plain(page, 36, 116)
-    expect(rows.some(row => row.includes('❯ ● Work'))).toBe(true)
+    expect(rows.some(row => row.includes('❯ ✓ Work'))).toBe(true)
     expect(rows.join('\n')).toContain('Health: Ready')
     expect(rows.every(row => visibleWidth(row) <= 116)).toBe(true)
   })
@@ -93,13 +94,13 @@ describe('the Accounts page', () => {
     expect(page.tabs().map(tab => tab.title)).toEqual(['Accounts', 'Pools'])
     expect(ui.select).not.toHaveBeenCalled()
     expect(page.handleInput('\x1b')).toBe(true)
-    expect(plain(page).join('\n')).toContain('❯ ● Work')
+    expect(plain(page).join('\n')).toContain('❯ ✓ Work')
   })
 
   it('opens the account inspector from mouse selection and runs an action in that panel', async () => {
     const { page, calls, ui } = await ready()
     const listRows = plain(page, 36, 116)
-    const accountY = listRows.findIndex(row => row.includes('❯ ● Work'))
+    const accountY = listRows.findIndex(row => row.includes('❯ ✓ Work'))
     page.handleMouse({ type: 'click', button: 'left', x: 5, y: accountY, screenX: 5, screenY: accountY, width: 116, height: 36, shift: false, alt: false, ctrl: false })
     const inspectorRows = plain(page, 36, 116)
     expect(inspectorRows.join('\n')).toContain('Sign-in')
@@ -114,12 +115,12 @@ describe('the Accounts page', () => {
     const { page } = await ready()
     page.handleInput('work')
     const rows = plain(page, 24, 80)
-    const accountY = rows.findIndex(row => row.includes('❯ ● Work'))
+    const accountY = rows.findIndex(row => row.includes('❯ ✓ Work'))
     page.handleMouse({ type: 'click', button: 'left', x: 5, y: accountY, screenX: 5, screenY: accountY, width: 80, height: 24, shift: false, alt: false, ctrl: false })
     expect(plain(page, 24, 80).join('\n')).toContain('Providers: anthropic')
     page.handleInput('\x1b')
     expect(plain(page, 24, 80).join('\n')).toContain('work')
-    expect(plain(page, 24, 80).join('\n')).toContain('❯ ● Work')
+    expect(plain(page, 24, 80).join('\n')).toContain('❯ ✓ Work')
   })
 
   it('preserves the account, search and section selection when the open detail view is resized', async () => {
@@ -145,7 +146,7 @@ describe('the Accounts page', () => {
     expect(rows.join('\n')).toContain('+ New pool')
     page.handleInput('\t')
     page.handleInput('\x1b[D')
-    expect(plain(page).join('\n')).toContain('● Work')
+    expect(plain(page).join('\n')).toContain('✓ Work')
   })
 
   it('shows only applicable actions and omits switching to the account already in use', async () => {

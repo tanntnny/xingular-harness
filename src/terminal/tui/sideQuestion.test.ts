@@ -35,9 +35,11 @@ function setup(script: {
   const interrupt = vi.fn(async () => ({}))
   const copyText = vi.fn(async () => undefined)
   const context = vi.fn(() => ({ instructions: 'Use project conventions.', transcript: 'Assistant: reading the config.' }))
-  const side = new SideQuestion({ context, start, read, interrupt, copyText, theme: () => theme, mount, changed })
+  let terminalRows = 40
+  const side = new SideQuestion({ context, start, read, interrupt, copyText, theme: () => theme, rows: () => terminalRows, expandKey: () => 'Alt+M', mount, changed })
   return {
     side, mount, changed, start, read, interrupt, copyText, context,
+    setRows: (value: number) => { terminalRows = value },
     dock: () => docked,
     rows: (width = 80) => (docked?.render(width) ?? []).map(stripTerminalSequences)
   }
@@ -196,6 +198,60 @@ describe('the side question dock', () => {
     await side.copyAnswer()
     expect(copyText).toHaveBeenCalledWith(lines)
     for (let width = 0; width <= 100; width++) for (const row of dock()!.render(width)) expect(visibleWidth(row), `width ${width}`).toBeLessThanOrEqual(width)
+  })
+
+  it('grows to a full-page window on toggle, keeps its height, and collapses again', async () => {
+    const lines = Array.from({ length: 30 }, (_, index) => `- line ${index}`).join('\n')
+    const { side, rows, setRows, changed } = setup({ reads: async () => result('completed', [event(0, 'message.completed', { messageId: 'a', role: 'assistant', text: lines }), event(1, 'completed', {})]) })
+    await side.ask('show me the full answer')
+    await vi.waitFor(() => expect(side.state).toBe('answered'))
+    const compact = rows().length
+    expect(rows().at(-1)).toContain('Alt+M full page')
+
+    changed.mockClear()
+    side.toggleExpanded()
+    expect(changed).toHaveBeenCalled()
+    expect(side.isExpanded).toBe(true)
+    expect(rows().length).toBeGreaterThan(compact)
+    // rule, one question row, two blanks and the footer around a 25-row answer window (40 - 6 - 9)
+    expect(rows().length).toBe(30)
+    expect(rows().join('\n')).toContain('line 24')
+    expect(rows().join('\n')).not.toContain('line 25')
+    expect(rows().at(-1)).toContain('Alt+M collapse')
+    side.scroll('down')
+    expect(rows().join('\n')).toContain('line 29')
+
+    setRows(30)
+    expect(rows().length).toBe(20)
+    setRows(5)
+    expect(rows().length).toBe(compact)
+
+    side.toggleExpanded()
+    expect(side.isExpanded).toBe(false)
+    expect(rows().length).toBe(compact)
+  })
+
+  it('pads a short answer to the full page, and starts compact on a new question or after dismissal', async () => {
+    const { side, rows } = setup({ reads: async () => result('completed', [event(0, 'message.completed', { messageId: 'a', role: 'assistant', text: 'Short.' }), event(1, 'completed', {})]) })
+    await side.ask('quick one')
+    await vi.waitFor(() => expect(side.state).toBe('answered'))
+    const compact = rows().length
+    side.toggleExpanded()
+    expect(rows().length).toBe(30)
+    await side.ask('another')
+    await vi.waitFor(() => expect(side.state).toBe('answered'))
+    expect(side.isExpanded).toBe(false)
+    expect(rows().length).toBe(compact)
+    side.toggleExpanded()
+    await side.dismiss()
+    expect(side.isExpanded).toBe(false)
+  })
+
+  it('ignores the toggle while no dock is shown', () => {
+    const { side, changed } = setup()
+    side.toggleExpanded()
+    expect(side.isExpanded).toBe(false)
+    expect(changed).not.toHaveBeenCalled()
   })
 
   it('reports the answer as scrollable only while it overflows the dock', async () => {

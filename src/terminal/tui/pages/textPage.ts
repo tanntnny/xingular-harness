@@ -9,10 +9,10 @@ export class TextPage implements TerminalPage {
   private offset = 0
   private rows = 20
 
-  constructor(private readonly title: string, private readonly text: string, private readonly changed: () => void = () => {}) {}
+  constructor(private readonly heading: string, private readonly text: string, private readonly changed: () => void = () => {}) {}
 
   tabs(): readonly TabInfo[] {
-    return [{ id: 'text', title: this.title }]
+    return [{ id: 'text', title: this.heading }]
   }
 
   activeTab(): string {

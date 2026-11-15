@@ -4,6 +4,10 @@ import { HarnessError } from '../core/errors'
 import type { Found } from '../plugins/discover'
 import { pluginCommandPrefix } from '../plugins/commandPrefix'
 import { commandRoutes } from './routes'
+import { expandPromptTemplate, expandSkillCommand } from './promptExpansion'
+
+/** The hidden note that carries a typed command's expansion (ADR-0089). */
+export const COMMAND_EXPANSION_TYPE = 'xingular-command'
 
 /** Intercept before Pi can dispatch a bare extension command. */
 export function installPluginCommandRouter(session: AgentSession, found: readonly Found[], barePrompts: Set<string>): () => string[] {
@@ -38,6 +42,19 @@ export function installPluginCommandRouter(session: AgentSession, found: readonl
           return
         }
         if (!promptNames.has(name)) throw new HarnessError('invalid_request', `Unknown plugin command /${name}.`)
+      }
+      // A template or skill the person typed stays their message; its expansion reaches the model as
+      // a hidden note, as a `$skill` mention does (ADR-0089).
+      const expansion = expandPromptTemplate(text, session.resourceLoader.getPrompts().prompts)
+        ?? expandSkillCommand(text, session.resourceLoader.getSkills().skills)
+      if (expansion && session.sendCustomMessage) {
+        const typed = text.trim().slice(0, 200)
+        await session.sendCustomMessage(
+          { customType: COMMAND_EXPANSION_TYPE, content: `Expanded from ${typed}:\n\n${expansion.text}`, display: false, details: { command: expansion.name } },
+          options?.streamingBehavior ? { deliverAs: options.streamingBehavior } : { triggerTurn: false }
+        )
+        await originalPrompt(text, { ...(options ?? {}), expandPromptTemplates: false })
+        return
       }
     }
     await originalPrompt(text, options)

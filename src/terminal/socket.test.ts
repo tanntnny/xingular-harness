@@ -49,14 +49,44 @@ describe('session socket path', () => {
   })
 
   it('uses a named pipe on Windows, with a random name each time', () => {
-    const first = onPlatform('win32', () => socketPath('C:\\Users\\someone\\.xingular-harness\\state'))
-    const second = onPlatform('win32', () => socketPath('C:\\Users\\someone\\.xingular-harness\\state'))
+    const first = onPlatform('win32', () => socketPath('C:\\Users\\someone\\.xagent\\state'))
+    const second = onPlatform('win32', () => socketPath('C:\\Users\\someone\\.xagent\\state'))
     expect(first).toMatch(/^\\\\\.\\pipe\\xingular-harness-[0-9a-f]{24}$/)
     expect(second).not.toBe(first)
   })
 })
 
 describe('session socket', () => {
+  it('accepts image-sized terminal run requests', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'sock-image-'))
+    const path = socketPath(base)
+    const socket = new SessionSocket(path, handlers)
+    const token = socket.issue({
+      sessionId: 'image-session', caller: () => ({}) as never, broker: null,
+      terminal: {
+        accept: async () => ({}), disconnected: () => undefined,
+        control: (_call, params) => {
+          const image = Array.isArray(params.images) ? params.images[0] as { data?: unknown } : undefined
+          return { dataLength: typeof image?.data === 'string' ? image.data.length : 0 }
+        }
+      }
+    })
+    try {
+      await socket.listen()
+      const connection = { socket: socket.path, token }
+      const { key } = await socketCall<{ key: string }>(connection, 'control.claim')
+      const data = Buffer.alloc(850_000, 1).toString('base64')
+      const result = await socketCall<{ dataLength: number }>(connection, 'terminal.live.run', {
+        images: [{ mediaType: 'image/png', data }]
+      }, 5_000, key)
+      expect(data.length).toBeGreaterThan(1024 * 1024)
+      expect(result).toEqual({ dataLength: data.length })
+    } finally {
+      await socket.close()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it.skipIf(process.platform === 'win32')('keeps an existing Harness socket reachable when another instance uses the same state folder', async () => {
     const base = mkdtempSync(join(tmpdir(), 'sock-shared-state-'))
     const path = socketPath(base)

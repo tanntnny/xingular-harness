@@ -90,6 +90,11 @@ export interface SubagentInput {
   title?: string
   tools?: string[]
   wait?: boolean
+  /**
+   * Run the child in the background without blocking the parent turn's settlement (`FW-0001`
+   * Super Agent mode). Results are delivered on a subsequent turn or when `wait_subagents` is called.
+   */
+  background?: boolean
   /** An agent profile by name (PROP-0029), or one of the parent variant's subagents (c5). */
   agent?: string
   /**

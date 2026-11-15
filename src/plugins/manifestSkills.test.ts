@@ -93,6 +93,25 @@ describe("a package's own skill layout", () => {
 })
 
 describe('a session with a foreign-layout package', () => {
+  it('lists compatibility problems and switches Claude text resources together', async () => {
+    const { harness, base, call, agentDir } = setup()
+    const pkg = join(base, 'claude-demo')
+    write(join(pkg, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'claude-demo', hooks: { PreToolUse: [] } }))
+    write(join(pkg, 'commands/check.md'), '---\ndescription: Check.\n---\nCheck.\n')
+    write(join(pkg, 'agents/reviewer.md'), '---\nname: reviewer\ndescription: Review.\n---\nReview.\n')
+    const installed = await call<Plugin[]>('plugins.install', { source: pkg })
+    const plugin = installed.find((candidate) => candidate.id === 'package:claude-demo')!
+    expect(plugin.contributions.find((entry) => entry.name === 'Compatibility')?.problem).toContain('hooks: unsupported')
+    const load = () => harness.plugins.loading({ cwd: base, agentDir, caller: {} })
+    expect((await load()).promptPaths).not.toContain(join(pkg, 'commands/check.md'))
+    expect((await load()).profilePaths).not.toContain(join(pkg, 'agents/reviewer.md'))
+    await call('plugins.attach', { id: plugin.id })
+    const enabled = await load()
+    expect(enabled.promptPaths).toContain(join(pkg, 'commands/check.md'))
+    expect(enabled.profilePaths).toContain(join(pkg, 'agents/reviewer.md'))
+    expect(enabled.extensionPaths).not.toContain(pkg)
+  })
+
   it('lists the skill under its package and follows the package switch', async () => {
     const { harness, base, call, agentDir } = setup()
     const pkg = join(base, 'impeccable')

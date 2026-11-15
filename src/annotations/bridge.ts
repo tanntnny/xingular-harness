@@ -1,5 +1,5 @@
-// The page bridge (PROP-0018): page notes in a web view that has no DevTools port, such as a Tauri
-// window on macOS. The developer loads one script into their app while developing it; the script
+// The page bridge (PROP-0018, ADR-0108): the one capture target. A page loads its script, which
+// page_notes_attach injects into the project while the developer works on it; the script
 // carries the page helper and pulls operations from this loopback server, answering each with the
 // helper's JSON. Only 127.0.0.1 listens, every request carries the bridge token, and everything a
 // window answers is untrusted page data.
@@ -248,6 +248,17 @@ export class NotesBridge {
         if (!body || body.token !== token) return this.json(response, 403)
         if (url.pathname === '/register') {
           this.sweep()
+          // A reload (a dev server's hot reload) registers the same address again while its old window has no
+          // live poll. Drop the old one now, so the toolbar comes back at once instead of after the window times out.
+          const address = bounded(body.url, 2000)
+          for (const old of [...this.windows.values()]) {
+            if (old.url !== address || old.waiter) continue
+            this.windows.delete(old.id)
+            for (const pending of [...old.queue, ...old.sent.values()]) {
+              clearTimeout(pending.timer)
+              pending.reject(new Error('That app window is no longer connected.'))
+            }
+          }
           if (this.windows.size >= MAX_WINDOWS) return this.json(response, 429)
           const id = `a${this.nextWindow++}`
           this.windows.set(id, { id, url: bounded(body.url, 2000), title: bounded(body.title, 200), lastSeen: Date.now(), queue: [], sent: new Map(), waiter: null, waiterTimer: null })

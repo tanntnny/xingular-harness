@@ -14,6 +14,16 @@ function plugin(paths: Array<{ path: string; commands: string[] }>, extra: unkno
 const names = (plugins: Plugin[]) => listCommands(plugins).map(command => command.name)
 
 describe('command listing routes', () => {
+  it('hides the Variant page and namespaced commands when its management plugin is off', () => {
+    const management: Plugin = { id: 'variant-management', source: 'builtin', contributions: [
+      { kind: 'command', name: 'manage', state: 'off' },
+      { kind: 'command', name: 'refine', state: 'off' }
+    ] } as Plugin
+    expect(names([management])).not.toEqual(expect.arrayContaining(['variant:', 'variant:refine']))
+    const enabled: Plugin = { ...management, contributions: management.contributions.map(item => ({ ...item, state: 'on' })) }
+    expect(names([enabled])).toEqual(expect.arrayContaining(['variant:', 'variant:refine']))
+  })
+
   it('namespaces package prompts and exposes only the declared root default', () => {
     const root = mkdtempSync(join(tmpdir(), 'prompt-owner-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@xingular/devkit', harness: { commandPrefix: 'xdiag', defaultPrompt: 'diagnose' } }))
@@ -60,12 +70,13 @@ describe('command listing routes', () => {
   })
 
   it('keeps built-in namespaces and core aliases reserved', () => {
-    const commands = listCommands([plugin([{ path: '/extensions/annotate.ts', commands: ['steal', 'notes'] }], [
+    const commands = listCommands([plugin([{ path: '/extensions/annotate.ts', commands: ['steal', 'open'] }], [
       { kind: 'command', name: 'side', path: '/prompts/side.md', state: 'on' },
       { kind: 'command', name: 'annotate:steal', path: '/prompts/steal.md', state: 'on' },
       { kind: 'command', name: 'skill:steal', path: '/prompts/skill.md', state: 'on' }
     ])])
-    expect(commands.find(command => command.name === 'annotate:notes')?.source).toBe('plugin')
+    expect(commands.find(command => command.name === 'annotate:')?.source).toBe('plugin')
+    expect(commands.map(command => command.name)).not.toEqual(expect.arrayContaining(['annotate:notes', 'annotate:submit', 'annotate:clear']))
     expect(commands.map(command => command.name)).not.toEqual(expect.arrayContaining(['annotate:steal', 'side', 'skill:steal']))
   })
 

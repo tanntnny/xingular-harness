@@ -14,6 +14,7 @@ import type { RunRegistry } from '../sessions/registry'
 import { loadRun, recordedSubagents } from '../sessions/runStore'
 import { LiveDecisions } from '../sessions/liveDecisions'
 import type { SessionRunInput, Sessions } from '../sessions/sessions'
+import { followUpContext } from '../sessions/live'
 import type { SessionCommand } from '../sessions/runner'
 import { rename as renameHistory } from '../sessions/control'
 
@@ -25,6 +26,7 @@ const WAIT_MS = 20_000
 
 export interface LiveTerminalContext {
   sessionId: string
+  preset?: SessionRunInput['run']['preset']
   root: string
   accountId: string
   cwd: string
@@ -38,6 +40,7 @@ export interface LiveTerminalContext {
   subagents?: SessionRunInput['subagents']
   /** Always allow a tool for every session of this profile, as the terminal's own approvals do. */
   allowTool(target: string): void
+  allowOutside?(): void
   /** The session's other tools, as terminal preparation lists them: launch and switched-on world tools. */
   tools?(): Promise<string[]>
   /** The plugin commands the session's trusted extensions register, for the palette before the first turn. */
@@ -81,7 +84,7 @@ export class LiveTerminal {
   private readonly settledListeners = new Set<() => void>()
 
   constructor(private readonly context: LiveTerminalContext, private readonly sessions: Sessions, private readonly runs: RunRegistry) {
-    this.decisions = new LiveDecisions({ root: context.root, runs, activeRun: () => this.activeRunId, allowTool: (target) => context.allowTool(target) })
+    this.decisions = new LiveDecisions({ root: context.root, runs, activeRun: () => this.activeRunId, allowTool: (target) => context.allowTool(target), allowOutside: context.allowOutside })
     this.stops.push(sessions.live.watch(context.sessionId, (event) => this.append(event)))
     this.stops.push(runs.listen((event) => {
       // A follow-up the harness started after the last reply is this terminal's reply now.
@@ -197,7 +200,7 @@ export class LiveTerminal {
       case 'terminal.live.steer': {
         const text = this.text(params)
         if (!this.activeRunId) throw new HarnessError('run_not_active', 'No reply is running to steer.')
-        await this.runs.steer(this.activeRunId, text)
+        await this.runs.steer(this.activeRunId, text, params.hidden === true ? { hidden: true } : undefined)
         return { runId: this.activeRunId }
       }
       case 'terminal.live.followUp': {
@@ -289,7 +292,7 @@ export class LiveTerminal {
     this.decisions.bump()
   }
 
-  private async run(params: Record<string, unknown>): Promise<{ runId: string; nativeSessionId: string | null }> {
+  private async run(params: Record<string, unknown>, note?: string | null): Promise<{ runId: string; nativeSessionId: string | null }> {
     const { context } = this
     if (this.activeRunId) throw new HarnessError('session_busy', 'A reply is running. Steer it, or queue the message as a follow-up.')
     const text = typeof params.text === 'string' ? params.text : ''
@@ -305,7 +308,7 @@ export class LiveTerminal {
     const native = context.readOnly ? TERMINAL_NATIVE_TOOLS.filter((name) => !['bash', 'edit', 'write'].includes(name)) : TERMINAL_NATIVE_TOOLS
     const allow = [...new Set([...native, ...(await context.tools?.() ?? [])])]
     const input: SessionRunInput = {
-      run: { id: runId, sessionId: context.sessionId, sessionType: 'terminal', mode: 'code' },
+      run: { id: runId, sessionId: context.sessionId, sessionType: 'terminal', mode: 'code', ...(context.preset ? { preset: context.preset } : {}) },
       accountId: context.accountId,
       model: typeof params.model === 'string' ? params.model : null,
       effort: typeof params.effort === 'string' ? params.effort as Effort : null,
@@ -326,6 +329,7 @@ export class LiveTerminal {
       ...(params.plan === true ? { plan: true, planTools: 'active' as const } : {}),
       ...(params.goal && typeof params.goal === 'object' ? { goal: params.goal as SessionRunInput['goal'] } : {}),
       ...(Array.isArray(params.hiddenNotes) && params.hiddenNotes.length ? { hiddenNotes: params.hiddenNotes as SessionRunInput['hiddenNotes'] } : {}),
+      ...(note ? { preamble: note } : {}),
       ...(command ? { command } : { live: true })
     }
     this.started(runId)
@@ -340,11 +344,14 @@ export class LiveTerminal {
     }
   }
 
-  /** A message from another surface of this terminal (remote control): a new reply, or a follow-up. */
-  async send(text: string): Promise<{ runId: string } | { queued: number }> {
-    if (this.activeRunId) return this.sessions.followUp(this.context.sessionId, text)
+  /**
+   * A message from another surface of this terminal (remote control): a new reply, or a follow-up.
+   * Its context note reaches that run as hidden context, never as the person's own message.
+   */
+  async send(text: string, context?: string | null): Promise<{ runId: string } | { queued: number }> {
+    if (this.activeRunId) return this.sessions.followUp(this.context.sessionId, text, context)
     const state = this.sessions.live.status(this.context.sessionId)
-    const result = await this.run({ text, ...(state?.sessionFile ? { resume: { sessionFile: state.sessionFile, nativeSessionId: state.nativeSessionId } } : {}) })
+    const result = await this.run({ text, ...(state?.sessionFile ? { resume: { sessionFile: state.sessionFile, nativeSessionId: state.nativeSessionId } } : {}) }, followUpContext(context))
     return { runId: (result as { runId: string }).runId }
   }
 

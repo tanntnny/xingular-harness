@@ -1,3 +1,4 @@
+import { outsideSearchBox } from '../search'
 import type { Theme } from '@earendil-works/pi-coding-agent'
 import { CURSOR_MARKER, stripTerminalSequences, visibleWidth, type TUI } from '@earendil-works/pi-tui'
 import { describe, expect, it, vi } from 'vitest'
@@ -35,8 +36,8 @@ describe('the Settings page', () => {
     const rows = overlay.render(80).map(stripTerminalSequences)
 
     expect(rows).toHaveLength(24)
-    expect(rows[0]).toContain('Appearance')
-    expect(rows[1]).toBe('─'.repeat(80))
+    expect(rows[1]).toContain('Appearance')
+    expect(rows[0]).toBe('─'.repeat(80))
     expect(rows.at(-1)).toContain('Esc close')
   })
 
@@ -82,14 +83,14 @@ describe('the Settings page', () => {
   it('shows the search row, then the category strip, grouped rows with values at the right, and the description', () => {
     const { page } = setup()
     const rows = plain(page)
-    expect(rows.some(row => row.includes('Type to search') && row.includes('3 settings'))).toBe(true)
+    expect(rows.some(row => row.includes('Search…'))).toBe(true)
     expect(page.tabs().map(tab => tab.title)).toEqual(['Appearance', 'Model', 'Interaction', 'Context'])
-    expect(rows.some(row => row === 'Theme')).toBe(true)
-    expect(rows).toContain('Theme')
+    expect(rows.some(row => row.trim() === 'Theme')).toBe(true)
+    expect(rows.map(row => row.trim())).toContain('Theme')
     expect(rows.some(row => row.startsWith('❯ Dark Theme') && row.endsWith('Titanium'))).toBe(true)
     expect(rows.join('\n')).toContain('Theme used with dark terminal backgrounds.')
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
-    expect(rows.join('\n')).not.toMatch(/Providers|Advisor|Tasks|Memory/)
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/Providers|Advisor|Tasks|Memory/)
   })
 
   it('changes category with Tab and Shift+Tab, wrapping, and leaves ←/→ without changing the page section', () => {

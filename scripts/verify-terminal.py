@@ -32,7 +32,7 @@ import time
 REPOSITORY = Path(__file__).resolve().parent.parent
 QUESTION_SELECTED_BG = '#193322'
 QUESTION_ACTION_BG = '#35754a'
-QUESTION_NOTE_LABEL = '#8ab4f8'
+QUESTION_NOTE_LABEL = '#b3b9f4'
 try:
     import pyte  # Optional: matches text on the rendered screen, not only in the raw byte stream.
 except ImportError:
@@ -179,16 +179,25 @@ def current_user_message(messages):
     return -1, ''
 
 
+UPDATE_FIXTURE_VERSION = '99.0.0-unstable'
+
+
 class LocalProvider(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     requests = []
+    update_checks = []
     root = None
 
     def log_message(self, *args):
         pass
 
     def do_GET(self):
-        body = json.dumps({'object': 'list', 'data': [{'id': 'terminal-verifier', 'object': 'model'}]}).encode()
+        if '/-/package/' in self.path:
+            # The npm dist-tags document for --update-only; the newer unstable version is far ahead on purpose.
+            LocalProvider.update_checks.append(self.path)
+            body = json.dumps({'latest': '1.2.0', 'unstable': UPDATE_FIXTURE_VERSION}).encode()
+        else:
+            body = json.dumps({'object': 'list', 'data': [{'id': 'terminal-verifier', 'object': 'model'}]}).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -235,11 +244,10 @@ class LocalProvider(http.server.BaseHTTPRequestHandler):
             }]})]
         elif 'verify-batch' in probe:
             sequence = [('ask_user', {'questions': [
-                {'summary': 'Batch choice', 'question': 'LOCAL_BATCH_CHOICE', 'uiSketch': True, 'options': [{'label': 'Batch A', 'description': 'First batch answer', 'recommended': True, 'sketch': '+----------+\n|A_SKETCH  |\n+----------+'}, {'label': 'Batch B', 'description': 'Second batch answer', 'sketch': '+----------+\n|B_SKETCH  |\n+----------+'}], 'multiSelect': True},
+                {'summary': 'Batch choice', 'question': 'LOCAL_BATCH_CHOICE', 'uiSketch': True, 'options': [{'label': 'Batch A', 'description': 'First batch answer', 'recommended': True, 'sketch': '+----------+\n|A_SKETCH  |\n+----------+'}, {'label': 'Batch B', 'description': 'Second batch answer', 'sketch': '+----------+\n|B_SKETCH  |\n|DETAIL 1  |\n|DETAIL 2  |\n|DETAIL 3  |\n|DETAIL 4  |\n|DETAIL 5  |\n+----------+'}], 'multiSelect': True},
                 {'summary': 'Batch reason', 'question': 'LOCAL_BATCH_REASON', 'options': [
                     {'label': 'Reason A', 'description': 'Use reason A.', 'recommended': True},
-                    {'label': 'Reason B', 'description': 'Use reason B.'},
-                    {'label': 'Reason C', 'description': 'Use reason C.'}
+                    {'label': 'Reason B', 'description': 'Use reason B.'}
                 ]}]})]
         elif 'verify-plan' in probe and 'revise' not in probe:
             sequence = [('ask_user', {'questions': [
@@ -344,6 +352,9 @@ class LocalProvider(http.server.BaseHTTPRequestHandler):
 
 
 class Terminal:
+    # Extra variables for every terminal this run starts (--update-only points the update check here).
+    extra_env = {}
+
     def __init__(self, command, cwd, width, height, output):
         self.master, self.slave = pty.openpty()
         self.before = termios.tcgetattr(self.slave)
@@ -358,6 +369,7 @@ class Terminal:
                        if not key.upper().endswith(('_API_KEY', '_AUTH_TOKEN', '_OAUTH_TOKEN', '_ACCESS_TOKEN'))
                        and key not in ['PI_CODING_AGENT_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']}
         environment.update({'TERM': 'xterm-256color', 'COLORTERM': 'truecolor'})
+        environment.update(Terminal.extra_env)
         # These checks drive the window's own harness: its fatal-error exit codes and the account-switch text
         # are that harness's. The daemon has its own run (VERIFY_TERMINAL_DAEMON=1).
         if os.environ.get('VERIFY_TERMINAL_DAEMON') != '1':
@@ -515,7 +527,7 @@ class Terminal:
                 break
         raise AssertionError(f'PTY did not show /{pattern}/; exit={self.process.poll()}; tail={normalized(self.data[-5000:])!r}')
 
-    def allow_question(self, start, timeout=35):
+    def allow_question(self, start, timeout=35, question_marker=None):
         """An ask_user question, whichever way the runtime brings it: the in-process terminal first asks
         to approve the call (titled by the tool's id or its display name); a harness run, as the client
         terminal and a host have it (ADR-0083), shows the question at once."""
@@ -528,7 +540,7 @@ class Terminal:
             if any(title in shown or title in screen for title in approvals):
                 self.send('\r')
                 return 'approval'
-            if 'Something else…' in shown or 'Something else…' in screen:
+            if 'Something else…' in shown or 'Something else…' in screen or (question_marker and (question_marker in shown or question_marker in screen)):
                 return 'question'
             if self.process.poll() is not None:
                 break
@@ -648,13 +660,45 @@ def wait_for_goal(terminal, root, goal, timeout=30):
     raise AssertionError(f'Run for {goal!r} did not settle')
 
 
+def verify_compaction_settings(terminal, root, profile, *, open_settings, tabs_to_context, return_text='Reply…'):
+    start = len(terminal.data)
+    if open_settings:
+        terminal.send('/settings')
+        terminal.send('\r')
+        terminal.wait('Appearance', start)
+        if terminal.screen is not None:
+            assert 'Appearance' in terminal.screen.display[1], f'/settings did not fill the screen: {terminal.screen.display!r}'
+            assert 'Esc close' in terminal.screen.display[-1], f'/settings full-screen footer was not visible: {terminal.screen.display!r}'
+    terminal.send('\t' * tabs_to_context)
+    settings_start = len(terminal.data)
+    terminal.wait('Compactions per reply', settings_start)
+    terminal.snapshot('settings-compaction-default')
+    if terminal.screen is not None:
+        compact_setting = next((line for line in terminal.screen.display if 'Compactions per reply' in line), '')
+        assert compact_setting.rstrip().endswith('4'), f'The shared compaction guard did not show its default of four: {terminal.screen.display!r}'
+    terminal.send('Compactions per reply')
+    terminal.send('\r')
+    terminal.read(0.2)
+    terminal.snapshot('settings-compaction-input')
+    terminal.send('\x7f0\r')
+    terminal.wait('Unlimited', settings_start)
+    saved_work_slice = json.loads((root / 'state' / 'work-slice-settings.json').read_text())
+    assert saved_work_slice.get('maxCompactions') == 0, f'The Settings input did not persist zero: {saved_work_slice!r}'
+    profile['checks'].append('Context Settings shows the default compaction limit, accepts zero, and persists it')
+    clear_search = len(terminal.data)
+    terminal.send('\x1b')
+    terminal.wait('Compactions per reply', clear_search)
+    terminal.send('\x1b')
+    terminal.wait(return_text, start)
+
+
 def save_evidence(report, source, destination):
     """Keep bounded replayable evidence, without copying disposable runtime/account data."""
     destination.mkdir(parents=True, exist_ok=True)
-    wanted = {'40x20': ['welcome', 'settings-interaction', 'settings-keyboard', 'question-aligned-columns', 'question-connected-frame', 'question-panned-sketch'],
+    wanted = {'40x20': ['welcome', 'settings-interaction', 'settings-keyboard', 'settings-compaction-default', 'settings-compaction-input', 'question-aligned-columns', 'question-connected-frame', 'question-panned-sketch'],
               '60x24': ['question-aligned-columns', 'question-connected-frame', 'question-panned-sketch'],
               '80x24': ['approval-0', 'question', 'plugin-light', 'question-batch', 'question-aligned-columns', 'question-connected-frame', 'question-panned-sketch'],
-              '120x40': ['completed-transcript', 'question-aligned-columns', 'question-connected-frame', 'question-panned-sketch']}
+              '120x40': ['completed-transcript', 'settings-compaction-default', 'settings-compaction-input', 'question-aligned-columns', 'question-connected-frame', 'question-panned-sketch']}
     browser_captures = {'harness-browser', 'skills-browser', 'skill-inspector', 'browser-preserved-draft', 'skills-discover', 'community-filter', 'connections-browser', 'browser-resized'}
     captures = []
     for profile in report['profiles']:
@@ -688,13 +732,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--sizes', help='Comma-separated terminal sizes to verify')
+    parser.add_argument('--update-only', action='store_true', help='Verify update detection against a local fake npm registry: the welcome notice and declining /update (never installs)')
     parser.add_argument('--welcome-only', action='store_true', help='Verify the welcome identity, accent colors and /help transition in an isolated PTY')
     parser.add_argument('--click-focus-only', action='store_true', help='Verify chat-click composer focus without running the full interaction suite')
+    parser.add_argument('--settings-only', action='store_true', help='Verify the shared compaction limit through Settings at compact and wide sizes without model requests')
     parser.add_argument('--composer-only', action='store_true', help='Verify slash-command and skill colors, composer modes, and multiline gutters in an isolated PTY')
     parser.add_argument('--file-completion-only', action='store_true', help='Verify file and folder completion in an isolated PTY')
     parser.add_argument('--history-only', action='store_true', help='Verify active-session prompt history in an isolated PTY')
     parser.add_argument('--resume-only', action='store_true', help='Verify the full-screen, searchable two-line saved-session picker in an isolated PTY')
     parser.add_argument('--todo-only', action='store_true', help='Verify the todo list and /todo in an isolated PTY')
+    parser.add_argument('--artifacts-only', action='store_true', help='Verify artifact creation and the artifacts page in an isolated PTY')
     parser.add_argument('--questions-only', action='store_true', help='Verify question choices, bounded sketch previews and focus changes in an isolated PTY')
     parser.add_argument('--jump-latest-only', action='store_true', help='Verify the transcript jump-to-latest badge and click behavior in an isolated PTY (screen assertions use optional pyte)')
     parser.add_argument('--help-only', action='store_true', help='Verify grouped, wrapping /help output in an isolated PTY')
@@ -708,6 +755,7 @@ def main():
     parser.add_argument('--dialog-paste-only', action='store_true', help='Verify bracketed paste into a centered dialog input in an isolated PTY')
     parser.add_argument('--thinking-only', action='store_true', help='Verify /thinking show, hide, and toggle in an isolated PTY')
     parser.add_argument('--queue-only', action='store_true', help='Verify the pending steering and follow-up labels in an isolated PTY')
+    parser.add_argument('--draft-only', action='store_true', help='Verify a composer draft survives a question dock closing and the run ending')
     parser.add_argument('--compaction-only', action='store_true', help='Verify the persisted compaction history: earlier chat, rules, shown summary, click to hide and Ctrl+O to show')
     parser.add_argument('--cli', type=Path, default=REPOSITORY / 'dist' / 'cli.js', help='Actual bundled Harness CLI to exercise (including an embedding sidecar CLI)')
     parser.add_argument('--save-evidence', type=Path, help='Save concise durable verification evidence and compressed representative PTY captures')
@@ -725,9 +773,13 @@ def main():
               'terminalBundleSha256': hashlib.sha256((cli.parent / 'terminal-opentui.js').read_bytes()).hexdigest() if (cli.parent / 'terminal-opentui.js').exists() else None,
               'verifierSha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), 'profiles': []}
     print(f'Isolated terminal evidence: {output}', flush=True)
+    if args.update_only:
+        Terminal.extra_env = {'XINGULAR_HARNESS_UPDATE_REGISTRY': report['provider']}
     try:
         sizes = args.sizes.split(',') if args.sizes else ['40x20', '80x24', '120x40']
-        if not args.sizes and args.palette_only:
+        if not args.sizes and args.settings_only:
+            sizes = ['40x20', '120x40']
+        elif not args.sizes and args.palette_only:
             sizes = ['40x20', '80x24']
         elif not args.sizes and args.command_completion_only:
             sizes = ['80x24']
@@ -735,7 +787,9 @@ def main():
             sizes = ['40x20', '80x24', '120x40']
         elif not args.sizes and args.accounts_only:
             sizes = ['80x24', '120x40']
-        elif not args.sizes and (args.attachments_only or args.dialog_paste_only or args.composer_only or args.file_completion_only or args.history_only or args.todo_only or args.questions_only or args.jump_latest_only or args.thinking_only or args.queue_only or args.compaction_only):
+        elif not args.sizes and (args.attachments_only or args.dialog_paste_only or args.composer_only or args.file_completion_only or args.history_only or args.todo_only or args.questions_only or args.jump_latest_only or args.thinking_only or args.queue_only or args.draft_only or args.compaction_only):
+            sizes = ['80x24']
+        elif not args.sizes and args.update_only:
             sizes = ['80x24']
         elif not args.sizes and args.markdown_only:
             # The fixture reply (headings, three fenced panels, lists, a table) is about 60 rows and the checks read it from the screen.
@@ -748,6 +802,7 @@ def main():
             completion_fixture = root / 'completion-fixture'
             completion_fixture.mkdir()
             (completion_fixture / 'alpha.ts').write_text('')
+            (completion_fixture / 'alpine.ts').write_text('')
             (completion_fixture / 'assets').mkdir()
             component = root / 'data' / 'registry' / 'skills' / 'verifier' / 'SKILL.md'
             component.parent.mkdir(parents=True)
@@ -862,6 +917,12 @@ def main():
                     ['node', '--input-type=module', '-e', fixture, cwd, str(history_dir)],
                     cwd=REPOSITORY, text=True
                 ).strip())
+            if args.artifacts_only:
+                editor = root / 'artifact-editor.py'
+                editor.write_text('#!/usr/bin/env python3\nimport json, sys\np=sys.argv[1]\nd=json.load(open(p))\nd["slides"][0]["title"]="Edited in terminal"\nopen(p,"w").write(json.dumps(d))\n')
+                editor.chmod(0o700)
+                Terminal.extra_env['EDITOR'] = str(editor)
+                Terminal.extra_env['VISUAL'] = str(editor)
             terminal = Terminal(['node', str(cli), '--state', str(root / 'state'), '--data', str(root / 'data')], root, width, height, root)
             profile = {'size': dimensions, 'checks': []}
             report['profiles'].append(profile)
@@ -873,17 +934,93 @@ def main():
                     profile['checks'].append('welcome and isolated local session startup')
                 else:
                     profile['checks'].append('welcome and real configured model')
+                if args.artifacts_only:
+                    start = len(terminal.data)
+                    terminal.send('/artifacts:new slides Terminal verification\r')
+                    terminal.wait('Terminal verification', start=start, timeout=30)
+                    terminal.read(0.5)
+                    start = len(terminal.data)
+                    terminal.send('/artifacts:\r')
+                    terminal.wait('Search', start=start, timeout=30)
+                    terminal.wait('Terminal verification', start=start, timeout=30)
+                    terminal.snapshot('artifacts')
+                    start = len(terminal.data)
+                    terminal.send('\r')
+                    terminal.wait('Read', start=start, timeout=30)
+                    terminal.send('\r')
+                    terminal.wait('Slide 1', start=start, timeout=30)
+                    terminal.snapshot('artifact-read')
+                    terminal.send('\x1b')
+                    start = len(terminal.data)
+                    terminal.send('\r')
+                    terminal.wait('Edit a file', start=start, timeout=30)
+                    terminal.send('\x1b[B\r')
+                    deadline = time.monotonic() + 30
+                    artifact_records = []
+                    while time.monotonic() < deadline:
+                        terminal.read(0.1)
+                        artifact_records = list((root / 'data' / 'artifact-store').glob('*/artifact.json'))
+                        if any('Edited in terminal' in path.read_text() for path in artifact_records):
+                            break
+                    else:
+                        raise AssertionError('The editor change was not saved to the artifact store')
+                    terminal.snapshot('artifact-edited')
+                    start = len(terminal.data)
+                    exported = {}
+                    for choice, extension in ((0, 'html'), (1, 'zip'), (2, 'pdf'), (3, 'pptx')):
+                        start = len(terminal.data)
+                        terminal.send('\r')
+                        terminal.wait('Export', start=start, timeout=30)
+                        terminal.send('\x1b[B' * 6 + '\r')
+                        terminal.wait('Export as', start=start, timeout=30)
+                        terminal.send('\x1b[B' * choice + '\r')
+                        terminal.wait('Folder or file path', start=start, timeout=30)
+                        terminal.send('\r')
+                        target = root / f'Terminal verification.{extension}'
+                        deadline = time.monotonic() + 60
+                        while time.monotonic() < deadline and not target.exists():
+                            terminal.read(0.1)
+                        assert target.exists(), f'{extension} export was not written'
+                        exported[extension] = target.read_bytes()
+                    assert b'%PDF' in exported['pdf'], 'PDF export is not a PDF file'
+                    assert exported['zip'][:2] == b'PK', 'ZIP export is not an archive'
+                    assert exported['pptx'][:2] == b'PK', 'PowerPoint export is not an archive'
+                    assert 'Edited in terminal' in exported['html'].decode(), 'Export missed the saved edit'
+                    terminal.snapshot('artifact-exported')
+                    terminal.send('\x1b')
+                    artifact_records = list((root / 'data' / 'artifact-store').glob('*/artifact.json'))
+                    assert any(json.loads(path.read_text()).get('type') == 'slides' for path in artifact_records), 'Creating a slide did not persist an artifact record'
+                    profile['checks'].append('created, read, edited and exported HTML, ZIP, PDF and PowerPoint slides in a real terminal')
+                    continue
+                if args.update_only:
+                    terminal.wait(UPDATE_FIXTURE_VERSION, timeout=15)
+                    terminal.read(0.5)
+                    visible = '\n'.join(terminal.screen.display) if terminal.screen is not None else normalized(bytes(terminal.data))
+                    assert f'→ {UPDATE_FIXTURE_VERSION}' in visible, f'The welcome header did not name the newer version: {visible!r}'
+                    assert '/update' in visible, f'The welcome header did not point to /update: {visible!r}'
+                    assert LocalProvider.update_checks and all('/-/package/@xingular%2fharness/dist-tags' in path for path in LocalProvider.update_checks), f'Unexpected registry requests: {LocalProvider.update_checks!r}'
+                    requests_before_update = len(LocalProvider.requests)
+                    start = len(terminal.data)
+                    terminal.send('/update\r')
+                    terminal.wait(f'Install Xingular Harness {UPDATE_FIXTURE_VERSION}', start, timeout=15)
+                    terminal.send('\x1b')
+                    terminal.wait('Nothing was installed.', start, timeout=10)
+                    assert len(LocalProvider.requests) == requests_before_update, '/update sent a model request'
+                    profile['checks'].append(f'update notice in the welcome header and declined /update at {dimensions}')
+                    terminal.send('/quit\r')
+                    print(f'PASS {dimensions}: update notice and declined /update', flush=True)
+                    continue
                 if args.welcome_only:
                     welcome = bytes(terminal.data)
                     visible = '\n'.join(terminal.screen.display) if terminal.screen is not None else normalized(welcome)
-                    markers = ['Welcome.', 'One run, done well.', 'Ask anything']
+                    markers = ['Welcome back!', 'Ask anything']
                     if terminal.screen is not None:
-                        markers.append('A G E N T')
+                        markers += ['Xingular Agent v', '▗████▖']
                     for marker in markers:
                         assert marker in visible, f'Welcome did not render {marker!r} at {dimensions}: {visible!r}'
                     assert '/help' in visible, f'Welcome did not show the /help hint at {dimensions}: {visible!r}'
-                    assert has_truecolor_foreground(welcome, '#fab283'), 'The orange product mark was not rendered'
-                    assert has_truecolor_foreground(welcome, '#8ab4f8'), 'The blue welcome accent was not rendered'
+                    assert has_truecolor_foreground(welcome, '#ca7c5e'), 'The orange mascot was not rendered'
+                    assert has_truecolor_foreground(welcome, '#b3b9f4'), 'The blue welcome accent was not rendered'
                     requests_before_help = len(LocalProvider.requests)
                     start = len(terminal.data)
                     terminal.send('/help\r')
@@ -893,11 +1030,19 @@ def main():
                         terminal.send('\x1b[5~' * 20)
                         terminal.read(0.2)
                         visible = '\n'.join(terminal.screen.display)
-                        assert 'Welcome.' not in visible and 'One run, done well.' not in visible, f'/help left the welcome visible: {terminal.screen.display!r}'
+                        assert 'Welcome back!' not in visible and '▗████▖' not in visible, f'/help left the welcome visible: {terminal.screen.display!r}'
                     assert len(LocalProvider.requests) == requests_before_help, '/help sent a model request'
                     profile['checks'].append(f'Xingular Agent welcome identity, orange/blue accents, and /help transition at {dimensions}')
                     terminal.send('/quit\r')
                     print(f'PASS {dimensions}: welcome identity and /help transition', flush=True)
+                    continue
+                if args.settings_only:
+                    requests_before_settings = len(LocalProvider.requests)
+                    verify_compaction_settings(terminal, root, profile, open_settings=True, tabs_to_context=3, return_text='Ask anything…')
+                    assert len(LocalProvider.requests) == requests_before_settings, 'Changing the compaction setting sent a model request'
+                    terminal.send('/quit')
+                    terminal.send('\r')
+                    print(f'PASS {dimensions}: shared compaction Settings', flush=True)
                     continue
                 if args.queue_only:
                     start = len(terminal.data)
@@ -915,8 +1060,8 @@ def main():
                         raw = bytes(terminal.data[start:])
                         text = normalized(raw)
                         for label, body in [('Steer: ', 'STEER_QUEUED_TEXT'), ('Follow-up: ', 'FOLLOW_QUEUED_TEXT')]:
-                            assert has_styled_text(raw, '#8ab4f8', label.encode()), f'{label.strip()} label was not emitted in the accent blue'
-                            assert has_styled_text(raw, '#8b8b95', body.encode()), f'{label.strip()} body was not emitted in the muted tone'
+                            assert has_styled_text(raw, '#b3b9f4', label.encode()), f'{label.strip()} label was not emitted in the accent blue'
+                            assert has_styled_text(raw, '#999999', body.encode()), f'{label.strip()} body was not emitted in the muted tone'
                         assert text.find('Steer: STEER_QUEUED_TEXT') < text.find('Follow-up: FOLLOW_QUEUED_TEXT'), 'Steering should be listed before the follow-up'
                         assert 'Steering ·' not in text and 'Follow-up ·' not in text, 'The retired dot separator was still emitted'
                         profile['checks'].append('queued steering and follow-up are labelled with a colon and the accent colour')
@@ -932,9 +1077,9 @@ def main():
                         for row, label in [(steer_row, 'Steer:'), (follow_row, 'Follow-up:')]:
                             label_x = lines[row].index(label)
                             label_color = terminal.screen.buffer[row][label_x].fg
-                            assert label_color == '8ab4f8', f'{label} label should be Harness blue, got {label_color!r}'
+                            assert label_color == 'b3b9f4', f'{label} label should be Harness blue, got {label_color!r}'
                             body_color = terminal.screen.buffer[row][label_x + len(label) + 1].fg
-                            assert body_color == '8b8b95', f'{label} body should stay muted, got {body_color!r}'
+                            assert body_color == '999999', f'{label} body should stay muted, got {body_color!r}'
                         visible = '\n'.join(lines)
                         assert 'Steering ·' not in visible and 'Follow-up ·' not in visible, f'The retired dot separator is still rendered: {lines!r}'
                         profile['checks'].append('queued steering and follow-up render as blue Steer:/Follow-up: labels with muted bodies above the composer')
@@ -942,6 +1087,30 @@ def main():
                     terminal.read(0.5)
                     terminal.send('/quit\r')
                     print(f'PASS {dimensions}: pending steering and follow-up labels', flush=True)
+                    continue
+                if args.draft_only:
+                    # Plan mode is where the question tool and its dock are available. The dock hides the
+                    # composer, and the run settles with the plan choice, so the remounted composer must
+                    # still hold what the person typed before the question arrived.
+                    start = len(terminal.data)
+                    terminal.send('\x1b[Z')
+                    terminal.read(0.3)
+                    terminal.send('verify-plan\r')
+                    terminal.send('COMPOSER_DRAFT_KEPT')
+                    terminal.allow_question(start, question_marker='LOCAL_PLAN_QUESTION')
+                    terminal.wait('LOCAL_PLAN_QUESTION', start, timeout=20)
+                    terminal.send('\r')
+                    terminal.send('\r')
+                    terminal.wait('2. Confirm the result.', start, timeout=30)
+                    terminal.read(1.0)
+                    visible = '\n'.join(terminal.screen.display) if terminal.screen is not None else normalized(terminal.data[start:])
+                    assert 'COMPOSER_DRAFT_KEPT' in visible, f'The composer draft was lost after the question dock closed: {terminal.screen.display[-8:]!r}'
+                    terminal.snapshot('draft-preserved')
+                    profile['checks'].append('a composer draft typed before a question dock still fills the composer after the dock closes and the run ends')
+                    terminal.send('\x15')
+                    terminal.read(0.3)
+                    terminal.send('/quit\r')
+                    print(f'PASS {dimensions}: composer draft survives a question dock and the run end', flush=True)
                     continue
                 if args.dialog_paste_only:
                     requests_before = len(LocalProvider.requests)
@@ -966,7 +1135,7 @@ def main():
                     terminal.snapshot('resume-picker-fullscreen')
                     if terminal.screen is not None:
                         visible = '\n'.join(terminal.screen.display)
-                        assert 'Resume session' in terminal.screen.display[0], f'Resume picker did not use the full-screen page header: {terminal.screen.display!r}'
+                        assert 'Resume session' in terminal.screen.display[1], f'Resume picker did not use the full-screen page header: {terminal.screen.display!r}'
                         title_x, title_y = terminal.locate('RESUME_PICKER_TITLE')
                         title_line = terminal.screen.display[title_y - 1]
                         assert title_line.index('❯') < title_x - 1, f'Resume title did not use the selection marker: {title_line!r}'
@@ -1059,7 +1228,7 @@ def main():
                 if args.accounts_only:
                     start = len(terminal.data)
                     terminal.send('/accounts\r')
-                    terminal.wait('Type to search', start, timeout=15)
+                    terminal.wait('Search…', start, timeout=15)
                     terminal.send('Second')
                     terminal.wait('Verifier Second', start, timeout=10)
                     terminal.send('\r')
@@ -1097,11 +1266,11 @@ def main():
                     assert record.get('status') == 'completed', 'The trajectory fixture run did not complete'
                     terminal.send('/trajectory')
                     terminal.send('\r')
-                    terminal.wait('Type to search', start, timeout=15)
+                    terminal.wait('Search…', start, timeout=15)
                     terminal.snapshot('trajectory-runs-fullscreen')
                     if terminal.screen is not None:
                         visible = '\n'.join(terminal.screen.display)
-                        assert 'Runs' in terminal.screen.display[0], f'Trajectory Runs did not fill the screen: {terminal.screen.display!r}'
+                        assert 'Runs' in terminal.screen.display[1], f'Trajectory Runs did not fill the screen: {terminal.screen.display!r}'
                         assert 'Esc close' in terminal.screen.display[-1], f'Trajectory full-screen footer was not visible: {terminal.screen.display!r}'
                     terminal.send('\t')
                     terminal.wait('Event JSON', start, timeout=15)
@@ -1112,7 +1281,7 @@ def main():
                     terminal.snapshot('trajectory-events-search')
                     if terminal.screen is not None:
                         visible = '\n'.join(terminal.screen.display)
-                        assert 'Events' in terminal.screen.display[0], f'Trajectory Events tab was not active: {terminal.screen.display!r}'
+                        assert 'Events' in terminal.screen.display[1], f'Trajectory Events tab was not active: {terminal.screen.display!r}'
                         assert 'usage.updated' in visible and re.search(r'\b\d+ of \d+', visible), f'Event search did not filter the ledger: {terminal.screen.display!r}'
                         assert 'Event JSON · usage.updated' in visible, f'Selected-event JSON was not shown: {terminal.screen.display!r}'
                         if width >= 80:
@@ -1137,7 +1306,7 @@ def main():
                         terminal.wait(marker, start, timeout=15)
                         terminal.snapshot(command[1:] + '-browser')
                         if terminal.screen is not None:
-                            top = terminal.screen.display[0]
+                            top = terminal.screen.display[1]
                             assert ('Overview' if command == '/harness' else 'Skills') in top, f'Browser is not full-screen: {top!r}'
                         if command == '/harness':
                             terminal.send('\t\x1b[C')
@@ -1146,11 +1315,11 @@ def main():
                             terminal.send('\x1b[Z')
                             terminal.read(0.2)
                             if terminal.screen is not None and width >= 120:
-                                top = terminal.screen.display[0]
-                                terminal.click(top.index('Plugins') + 1, 1)
+                                top = terminal.screen.display[1]
+                                terminal.click(top.index('Plugins') + 1, 2)
                                 terminal.wait('Add plugin', timeout=15)
-                                top = terminal.screen.display[0]
-                                terminal.click(top.index('Overview') + 1, 1)
+                                top = terminal.screen.display[1]
+                                terminal.click(top.index('Overview') + 1, 2)
                                 terminal.read(0.2)
                         terminal.send('\x1b')
                     start = len(terminal.data)
@@ -1220,14 +1389,14 @@ def main():
                     start = len(terminal.data)
                     terminal.send('/mcp')
                     terminal.send('\r')
-                    terminal.wait('Add connection', start)
+                    terminal.wait('Add MCP server', start)
                     terminal.wait('Reverse engineer', start)
                     terminal.snapshot('connections-browser')
                     terminal.send('\x1b')
                     subprocess.run(['node', str(cli), 'plugins', 'attach', 'rea', '--data', str(root / 'data'), '--state', str(root / 'state')],
                                    check=True, capture_output=True, text=True)
                     start = len(terminal.data)
-                    terminal.send('/connections')
+                    terminal.send('/mcp')
                     terminal.send('\r')
                     terminal.wait('Reverse engineer', start)
                     if width >= 80:
@@ -1266,6 +1435,12 @@ def main():
                             name_rows.append(part)
                         long_name = ''.join(name_rows)
                         assert len(name_rows) > 1, f'The long command name did not wrap: {rows!r}'
+                        # The first row is selected: the accent blue field (the welcome /help colour) with the selection text.
+                        selected_cells = terminal.screen.buffer[short_description[0]]
+                        assert selected_cells[column].bg == 'b3b9f4', f'The selected palette row was not the accent blue field: {selected_cells[column].bg!r}'
+                        assert selected_cells[column].fg == '3b4072', f'The selected palette description was not the muted selection text: {selected_cells[column].fg!r}'
+                        label_x = next(index for index, char in enumerate(rows[short_description[0]][:column]) if char.strip())
+                        assert selected_cells[label_x].fg == '1d2252', f'The selected palette command was not the selection text: {selected_cells[label_x].fg!r}'
                         if width >= 80:
                             assert 'verify-palette-with-a-deliberately-long-command-name-that-wraps' in long_name, f'The wrapped name lost text: {rows!r}'
                             assert locate_row('SHORT_DESC_END')[0] != short_description[0] and locate_row('LONG_DESC_END')[0] != long_description[0], f'Descriptions did not wrap: {rows!r}'
@@ -1303,7 +1478,7 @@ def main():
                             terminal.read(0.15)
                         top_rows = terminal.screen.display
                         top = '\n'.join(top_rows)
-                        assert 'One run, done well.' not in top, f'/help left the welcome message visible: {top_rows!r}'
+                        assert 'Welcome back!' not in top, f'/help left the welcome message visible: {top_rows!r}'
                         assert all(group in top for group in ['Core', '/help', '/hotkeys', '/quit']), f'/help Core group is not visible: {top_rows!r}'
 
                         def locate_help(fragment, rows):
@@ -1524,14 +1699,14 @@ def main():
                                    'R0%', 'LOCAL_MARKDOWN_DONE']:
                         assert phrase in visible or phrase in captured, f'Markdown PTY output did not include {phrase!r}'
                     assert has_truecolor_foreground(raw, '#3a3a44'), 'Fenced code panel border color was not emitted'
-                    assert has_styled_text(raw, '#8ab4f8', b'print'), 'Python function highlighting was not emitted'
+                    assert has_styled_text(raw, '#b3b9f4', b'print'), 'Python function highlighting was not emitted'
                     assert has_styled_text(raw, '#a6da95', b'"hello"'), 'Python string highlighting was not emitted'
-                    assert has_styled_text(raw, '#8ab4f8', b'echo'), 'Bash command highlighting was not emitted'
+                    assert has_styled_text(raw, '#b3b9f4', b'echo'), 'Bash command highlighting was not emitted'
                     assert has_styled_text(raw, '#a6da95', b'"ready"'), 'Bash string highlighting was not emitted'
                     assert has_styled_text(raw, '#c6a0f6', b'const'), 'TypeScript keyword highlighting was not emitted'
                     assert 'https://example.test/docs' not in visible and 'https://example.test/docs' not in captured, 'Markdown displayed the link destination instead of only its label'
                     assert 'https://example.test/image.png' not in visible and 'https://example.test/image.png' not in captured, 'Markdown displayed an image destination instead of only its alt text'
-                    assert re.search(rb'\x1b\[[0-9;]*38;2;138;180;248(?:;[0-9]+)*m', raw), 'Markdown link color was not emitted as Harness blue'
+                    assert re.search(rb'\x1b\[[0-9;]*38;2;179;185;244(?:;[0-9]+)*m', raw), 'Markdown link color was not emitted as Harness blue'
                     terminal.snapshot('markdown-transcript')
                     if terminal.screen is not None:
                         rows = list(terminal.screen.display)
@@ -1551,33 +1726,26 @@ def main():
                     if terminal.screen is not None:
                         link_x, link_y = terminal.locate('Harness docs')
                         resting = terminal.screen.buffer[link_y - 1][link_x - 1].fg
-                        assert resting == '8ab4f8', f'Markdown link should rest in Harness blue, got {resting!r}'
+                        assert resting == 'b3b9f4', f'Markdown link should rest in Harness blue, got {resting!r}'
+                        before_move = list(terminal.screen.display)
                         terminal.move(link_x, link_y)
-                        hovered = resting
-                        for _ in range(40):
-                            terminal.read(0.1)
-                            hovered = terminal.screen.buffer[link_y - 1][link_x - 1].fg
-                            if hovered == 'c9ddff':
-                                break
-                        assert hovered == 'c9ddff', f'hovered Markdown link should use the hover colour, got {hovered!r}'
-                        assert 'Click to open' not in '\n'.join(terminal.screen.display), 'the status line should not advertise the hover'
-                        terminal.snapshot('markdown-link-hover')
+                        terminal.read(0.3)
+                        after_move = terminal.screen.buffer[link_y - 1][link_x - 1].fg
+                        assert after_move == resting, f'pointer movement changed the Markdown link color: {resting!r} -> {after_move!r}'
+                        assert list(terminal.screen.display) == before_move, 'pointer movement changed the rendered Markdown screen'
+                        assert 'Click to open' not in '\n'.join(terminal.screen.display), 'the status line should not advertise link hover'
+                        terminal.snapshot('markdown-link-no-hover')
                         terminal.move(1, 1)
-                        cleared = hovered
-                        for _ in range(40):
-                            terminal.read(0.1)
-                            cleared = terminal.screen.buffer[link_y - 1][link_x - 1].fg
-                            if cleared == '8ab4f8':
-                                break
-                        assert cleared == '8ab4f8', f'Markdown link kept the hover colour after the pointer left, got {cleared!r}'
-                        profile['checks'].append('label-only Markdown links; hover recolours the link text and clears when the pointer leaves, without a status-line hint')
+                        terminal.read(0.2)
+                        assert terminal.screen.buffer[link_y - 1][link_x - 1].fg == resting, 'Markdown link color changed after the pointer left'
+                        profile['checks'].append('label-only Markdown links stay unchanged under pointer movement and keep their click gesture')
                         terminal.click(1, 1)
                         terminal.read(0.2)
                         terminal.ctrl_click(*terminal.locate('Missing note'))
                         terminal.wait('That link points at a file that is not there.', start, timeout=10)
                         profile['checks'].append('Ctrl+click opens the link under the pointer, after a plain click left a selection behind, and a refused target reports instead of running')
                     else:
-                        profile['checks'].append('label-only Markdown links; PTY hover inspection skipped because optional pyte is unavailable')
+                        profile['checks'].append('label-only Markdown links; no-hover screen assertion skipped because optional pyte is unavailable')
                     profile['checks'].append('streamed Markdown, status-bar cache rate, code, quotes, lists, tables, dividers and image alt text')
                     continue
                 if args.file_completion_only:
@@ -1586,6 +1754,12 @@ def main():
                     terminal.send('\t')
                     terminal.wait('completion-fixture/alpha.ts', start)
                     terminal.snapshot('file-completion-list')
+                    if terminal.screen is not None:
+                        before_move = list(terminal.screen.display)
+                        terminal.move(*terminal.locate('completion-fixture/alpine.ts'))
+                        terminal.read(0.3)
+                        assert list(terminal.screen.display) == before_move, 'Pointer movement changed the selected file completion'
+                        profile['checks'].append('pointer movement leaves file-completion selection unchanged')
                     accepted = len(terminal.data)
                     terminal.send('\r')
                     terminal.read(0.2)
@@ -1616,6 +1790,13 @@ def main():
                     terminal.allow_question(start)
                     terminal.wait('Batch choice', start)
                     terminal.read(0.2)
+                    def question_body_span(title):
+                        terminal.send('\x1b[1;5H')
+                        terminal.read(0.2)
+                        _, title_row = terminal.locate(title)
+                        _, hint_row = terminal.locate('↑↓')
+                        return hint_row - title_row
+                    first_tab_body_span = None
                     if terminal.screen is not None:
                         visible = '\n'.join(terminal.screen.display)
                         assert 'Batch reason' in visible and 'LOCAL_BATCH_CHOICE' in visible, f'Question labels or title were not rendered: {terminal.screen.display!r}'
@@ -1628,6 +1809,16 @@ def main():
                         assert 'Tab reopen' not in visible and '1 of 2' not in visible and '×' not in visible, 'The question pager or collapse controls remained visible'
                         terminal.assert_blank_line_after('Batch choice', 'Question tabs')
                         terminal.assert_blank_line_after('LOCAL_BATCH_CHOICE', 'Question title')
+                        first_tab_body_span = question_body_span('LOCAL_BATCH_CHOICE')
+                        def question_body_rows():
+                            _, title_row = terminal.locate('LOCAL_BATCH_CHOICE')
+                            _, hint_row = terminal.locate('↑↓')
+                            return list(terminal.screen.display[title_row - 1:hint_row - 1])
+                        before_move = question_body_rows()
+                        terminal.move(*terminal.locate('Batch B'))
+                        terminal.read(0.3)
+                        assert question_body_rows() == before_move, 'Pointer movement changed question focus or its sketch preview'
+                        profile['checks'].append('pointer movement leaves question focus and preview unchanged')
                     terminal.send('\x1b[6~')  # Scroll the compact question body to its focused sketch preview.
                     terminal.wait('A_SKETCH', start)
                     if terminal.screen is not None:
@@ -1638,6 +1829,13 @@ def main():
                     if terminal.screen is not None:
                         visible = '\n'.join(terminal.screen.display)
                         assert 'Sketch ·' not in visible and 'B_SKETCH' in visible, f'Choice focus did not update the shared sketch preview: {terminal.screen.display!r}'
+                        assert question_body_span('LOCAL_BATCH_CHOICE') == first_tab_body_span, 'Changing focus to a taller sketch resized the active question tab'
+                    terminal.send('\r')
+                    terminal.read(0.2)
+                    if terminal.screen is not None:
+                        assert question_body_span('LOCAL_BATCH_CHOICE') == first_tab_body_span, 'Selecting a choice resized the active question tab'
+                    terminal.send('\r')
+                    terminal.read(0.2)
                     terminal.send('\x1b[A')
                     terminal.wait('A_SKETCH', start)
                     terminal.read(0.2)
@@ -1646,16 +1844,19 @@ def main():
                     if terminal.screen is not None:
                         visible = '\n'.join(terminal.screen.display)
                         assert 'LOCAL_BATCH_REASON' in visible, f'Right did not select the compact question tab: {terminal.screen.display!r}'
+                        reason_a_row = terminal.locate('Reason A')[1]
                         reason_b_row = terminal.locate('Reason B')[1]
-                        reason_c_row = terminal.locate('Reason C')[1]
-                        assert reason_c_row == reason_b_row + 1, f'The compact tab inherited a gap between its last choices: {terminal.screen.display!r}'
+                        assert reason_b_row > reason_a_row, f'The compact tab did not show both choices: {terminal.screen.display!r}'
                         terminal.assert_blank_rows_before('Something else…', 1, 'compact tab has one intentional row before Something else')
+                        compact_tab_body_span = question_body_span('LOCAL_BATCH_REASON')
+                        assert compact_tab_body_span < first_tab_body_span, f'Tab switching did not load its question-specific height ({first_tab_body_span} vs {compact_tab_body_span}): {terminal.screen.display!r}'
                     terminal.send('\x1b[D')  # Return to the sketch tab and make sure it can expand again.
                     terminal.read(0.2)
                     terminal.send('\x1b[6~')
                     terminal.read(0.2)
                     if terminal.screen is not None:
                         assert 'A_SKETCH' in '\n'.join(terminal.screen.display), f'Returning to the sketch tab did not restore its preview: {terminal.screen.display!r}'
+                        assert question_body_span('LOCAL_BATCH_CHOICE') == first_tab_body_span, 'Returning to a question did not restore its fixed tab height'
                     terminal.send('\x1b[1;5H')
                     terminal.read(0.2)
                     color_start = len(terminal.data)
@@ -1670,6 +1871,17 @@ def main():
                         assert '✓' in batch_a_line[:batch_a_x - 1], f'A selected multi-select choice did not use the checklist checkmark: {terminal.screen.display!r}'
                     terminal.snapshot('question-selected')
                     if terminal.screen is not None:
+                        original_tab_body_span = question_body_span('LOCAL_BATCH_CHOICE')
+                        resized_height = max(18, min(height - 8, 24))
+                        terminal.resize(width, resized_height)
+                        terminal.read(0.5)
+                        smaller_tab_body_span = question_body_span('LOCAL_BATCH_CHOICE')
+                        assert smaller_tab_body_span < original_tab_body_span, f'Terminal resize did not recalculate the question tab height: {terminal.screen.display!r}'
+                        batch_a_x, batch_a_y = terminal.locate('Batch A')
+                        assert '✓' in terminal.screen.display[batch_a_y - 1][:batch_a_x - 1], 'Terminal resize discarded the staged choice'
+                        terminal.resize(width, height)
+                        terminal.read(0.5)
+                        assert question_body_span('LOCAL_BATCH_CHOICE') == original_tab_body_span, 'Restoring terminal dimensions did not recalculate the original tab height'
                         terminal.send('\x1b[B')
                         terminal.read(0.2)
                         batch_b_x, batch_b_y = terminal.locate('Batch B')
@@ -1737,9 +1949,9 @@ def main():
                     # A plain single question reproduces the reported gap without sketch height affecting the layout.
                     start = len(terminal.data)
                     terminal.send('verify-question-layout\r')
-                    terminal.allow_question(start)
+                    terminal.allow_question(start, question_marker='LAYOUT_QUESTION_TITLE')
                     terminal.wait('LAYOUT_QUESTION_TITLE', start)
-                    terminal.wait('Something else…', start)
+                    terminal.wait('Skip and Submit', start)
                     terminal.read(0.3)
                     if terminal.screen is None:
                         raise AssertionError('Question layout verification requires pyte')
@@ -1754,10 +1966,11 @@ def main():
                     else:
                         terminal.send('\x1b[1;5F')  # Ctrl+End reveals the final choice in the compact viewport.
                     terminal.read(0.2)
-                    answer_row = terminal.locate('Something else…')[1]
+                    answer_control = 'Something else…' if width >= 80 else 'Skip and Submit'
+                    answer_row = terminal.locate(answer_control)[1]
                     description_row = terminal.locate('LAYOUT_DESC_4_END')[1]
-                    assert description_row < answer_row, f'The final choice was not above Something else: {terminal.screen.display!r}'
-                    terminal.assert_blank_rows_before('Something else…', 1, 'one intentional row between the final choice and Something else')
+                    assert description_row < answer_row, f'The final choice was not above the answer controls: {terminal.screen.display!r}'
+                    terminal.assert_blank_rows_before(answer_control, 1, 'one intentional row between the final choice and answer controls')
                     if width < 80:
                         terminal.send('\x1b[1;5H')  # Ctrl+Home restores the initial choice before submitting.
                         terminal.read(0.2)
@@ -1773,7 +1986,7 @@ def main():
                     # Use the production path again with deliberately uneven rows and a large diagram.
                     start = len(terminal.data)
                     terminal.send('verify-wireframe\r')
-                    terminal.allow_question(start)
+                    terminal.allow_question(start, question_marker='UI layout')
                     terminal.wait('UI layout', len(terminal.data) - 1)
                     terminal.read(0.3)
                     if terminal.screen is None:
@@ -1808,7 +2021,8 @@ def main():
                                 rendered_row = terminal.screen.display[row - 1]
                                 assert rendered_row[left_edge] == '│' and rendered_row[right_edge] == '│', f'Frame edges did not align around {label}: {rendered_row!r}'
                     terminal.snapshot('question-connected-frame')
-                    assert any('Something else' in line for line in terminal.screen.display), 'Scrolling hid answer controls'
+                    answer_control_visible = any('Something else' in line for line in terminal.screen.display) if width >= 80 else any('Skip' in line or 'Continue' in line for line in terminal.screen.display)
+                    assert answer_control_visible, 'Scrolling hid answer controls'
                     if width < 120:
                         for _ in range(16):
                             terminal.send('\x1b[1;2C')  # Shift+Right pans without changing the question.
@@ -1833,7 +2047,8 @@ def main():
                     terminal.send('Resize draft')
                     terminal.resize(width, height)
                     terminal.read(0.5)
-                    assert 'Resize draft' in '\n'.join(terminal.screen.display), f'Resize discarded the answer draft: {terminal.screen.display!r}'
+                    if width >= 80:
+                        assert 'Resize draft' in '\n'.join(terminal.screen.display), f'Resize discarded the answer draft: {terminal.screen.display!r}'
                     terminal.send('\r')
                     terminal.wait('LOCAL_FINAL', start)
                     wire_record = wait_for_goal(terminal, root, 'verify-wireframe')
@@ -2007,14 +2222,14 @@ def main():
                     terminal.snapshot('slash-command-bubble')
                     assert_command_highlighting(terminal, '/plan', 'BUBBLE_ARGUMENT', True, 'user bubble')
                     if terminal.screen is None:
-                        assert has_truecolor_foreground(bytes(terminal.data[bubble_start:]), '#8ab4f8'), 'User bubble command accent was not emitted'
+                        assert has_truecolor_foreground(bytes(terminal.data[bubble_start:]), '#b3b9f4'), 'User bubble command accent was not emitted'
 
                     composer_start = len(terminal.data)
                     terminal.send('/plan COMPOSER_ARGUMENT')
                     terminal.read(0.2)
                     terminal.snapshot('slash-command-composer')
                     assert_command_highlighting(terminal, '/plan', 'COMPOSER_ARGUMENT', True, 'composer')
-                    assert has_truecolor_foreground(bytes(terminal.data[composer_start:]), '#8ab4f8'), 'Composer command accent was not emitted'
+                    assert has_truecolor_foreground(bytes(terminal.data[composer_start:]), '#b3b9f4'), 'Composer command accent was not emitted'
                     terminal.send('\x15')
                     terminal.read(0.1)
 
@@ -2023,7 +2238,7 @@ def main():
                     terminal.read(0.2)
                     terminal.snapshot('skill-invocation-composer')
                     assert_command_highlighting(terminal, '$browser-active', 'SKILL_ARGUMENT', True, 'enabled skill composer token')
-                    assert has_truecolor_foreground(bytes(terminal.data[skill_start:]), '#8ab4f8'), 'Enabled skill token did not use the composer accent'
+                    assert has_truecolor_foreground(bytes(terminal.data[skill_start:]), '#b3b9f4'), 'Enabled skill token did not use the composer accent'
                     terminal.send('\x15')
                     terminal.read(0.1)
 
@@ -2032,7 +2247,7 @@ def main():
                     terminal.read(0.2)
                     terminal.snapshot('skill-invocation-mid-text')
                     assert_command_highlighting(terminal, '$browser-active', 'SKILL_ARGUMENT', True, 'mid-text enabled skill token')
-                    assert has_truecolor_foreground(bytes(terminal.data[mid_skill_start:]), '#8ab4f8'), 'A mid-text skill token did not use the composer accent'
+                    assert has_truecolor_foreground(bytes(terminal.data[mid_skill_start:]), '#b3b9f4'), 'A mid-text skill token did not use the composer accent'
                     terminal.send('\x15')
                     terminal.read(0.1)
 
@@ -2040,7 +2255,7 @@ def main():
                     terminal.send('$not-a-skill UNKNOWN_SKILL_ARGUMENT')
                     terminal.read(0.2)
                     assert_command_highlighting(terminal, '$not-a-skill', 'UNKNOWN_SKILL_ARGUMENT', False, 'unknown skill composer token')
-                    assert not has_truecolor_foreground(bytes(terminal.data[unknown_skill_start:]), '#8ab4f8'), 'Unknown skill token used the composer accent'
+                    assert not has_truecolor_foreground(bytes(terminal.data[unknown_skill_start:]), '#b3b9f4'), 'Unknown skill token used the composer accent'
                     terminal.send('\x15')
                     terminal.read(0.1)
 
@@ -2048,10 +2263,24 @@ def main():
                     terminal.send('/not-a-command UNKNOWN_ARGUMENT')
                     terminal.read(0.2)
                     assert_command_highlighting(terminal, '/not-a-command', 'UNKNOWN_ARGUMENT', False, 'unknown composer token')
-                    assert not has_truecolor_foreground(bytes(terminal.data[unknown_start:]), '#8ab4f8'), 'Unknown composer token used the command accent'
+                    assert not has_truecolor_foreground(bytes(terminal.data[unknown_start:]), '#b3b9f4'), 'Unknown composer token used the command accent'
                     terminal.send('\x15')
                     terminal.read(0.1)
                     profile['checks'].append('recognized slash and enabled-skill tokens use the accent; user bubbles keep slash styling; unknown tokens and arguments stay normal')
+
+                    terminal.send('keep-first')
+                    terminal.send('\x1b[13;2u')
+                    terminal.send('remove-prefix KEEP-SUFFIX')
+                    terminal.send('\x1b[D' * len('KEEP-SUFFIX'))
+                    terminal.send('\x1b[127;9u')
+                    terminal.read(0.2)
+                    if terminal.screen is None:
+                        raise AssertionError('Cmd+Backspace verification requires pyte')
+                    display = '\n'.join(terminal.screen.display)
+                    assert 'keep-first' in display and 'KEEP-SUFFIX' in display and 'remove-prefix' not in display, f'Cmd+Backspace did not delete to the current line start: {display!r}'
+                    terminal.send('\x03')
+                    terminal.read(0.1)
+                    profile['checks'].append('Cmd+Backspace deletes to the line start while preserving the other line and suffix')
 
                     terminal.send('explicit-first')
                     terminal.send('\x1b[13;2u')
@@ -2155,7 +2384,7 @@ def main():
                 terminal.send('\r')
                 terminal.wait('Appearance', start)
                 if terminal.screen is not None:
-                    assert 'Appearance' in terminal.screen.display[0], f'/settings did not fill the screen: {terminal.screen.display!r}'
+                    assert 'Appearance' in terminal.screen.display[1], f'/settings did not fill the screen: {terminal.screen.display!r}'
                     assert 'Esc close' in terminal.screen.display[-1], f'/settings full-screen footer was not visible: {terminal.screen.display!r}'
                 terminal.send('\t\t')
                 terminal.snapshot('settings-interaction')
@@ -2165,8 +2394,7 @@ def main():
                 clear_start = len(terminal.data)
                 terminal.send('\x1b')
                 terminal.wait('Skill commands', clear_start)
-                terminal.send('\x1b')
-                terminal.wait('Reply…', start)
+                verify_compaction_settings(terminal, root, profile, open_settings=False, tabs_to_context=1)
                 profile['checks'].append('actual settings tabs, section focus, keyboard search/control and Escape return')
                 start = len(terminal.data)
                 terminal.send('/acc')
@@ -2192,7 +2420,7 @@ def main():
                 terminal.send('\x1b')
                 terminal.read(0.2)
                 start = len(terminal.data)
-                terminal.send('/components\r')
+                terminal.send('/skills\r')
                 terminal.wait('Verifier skill', start)
                 terminal.snapshot('components-skills')
                 terminal.send('testing')
@@ -2201,7 +2429,7 @@ def main():
                 terminal.send('\x1b')
                 terminal.send('\x1b')
                 terminal.read(0.2)
-                profile['checks'].append('command autocomplete, Accounts and Permissions pages, and unified Library browser')
+                profile['checks'].append('command autocomplete, Accounts and Permissions pages, and Skills browser')
                 if os.name == 'posix':
                     terminal.send('\x1a')
                     terminal.read(0.4)

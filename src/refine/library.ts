@@ -7,7 +7,7 @@
 //   <data>/library/<scope>/<area>/variants/<task>/EXPERIENCE.md   why it was picked, and the lesson
 //
 // Ported from Harness² (Apache-2.0, Google LLC; `harness2/core/library.py`).
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { safeId } from '../core/fs'
@@ -42,6 +42,8 @@ export interface LibraryEntry {
   inventory: string
 }
 
+const ADOPTION_ONLY = '.adoption-library-v1'
+
 export function libraryRoot(root: string): string {
   return join(root, 'library')
 }
@@ -63,12 +65,87 @@ export class Library {
     return join(this.dir, 'variants', slug(task))
   }
 
-  /** The folder handed to an improver, or null when nothing has been learned here yet. */
+  /** The folder handed to an improver, or null when nothing has been adopted here yet. */
   contextDir(): string | null {
+    this.ensureAdoptionOnly()
     return existsSync(this.index) && this.entries().length ? this.dir : null
   }
 
+  private ensureAdoptionOnly(): void {
+    if (!existsSync(this.dir)) return
+    const marker = join(this.dir, ADOPTION_ONLY)
+    const paths = ['variants', 'INDEX.md'] as const
+    if (!existsSync(marker)) {
+      const pending = paths.filter(path => existsSync(join(this.dir, path)))
+      if (!pending.length) { writeFileSync(marker, 'done:\n'); return }
+      let name = 'legacy-v1'
+      for (let suffix = 2; existsSync(join(this.dir, name)); suffix++) name = `legacy-v1-${suffix}`
+      writeFileSync(marker, JSON.stringify({ name, pending }))
+    }
+    const contents = readFileSync(marker, 'utf8').trim()
+    if (!contents || contents.startsWith('done:')) return
+    let name: string
+    let pending: readonly string[]
+    if (contents.startsWith('{')) {
+      const state: unknown = JSON.parse(contents)
+      if (!state || typeof state !== 'object' || !('name' in state) || !('pending' in state) || typeof state.name !== 'string' || !Array.isArray(state.pending) || !state.pending.every(path => paths.includes(path))) throw new Error('Invalid library migration marker.')
+      name = state.name
+      pending = state.pending
+    } else {
+      name = contents
+      const archived = paths.filter(path => existsSync(join(this.dir, name, path)))
+      if (archived.length && paths.some(path => !archived.includes(path) && existsSync(join(this.dir, path)))) {
+        throw new Error('Ambiguous partial library migration; preserve the files and resolve the archive before continuing.')
+      }
+      pending = paths.filter(path => !archived.includes(path) && existsSync(join(this.dir, path)))
+    }
+    if (!/^legacy-v1(?:-\d+)?$/.test(name)) throw new Error('Invalid library archive name.')
+    const archive = join(this.dir, name)
+    mkdirSync(archive, { recursive: true })
+    for (const path of pending) {
+      const source = join(this.dir, path)
+      const target = join(archive, path)
+      if (existsSync(source) && existsSync(target)) throw new Error(`Conflicting library migration paths: ${path}.`)
+      if (existsSync(source)) renameSync(source, target)
+      else if (!existsSync(target)) throw new Error(`Missing library migration path: ${path}.`)
+    }
+    writeFileSync(marker, `done:${name}\n`)
+  }
+
+  private legacyDir(): string | null {
+    this.ensureAdoptionOnly()
+    try {
+      const name = readFileSync(join(this.dir, ADOPTION_ONLY), 'utf8').trim()
+      const archive = name.startsWith('done:') ? name.slice(5) : name
+      return archive ? join(this.dir, archive) : null
+    } catch {
+      return null
+    }
+  }
+
+  /** The prior library is preserved for review but is not presented to improvers as adopted. */
+  legacyEntries(): LibraryEntry[] {
+    const archive = this.legacyDir()
+    return archive ? this.listAt(archive) : []
+  }
+
+  legacyExperienceText(task: string): string | null {
+    const archive = this.legacyDir()
+    if (!archive) return null
+    try {
+      return readFileSync(join(archive, 'variants', slug(task), 'EXPERIENCE.md'), 'utf8')
+    } catch {
+      return null
+    }
+  }
+
+  legacyVariantOf(task: string): Variant {
+    const archive = this.legacyDir()
+    return archive ? readVariant(this.surface, join(archive, 'variants', slug(task), 'variant')) : {}
+  }
+
   entries(): string[] {
+    this.ensureAdoptionOnly()
     const dir = join(this.dir, 'variants')
     try {
       return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync(join(dir, entry.name, 'EXPERIENCE.md'))).map((entry) => entry.name).sort()
@@ -78,10 +155,12 @@ export class Library {
   }
 
   variantOf(task: string): Variant {
+    this.ensureAdoptionOnly()
     return readVariant(this.surface, join(this.entryDir(task), 'variant'))
   }
 
   experienceText(task: string): string | null {
+    this.ensureAdoptionOnly()
     try {
       return readFileSync(join(this.entryDir(task), 'EXPERIENCE.md'), 'utf8')
     } catch {
@@ -90,20 +169,33 @@ export class Library {
   }
 
   list(): LibraryEntry[] {
-    return this.entries().map((name) => {
-      const text = readFileSync(join(this.dir, 'variants', name, 'EXPERIENCE.md'), 'utf8')
-      return {
-        task: name,
-        label: /^- adopted: `([^`]+)`/m.exec(text)?.[1] ?? '',
-        runId: /\(run `([^`]+)`\)/.exec(text)?.[1] ?? '',
-        cue: field(text, 'cue'),
-        inventory: inventory(this.surface, this.variantOf(name))
-      }
-    })
+    this.ensureAdoptionOnly()
+    return this.listAt(this.dir)
+  }
+
+  private listAt(dir: string): LibraryEntry[] {
+    try {
+      return readdirSync(join(dir, 'variants'), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && existsSync(join(dir, 'variants', entry.name, 'EXPERIENCE.md')))
+        .map(({ name }) => {
+          const text = readFileSync(join(dir, 'variants', name, 'EXPERIENCE.md'), 'utf8')
+          const variant = readVariant(this.surface, join(dir, 'variants', name, 'variant'))
+          return {
+            task: name,
+            label: /^- adopted: `([^`]+)`/m.exec(text)?.[1] ?? '',
+            runId: /\(run `([^`]+)`\)/.exec(text)?.[1] ?? '',
+            cue: field(text, 'cue'),
+            inventory: inventory(this.surface, variant)
+          }
+        }).sort((a, b) => a.task.localeCompare(b.task))
+    } catch {
+      return []
+    }
   }
 
   /** Drops these tasks' entries and rebuilds the index; unknown tasks are ignored. */
   forget(tasks: readonly string[]): void {
+    this.ensureAdoptionOnly()
     let removed = false
     for (const task of tasks) {
       const dir = this.entryDir(task)
@@ -120,6 +212,8 @@ export class Library {
    * stored without a supported lesson. Returns the entry folder, or null.
    */
   add(task: string, variant: Variant, input: { why?: string; label?: string; runId?: string; experience?: Partial<Experience> | null }): string | null {
+    mkdirSync(this.dir, { recursive: true })
+    this.ensureAdoptionOnly()
     const experience = input.experience
     if (!hasExperience(experience)) return null
     assertVariantHasNoGraderVerdicts(variant)

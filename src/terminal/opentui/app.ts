@@ -12,15 +12,15 @@ import {
 import { matchesKey, type Component, type EditorComponent } from '@earendil-works/pi-tui'
 
 import { controlCall } from '../control'
+import type { UpdateStatus } from '../../update/check'
 import { REMOTE_CONTROL_ENV } from '../client'
-import { CHROME_ROWS, centerDialogChromeRows, selectionText } from '../tui/chrome'
+import { selectionText } from '../tui/chrome'
 import { createTerminalCommands } from '../tui/commands'
 import { GOAL_CUSTOM_TYPE, runGoalCommand } from '../tui/goalCommand'
 import { goalFooter } from '../../sessions/goal'
 import { BROWSER_COMMANDS } from '../browser'
 import type { TerminalCommandHelpGroup } from '../commandHelp'
 import { parsePlanOutcome } from '../../sessions/planMode'
-import { DialogPanel, SearchableSelect } from '../tui/dialogs'
 import { terminalKeybindings } from '../tui/keybindings'
 import { loadPiAdapter, setPiTheme } from '../tui/piAdapter'
 import { createTerminalRuntime, type TerminalDecision, type TerminalImage, type TerminalRuntime } from '../tui/runtime'
@@ -30,7 +30,6 @@ import type { SideQuestionContext, SideQuestionRead } from '../../sessions/sideQ
 import { createHarnessLightTheme, createHarnessTheme } from '../tui/theme'
 import { toolDisplayName } from '../toolName'
 import { createTerminalUi, type TerminalUi } from '../tui/ui'
-import { centeredDialogHost, dialogFits } from '../tui/dialogGeometry'
 import { MouseReportTail } from '../tui/mouseReport'
 import { commandDetail, workingPhase, type RetryPhase } from './workingPhase'
 import { chooseCompletionVerb, chooseWorkingVerb, getWorkingSpinnerFrames, SPINNER_INTERVAL_MS, spinnerFrameAt } from '../tui/workingStatus'
@@ -47,11 +46,12 @@ import { TranscriptModel, type TodoEntry, type TranscriptItem } from './model'
 import { matchPalette, type PaletteItem } from './palette'
 import { completeFilePaths, formatPathCompletion, type PathCompletionItem } from './pathCompletion'
 import { PlanChoice, type PlanChoiceView } from './planChoice'
-import { QuestionDockState, type QuestionDockAnswers, type QuestionDockQuestion, type QuestionDockView } from './questionDockState'
-import { questionAnswerProblem } from '../../sessions/contracts'
+import { QuestionDockState, questionAnswerRefusal, type QuestionDockQuestion, type QuestionDockView } from './questionDockState'
 import { linkTarget, openLink as openWithDefaultHandler, type LinkTarget } from '../../core/links'
 import { recentCacheUsage, type CacheUsage } from './statusBar'
 import { subagentRoster, type SubagentRosterView } from './subagentsWidget'
+import { monitorBadge, monitorsRoster, type MonitorsRosterView } from './monitorsWidget'
+import type { MonitorSnapshot } from '../../monitor/monitors'
 import type { PendingMessage } from './pendingMessages'
 import { skillTokenAt } from '../tui/skillInvocation'
 import type { RemoteStatus as RemoteControlStatus } from '../../remote/service'
@@ -66,6 +66,8 @@ const COPY_TOAST_DURATION_MS = 2500
  */
 const PUBLISH_INTERVAL_MS = 16
 const RUNNING_PUBLISH_INTERVAL_MS = 33
+/** A command that has not finished by now shows a status row. */
+const COMMAND_STATUS_DELAY_MS = 250
 
 function retryNotice(attempt: number, maxAttempts: number, delayMs: number, errorMessage: string): string {
   return `Retry ${attempt}/${maxAttempts} in ${(delayMs / 1000).toFixed(1)}s: ${errorMessage}`
@@ -120,12 +122,7 @@ export interface RendererControls {
   suspend(): Promise<void>
   resume(): Promise<void>
   setTitle(title: string): void
-  setMousePointer(style: 'default' | 'pointer'): void
   getLinkAt(x: number, y: number): string | null
-  /** The renderer's id for the link at a cell, for the frame pass that recolours it. */
-  getLinkIdAt(x: number, y: number): number
-  /** Draws a frame even when nothing in the view changed, so a hover colour reaches the screen. */
-  requestRender(): void
   destroy(): void
 }
 
@@ -183,14 +180,14 @@ export interface OpenTuiView {
   working: {
     sessionName?: string
     active: boolean
+    paused?: boolean
+    monitorBadge?: string | null
     frame: string
     label: string
     elapsedMs: number | null
     tokensPerSecond: number | null
   }
   statuses: string[]
-  /** A link is under the pointer, so its text is drawn in the hover colour. */
-  linkHovered: boolean
   toast: string | null
   palette: PaletteView | null
   fileCompletion: FileCompletionView | null
@@ -201,6 +198,10 @@ export interface OpenTuiView {
   widgets: { above: AnsiLine[][]; below: AnsiLine[][] }
   /** Live subagent rows, shown under the status line after one blank line. */
   subagents: SubagentRosterView | null
+  /** Live background command monitors, shown under the status line. */
+  monitors?: MonitorsRosterView | null
+  /** A newer version npm has on this package's channel, or null. */
+  update?: string | null
   toolsExpanded: boolean
 }
 
@@ -263,6 +264,9 @@ export class OpenTuiApplication {
   private subagentsPolling = false
   private subagentsRefreshPending = false
   private subagentGeneration = 0
+  private monitors: MonitorSnapshot[] = []
+  private monitorsPolling = false
+  private monitorsRefreshPending = false
   private startedAt: number | null = null
   /** While context compaction runs, it replaces the working verb; set even when no run is active. */
   private compacting: { since: number; label: string; position: number } | null = null
@@ -278,9 +282,6 @@ export class OpenTuiApplication {
   private answered = false
   private toastMessage?: string
   private toastTimer?: ReturnType<typeof setTimeout>
-  private hoveredLink: string | null = null
-  private hoveredLinkId = 0
-  private hoveredAt = { x: 0, y: 0 }
   private activeTurnId?: string
   private toolsExpanded = false
   private deferredInputs: DeferredInput[] = []
@@ -309,12 +310,15 @@ export class OpenTuiApplication {
   private decisionWatch?: AbortController
   private remoteWatch?: AbortController
   private remoteState: 'waiting' | 'connected' | null = null
+  private update: UpdateStatus | null = null
   private readonly remoteAsked = new Set<string>()
   private pendingRequests: TerminalDecision[] = []
   private pendingAbort?: AbortController
   private pendingId?: string
   private readonly dismissedDecisions = new Set<string>()
   private commandBusy = false
+  /** The slash command that is waiting: its status row, and what Esc may stop (INV-TUI-9). */
+  private commandRun: { name: string; since: number; label: string; cancellable: boolean; controller: AbortController } | null = null
   private draftSync = Promise.resolve()
   private pendingDraft?: boolean
   private draftSyncing = false
@@ -326,32 +330,8 @@ export class OpenTuiApplication {
     this.host.onTitle = title => renderer.setTitle(title)
   }
 
-  /** The link under the pointer, for the frame pass that recolours it. */
-  get linkHighlight(): { id: number; x: number; y: number } | null {
-    return this.hoveredLinkId ? { id: this.hoveredLinkId, ...this.hoveredAt } : null
-  }
-
-  updateLinkHover(x: number, y: number): void {
-    const raw = this.renderer?.getLinkAt(x, y) ?? null
-    const target = raw ? linkTarget(raw, { base: this.runtime?.cwd }) : null
-    const next = target ? `${target.kind}:${'url' in target ? target.url : 'address' in target ? target.address : target.path}` : raw
-    const entered = next !== this.hoveredLink
-    if (!entered && !next) return
-    // Moving inside one link moves the cells the frame pass recolours, so it counts as a change too.
-    if (!entered && x === this.hoveredAt.x && y === this.hoveredAt.y) return
-    this.hoveredLink = next
-    this.hoveredLinkId = next ? this.renderer?.getLinkIdAt(x, y) ?? 0 : 0
-    this.hoveredAt = { x, y }
-    if (entered) {
-      this.renderer?.setMousePointer(next ? 'pointer' : 'default')
-      this.change()
-    }
-    // The hover only changes the frame's colours, not the view, so the frame must be asked for.
-    this.renderer?.requestRender()
-  }
-
   /**
-   * Opens the link under the pointer for the gesture the platform uses: Ctrl+click wherever a
+   * Opens the link at the clicked cell for the gesture the platform uses: Ctrl+click wherever a
    * terminal reports it, and the primary click on macOS, whose ⌘ is not part of the mouse protocol
    * (a macOS terminal opens an OSC 8 link itself on ⌘+click).
    */
@@ -359,11 +339,6 @@ export class OpenTuiApplication {
     if (!modifiers.ctrl && process.platform !== 'darwin') return false
     const raw = this.renderer?.getLinkAt(x, y) ?? null
     if (!raw) return false
-    this.hoveredLink = null
-    this.hoveredLinkId = 0
-    this.renderer?.setMousePointer('default')
-    this.change()
-    this.renderer?.requestRender()
     const target = linkTarget(raw, { base: this.runtime?.cwd })
     // A link this harness will not open still belongs to the link: the click is reported, not ignored.
     if (!target) this.notify('This link cannot be opened here.', 'error')
@@ -386,6 +361,16 @@ export class OpenTuiApplication {
   openFollowUpQueue(): void {
     if (!this.commands) return
     this.attempt(async () => { await this.commands!.execute('/follow-up') })
+  }
+
+  openMonitors(): void {
+    if (!this.commands || this.commandBusy || this.host.hasOverlay()) return
+    this.commandBusy = true
+    void this.refreshMonitors(true)
+    this.attempt(async () => {
+      try { await this.commands!.execute('/monitors') }
+      finally { this.commandBusy = false }
+    })
   }
 
   private orderedQueue(entries: QueueEntry[]): QueueEntry[] {
@@ -551,7 +536,55 @@ export class OpenTuiApplication {
     this.startQueuedMessage(next)
   }
 
+  private beginCommand(name: string): NonNullable<typeof this.commandRun> {
+    const run = { name, since: Date.now(), label: `Running ${name}…`, cancellable: false, controller: new AbortController() }
+    this.commandRun = run
+    // The row appears once the command has waited a moment; a fast command never flickers it.
+    const timer = setTimeout(this.change, COMMAND_STATUS_DELAY_MS + 10)
+    timer.unref?.()
+    return run
+  }
+
+  private endCommand(run: typeof this.commandRun): void {
+    if (this.commandRun === run) this.commandRun = null
+  }
+
+  /** Names what the running command waits for, and hands it a signal Esc can fire when it may be stopped. */
+  private withCommandStatus<T>(label: string, work: (signal: AbortSignal) => Promise<T>, options: { cancellable?: boolean } = {}): Promise<T> {
+    const run = this.commandRun
+    if (!run) return work(new AbortController().signal)
+    const before = { label: run.label, cancellable: run.cancellable }
+    run.label = label
+    run.cancellable = options.cancellable === true
+    this.change()
+    return work(run.controller.signal).finally(() => {
+      if (this.commandRun !== run) return
+      run.label = before.label
+      run.cancellable = before.cancellable
+      this.change()
+    })
+  }
+
+  private notifyCommandBusy(): void {
+    const run = this.commandRun
+    if (!run) { this.notify('Finish the active command first.', 'error'); return }
+    this.notify(run.cancellable ? `${run.name} is still running. Press Esc to cancel it.` : `${run.name} is still running and cannot be cancelled. Wait for it to finish.`, 'error')
+  }
+
+  /** Esc while a command waits: stops it when it can be stopped, and says so either way. Returns whether it handled the key. */
+  private cancelCommand(): boolean {
+    const run = this.commandRun
+    if (!run) return false
+    if (run.controller.signal.aborted) { this.notify(`Cancelling ${run.name}…`, 'info'); return true }
+    if (!run.cancellable) { this.notify(`${run.name} cannot be cancelled. Wait for it to finish.`, 'info'); return true }
+    this.notify(`Cancelling ${run.name}…`, 'info')
+    run.controller.abort()
+    this.change()
+    return true
+  }
+
   private requestUserInterrupt(): void {
+    if (this.commandRun && this.session.isIdle && !this.host.hasOverlay() && this.cancelCommand()) return
     if (!this.runtime || this.session.isIdle) return
     this.explicitStopRequested = true
     this.attempt(async () => {
@@ -574,15 +607,16 @@ export class OpenTuiApplication {
     return () => { this.animationListeners.delete(listener) }
   }
 
-  animationView(): Pick<OpenTuiView, 'working' | 'subagents'> {
+  animationView(): Pick<OpenTuiView, 'working' | 'subagents' | 'monitors'> {
     return {
       working: this.working(),
-      subagents: subagentRoster(this.subagents, Math.max(20, this.host.columns - 4), this.workingSpinnerFrame(this.startedAt ?? Date.now()))
+      subagents: subagentRoster(this.subagents, Math.max(20, this.host.columns - 4), this.workingSpinnerFrame(this.startedAt ?? Date.now())),
+      monitors: monitorsRoster(this.monitors, Math.max(20, this.host.columns - 4), this.workingSpinnerFrame(this.startedAt ?? Date.now()))
     }
   }
 
   private animate(): void {
-    if (this.startedAt !== null || this.compacting) {
+    if (this.startedAt !== null || this.compacting || this.commandRun) {
       for (const listener of this.animationListeners) {
         try { listener() } catch { /* A renderer listener cannot change Harness state. */ }
       }
@@ -613,7 +647,7 @@ export class OpenTuiApplication {
       return
     }
     if (this.publishTimer) return
-    const interval = this.startedAt === null && !this.compacting ? PUBLISH_INTERVAL_MS : RUNNING_PUBLISH_INTERVAL_MS
+    const interval = this.startedAt === null && !this.compacting && !this.commandRun ? PUBLISH_INTERVAL_MS : RUNNING_PUBLISH_INTERVAL_MS
     const wait = Math.max(0, interval - (performance.now() - this.lastPublish))
     this.publishTimer = setTimeout(this.publish, wait)
   }
@@ -772,6 +806,11 @@ export class OpenTuiApplication {
         interrupt: runId => controlCall('terminal.sideQuestions.interrupt', { runId }),
         copyText: copyToClipboard,
         theme: () => this.theme,
+        rows: () => this.host.rows,
+        expandKey: () => {
+          const keys = this.keybindings?.getKeys('app.sideQuestion.expand' as never) ?? []
+          return keys.length ? keys.map(key => String(key).split('+').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('+')).join('/') : undefined
+        },
         mount: dock => {
           this.release(this.sideQuestionDock)
           this.sideQuestionDock = dock as Mounted | undefined
@@ -791,11 +830,12 @@ export class OpenTuiApplication {
         shutdown: () => { void this.shutdown() },
         setEditorText: text => this.setDraftExternal(text),
         plan: brief => this.enqueuePlan(brief),
+        run: text => this.runtime!.submit(text),
         goal: argument => runGoalCommand(argument, {
           controller: this.runtime!.goal,
           idle: () => this.runtime!.session.isIdle,
-          start: content => this.runtime!.session.sendCustomMessage({ customType: GOAL_CUSTOM_TYPE, content, display: false }, { triggerTurn: true }),
-          steer: content => this.runtime!.session.sendCustomMessage({ customType: GOAL_CUSTOM_TYPE, content, display: false }, { deliverAs: 'steer' }),
+          start: objective => this.runtime!.startGoal(objective),
+          steer: content => this.runtime!.goalSteer(content),
           note: content => this.runtime!.session.sendCustomMessage({ customType: GOAL_CUSTOM_TYPE, content, display: false }),
           interrupt: () => this.runtime!.interrupt(),
           confirm: (title, message) => this.ui!.confirm(title, message),
@@ -803,7 +843,8 @@ export class OpenTuiApplication {
         }),
         btw: question => this.sideQuestion!.ask(question),
         copyText: copyToClipboard,
-        control: (method, params) => controlCall(method, params ?? {}),
+        control: (method, params, signal) => controlCall(method, params ?? {}, undefined, signal),
+        withStatus: (label, work, options) => this.withCommandStatus(label, work, options),
         changed: this.change,
         showHelp: groups => this.showHelp(groups),
         todo: async () => (await controlCall<{ runId: string; todo: TodoEntry[] }>('terminal.todo')).todo,
@@ -819,9 +860,12 @@ export class OpenTuiApplication {
           read: (runId, afterSequence) => controlCall<TerminalTrajectorySnapshot>('terminal.trajectory.events', { runId, ...(afterSequence === undefined ? {} : { afterSequence }) })
         },
         subagents: () => this.subagents,
+        monitors: () => this.monitors,
+        stopMonitor: monitorId => this.stopMonitor(monitorId),
         editFile: path => this.editFile(path),
         suspend: () => this.suspend(),
         hotkeys: () => this.hotkeys(),
+        updateFound: status => { this.update = status; this.change() },
         watchRemoteControl: () => this.watchRemoteControl()
       })
       this.cleanup.push(this.runtime.subscribe(event => this.accept(event)))
@@ -833,10 +877,13 @@ export class OpenTuiApplication {
         this.refresh()
         // A reopened conversation shows its latest parent run's rows until a new run starts.
         void this.refreshSubagents(true)
+        void this.refreshMonitors(true)
       }))
       this.initialized = true
       this.refresh()
       void this.refreshSubagents(true)
+      void this.refreshMonitors(true)
+      void this.checkForUpdate()
       const decisionWatch = new AbortController()
       this.decisionWatch = decisionWatch
       this.cleanup.push(() => decisionWatch.abort())
@@ -845,9 +892,10 @@ export class OpenTuiApplication {
       const tick = setInterval(() => {
         this.animate()
         const now = Date.now()
-        if (this.startedAt !== null && now - lastSubagentPoll >= 1000) {
+        if ((this.startedAt !== null || this.host.hasOverlay()) && now - lastSubagentPoll >= 1000) {
           lastSubagentPoll = now
-          void this.refreshSubagents()
+          if (this.startedAt !== null) void this.refreshSubagents()
+          void this.refreshMonitors(this.startedAt === null)
         }
       }, 100)
       const git = setInterval(() => { void this.refreshBranch() }, 3000)
@@ -947,6 +995,38 @@ export class OpenTuiApplication {
     return controlCall<{ children: TerminalSubagentActivity[] }>('terminal.subagents.monitor')
   }
 
+  private async refreshMonitors(settled = false): Promise<void> {
+    if (!this.runtime || (!settled && this.startedAt === null) || this.stopped) return
+    if (this.monitorsPolling) {
+      if (settled) this.monitorsRefreshPending = true
+      return
+    }
+    this.monitorsPolling = true
+    try {
+      const result = await this.readMonitors()
+      if ((!settled && this.startedAt === null) || this.stopped) return
+      if (JSON.stringify(result.monitors) !== JSON.stringify(this.monitors)) {
+        this.monitors = result.monitors
+        this.change()
+      }
+    } catch { /* Keep the last observed activity through a transient monitor error. */ }
+    finally {
+      this.monitorsPolling = false
+      if (this.monitorsRefreshPending && !this.stopped) {
+        this.monitorsRefreshPending = false
+        void this.refreshMonitors(true)
+      }
+    }
+  }
+
+  private readMonitors(): Promise<{ monitors: MonitorSnapshot[] }> {
+    return controlCall<{ monitors: MonitorSnapshot[] }>('terminal.monitors.list')
+  }
+
+  stopMonitor(monitorId: string): Promise<unknown> {
+    return controlCall('terminal.monitors.stop', { monitorId }).then(() => this.refreshMonitors(true))
+  }
+
   private release(component?: Mounted): void {
     try { component?.dispose?.() }
     catch (error) { this.notify(`Plugin cleanup failed: ${error instanceof Error ? error.message : String(error)}`, 'error') }
@@ -1044,6 +1124,8 @@ export class OpenTuiApplication {
     this.subagentGeneration += 1
     this.subagentsRefreshPending = false
     this.subagents = []
+    this.monitorsRefreshPending = false
+    this.monitors = []
     this.transcript.clear()
     this.ui?.reset()
     this.release(this.header)
@@ -1113,8 +1195,15 @@ export class OpenTuiApplication {
     if (this.startedAt !== null) this.progressAt = Date.now()
     if (event.type === 'turn_start' || event.type === 'message_start' || event.type === 'tool_execution_start') this.answered = false
     if (event.type === 'message_end' && event.message.role === 'assistant') this.answered = event.message.stopReason === 'stop'
-    if (event.type === 'tool_execution_start') this.toolsInFlight.set(event.toolCallId, { name: event.toolName, at: Date.now(), ...(event.toolName === 'bash' ? { detail: commandDetail(event.args) } : {}) })
-    if (event.type === 'tool_execution_end') this.toolsInFlight.delete(event.toolCallId)
+    if (event.type === 'tool_execution_start') {
+      const isMonitor = event.toolName.startsWith('monitor')
+      this.toolsInFlight.set(event.toolCallId, { name: event.toolName, at: Date.now(), ...(event.toolName === 'bash' || isMonitor ? { detail: commandDetail(event.args) } : {}) })
+      if (isMonitor) void this.refreshMonitors(true)
+    }
+    if (event.type === 'tool_execution_end') {
+      this.toolsInFlight.delete(event.toolCallId)
+      if (event.toolName.startsWith('monitor')) void this.refreshMonitors(true)
+    }
     if (event.type === 'message_start' || event.type === 'message_update') this.retryPhase = null
     if (event.type === 'message_end' && event.message.role === 'assistant') {
       const outputTokens = event.message.usage?.output
@@ -1136,6 +1225,8 @@ export class OpenTuiApplication {
       this.subagentsRefreshPending = false
       this.startedAt ??= Date.now()
       this.subagents = []
+      this.monitorsRefreshPending = false
+      this.monitors = []
       this.requestStartedAt = null
       this.lastResponseTokensPerSecond = null
       this.completedWorkingStatus = undefined
@@ -1178,6 +1269,7 @@ export class OpenTuiApplication {
       this.progressAt = null
       this.answered = false
       void this.refreshSubagents(true)
+      void this.refreshMonitors(true)
       queueMicrotask(() => {
         this.drainDeferred()
         this.dispatchManagedQueue()
@@ -1261,11 +1353,15 @@ export class OpenTuiApplication {
     while (!signal.aborted && !this.stopped) {
       try {
         // A plugin's own dialogs reach this window as dialogs (ADR-0083), not as cards in this dock.
-        const snapshot = await controlCall<{ revision: number; requests: TerminalDecision[] }>('terminal.pending.wait', { revision, ownDialogs: true }, 25_000, signal)
+        // The harness answers a long poll within 20 s; the margin lets it be briefly busy (a monitor
+        // starting, a large workspace scan) without the window reporting an error.
+        const snapshot = await controlCall<{ revision: number; requests: TerminalDecision[] }>('terminal.pending.wait', { revision, ownDialogs: true }, 45_000, signal)
         revision = snapshot.revision
         void this.decisions(snapshot.requests)
       } catch (error) {
         if (signal.aborted || this.stopped) return
+        // A poll that simply timed out is retried at once; it is not something to tell the person.
+        if ((error as { code?: string } | null)?.code === 'timeout') { revision = undefined; continue }
         this.notify(error instanceof Error ? error.message : String(error), 'error')
         revision = undefined
         await new Promise<void>(resolve => {
@@ -1326,8 +1422,8 @@ export class OpenTuiApplication {
         const answers = await dock.result
         if (abort.signal.aborted) return
         if (!answers) { await this.runtime!.interrupt(); return }
-        const refusal = this.questionAnswerRefusal(questions, answers)
-        if (refusal) { dock.fail(refusal); this.change(); continue }
+        const refusal = questionAnswerRefusal(questions, answers)
+        if (refusal) { dock.fail(refusal.message, refusal.index); this.change(); continue }
         dock.setSubmitting(true)
         this.change()
         try {
@@ -1356,32 +1452,12 @@ export class OpenTuiApplication {
     }
   }
 
-  /** The same rule the server applies, checked before the answer leaves the terminal. */
-  private questionAnswerRefusal(questions: readonly QuestionDockQuestion[], answers: QuestionDockAnswers): string | undefined {
-    for (const { questionId, answer } of answers) {
-      const question = questions.find(item => item.requestId === questionId)
-      if (!question) continue
-      const problem = questionAnswerProblem(question, answer)
-      if (problem) return problem.message
-    }
-    return undefined
-  }
-
   selectQuestionTab(index: number): void {
     this.input(() => {
       const dock = this.questionDock
       if (!dock) return
       const previous = dock.view
       if (dock.selectQuestion(index) && (previous.activeIndex !== dock.view.activeIndex || previous.focus !== dock.view.focus)) this.change()
-    })
-  }
-
-  focusQuestionOption(index: number): void {
-    this.input(() => {
-      const dock = this.questionDock
-      if (!dock) return
-      const previous = dock.view
-      if (dock.focusOption(index) && (previous.optionIndex !== dock.view.optionIndex || previous.focus !== dock.view.focus)) this.change()
     })
   }
 
@@ -1412,14 +1488,6 @@ export class OpenTuiApplication {
     this.input(() => {
       if (!this.questionDock || !this.questionDock.view.allowText || this.questionDock.view.focus === 'answer') return
       this.questionDock.setFocus('answer')
-      this.change()
-    })
-  }
-
-  focusQuestionAction(): void {
-    this.input(() => {
-      if (!this.questionDock || this.questionDock.view.focus === 'action') return
-      this.questionDock.setFocus('action')
       this.change()
     })
   }
@@ -1507,50 +1575,50 @@ export class OpenTuiApplication {
   private async chooseApproval(request: TerminalDecision, signal: AbortSignal): Promise<{ decision: 'approved' | 'denied'; alwaysAllow: boolean }> {
     if (signal.aborted) return { decision: 'denied', alwaysAllow: false }
     const tool = toolDisplayName(request.target ?? '') || 'action'
-    const choices = [
-      { value: 'once', label: 'Allow once' },
-      ...(request.rememberable ? [{ value: 'global', label: `Always allow ${tool} everywhere` }] : []),
-      { value: 'deny', label: 'Deny' }
-    ]
-    const details = [
-      'PageUp/PageDown scrolls the complete approval details.',
-      '',
-      request.rememberable
+    const allowOnce = 'Allow once'
+    const alwaysAllow = request.rememberOutside ? 'Always allow outside-project writes' : `Always allow ${tool} everywhere`
+    const deny = 'Deny'
+    const questionText = [
+      request.action?.trim() || `The agent wants to execute ${tool}.`,
+      request.rememberOutside
+        ? 'Always allow applies to eligible outside-project writes across projects and sessions sharing this local Harness state.'
+        : request.rememberable
         ? `Always allow applies to every future ${tool} call in Pi terminal sessions sharing this local Harness state.`
-        : 'This approval cannot be saved as a tool grant.',
-      '',
-      request.action ?? ''
-    ].join('\n')
-    let abortListener: (() => void) | undefined
-    let tooSmall = false
+        : 'This approval cannot be saved as a tool grant.'
+    ].filter(Boolean).join('\n\n')
+
+    const question: QuestionDockQuestion = {
+      ...request,
+      type: 'question',
+      summary: `Approve ${tool}`,
+      question: questionText,
+      options: [
+        { label: allowOnce, description: 'Only for this call.', recommended: true },
+        ...(request.rememberable || request.rememberOutside ? [{ label: alwaysAllow, description: request.rememberOutside ? 'Remember across projects and sessions.' : `Always allow ${tool} everywhere.` }] : []),
+        { label: deny, description: 'Deny this action.' }
+      ],
+      multiSelect: false,
+      allowText: false
+    }
+
+    const dock = new QuestionDockState([question])
+    this.questionDock = dock
+    const cancel = () => dock.cancel()
+    signal.addEventListener('abort', cancel, { once: true })
+    this.change()
     try {
-      const choice = await this.ui!.custom<string | undefined>((tui, theme, _keys, done) => {
-        const finish = (value: string | undefined) => {
-          if (abortListener) signal.removeEventListener('abort', abortListener)
-          abortListener = undefined
-          done(value)
-        }
-        abortListener = () => finish(undefined)
-        signal.addEventListener('abort', abortListener, { once: true })
-        if (signal.aborted) abortListener()
-        const list = new SearchableSelect(choices.map(item => item.label), tui, () => theme,
-          index => finish(choices[index]?.value), () => finish(undefined), 'never')
-        const centered = centeredDialogHost(tui) && dialogFits(tui.terminal.columns, tui.terminal.rows)
-        const maxRows = Math.max(3, Math.floor(tui.terminal.rows * 0.9))
-        const chromeRows = centered ? centerDialogChromeRows(maxRows) : CHROME_ROWS
-        if (maxRows - chromeRows < choices.length + 1) {
-          tooSmall = true
-          finish(undefined)
-        }
-        const panel = new DialogPanel(`Approve ${tool}?`, list, () => theme, 'Enter choose · Esc deny', details)
-        panel.centered = centered
-        panel.maxRows = () => maxRows
-        return panel
-      }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '90%' } })
-      if (tooSmall) this.notify('Terminal too small to review all approval details; request denied.', 'warning')
-      return { decision: choice === 'once' || choice === 'global' ? 'approved' : 'denied', alwaysAllow: choice === 'global' }
+      const answers = await dock.result
+      if (signal.aborted || !answers || answers.length === 0) return { decision: 'denied', alwaysAllow: false }
+      const selected = answers[0]?.answer.selected[0]
+      if (selected === allowOnce) return { decision: 'approved', alwaysAllow: false }
+      if (selected === alwaysAllow) return { decision: 'approved', alwaysAllow: true }
+      return { decision: 'denied', alwaysAllow: false }
     } finally {
-      if (abortListener) signal.removeEventListener('abort', abortListener)
+      signal.removeEventListener('abort', cancel)
+      if (this.questionDock === dock) {
+        this.questionDock = undefined
+        this.change()
+      }
     }
   }
 
@@ -1600,15 +1668,6 @@ export class OpenTuiApplication {
     return true
   }
 
-  selectFileCompletion(index: number): void {
-    this.input(() => {
-      const completion = this.fileCompletion
-      if (!completion || !Number.isInteger(index) || index < 0 || index >= completion.items.length || completion.index === index) return
-      this.fileCompletion = { ...completion, index }
-      this.change()
-    })
-  }
-
   activateFileCompletion(index: number): boolean {
     return this.input(() => {
       const completion = this.fileCompletion
@@ -1641,15 +1700,6 @@ export class OpenTuiApplication {
     return { items: matched, index }
   }
 
-  selectPaletteItem(index: number): void {
-    this.input(() => {
-      const palette = this.paletteView()
-      if (!palette || !Number.isInteger(index) || index < 0 || index >= palette.items.length || this.paletteIndex === index) return
-      this.paletteIndex = index
-      this.change()
-    })
-  }
-
   activatePaletteItem(index: number): boolean {
     return this.input(() => {
       const palette = this.paletteView()
@@ -1670,13 +1720,14 @@ export class OpenTuiApplication {
     this.paletteIndex = 0
     this.draftEpoch += 1
     if (preserveDraft) {
-      if (this.commandBusy) { this.notify('Finish or cancel the active command first.', 'error'); return true }
+      if (this.commandBusy) { this.notifyCommandBusy(); return true }
       this.commandBusy = true
+      const run = this.beginCommand(`/${item.name}`)
       this.attempt(async () => {
         try {
           const command = `/${item.name}`
           if (await this.commands!.execute(command)) this.rememberSlashCommand(command)
-        } finally { this.commandBusy = false }
+        } finally { this.endCommand(run); this.commandBusy = false }
       })
       return true
     }
@@ -1878,13 +1929,14 @@ export class OpenTuiApplication {
       this.togglePlanMode()
       return
     }
-    if (this.commandBusy) { this.notify('Finish or cancel the active command first.', 'error'); return }
+    if (this.commandBusy) { this.notifyCommandBusy(); return }
     const bang = /^\s*!\s*([\s\S]+)$/u.exec(text)
     const bangMode = text.trimStart().startsWith('!')
     if (bangMode && !bang?.[1]?.trim()) { this.notify('Enter a Bash command after !.', 'error'); return }
     const command = text.trimStart().startsWith('/')
     if (images && (command || bangMode)) this.notify('Images are only sent with a message; this one runs without them.', 'warning')
     if (command) this.commandBusy = true
+    const run = command ? this.beginCommand(text.trim().split(/\s+/u)[0]!) : null
     const explicitStopCommand = command && text.trim() === '/stop' && !this.session.isIdle
     if (explicitStopCommand) this.explicitStopRequested = true
     this.clearDraft()
@@ -1928,7 +1980,7 @@ export class OpenTuiApplication {
           throw error
         }
       } finally {
-        if (command) this.commandBusy = false
+        if (command) { this.endCommand(run); this.commandBusy = false }
         this.change()
       }
     })
@@ -2121,15 +2173,8 @@ export class OpenTuiApplication {
   }
 
   handleMouse(event: OpenTuiMouseInput): boolean {
-    if (this.stopped || !this.host.hasOverlay()) return false
+    if (this.stopped || event.type === 'move' || !this.host.hasOverlay()) return false
     return this.input(() => this.host.sendMouseToOverlay(event))
-  }
-
-  selectPlanChoice(index: number): void {
-    this.input(() => {
-      if (this.draft !== '' || this.paletteView() || this.planChoice.view?.index === index) return
-      if (this.planChoice.select(index)) this.change()
-    })
   }
 
   activatePlanChoice(index: number): boolean {
@@ -2289,6 +2334,7 @@ export class OpenTuiApplication {
       this.planBarrierOpen = this.planActive || this.activeDeferredKind === 'plan'
       this.setDraftExternal([...pending.map(entry => entry.text), ...deferred, this.draft].filter(Boolean).join('\n'))
     } else if (is('app.editor.external')) this.attempt(() => this.externalEditor())
+    else if (is('app.sideQuestion.expand') && this.sideQuestion?.visible) this.sideQuestion.toggleExpanded()
     else if (is('app.message.copy')) {
       if (this.sideQuestion?.visible) this.attempt(() => this.sideQuestion!.copyAnswer())
       else this.attempt(() => this.commands!.execute('/copy'))
@@ -2325,12 +2371,24 @@ export class OpenTuiApplication {
     return true
   }
 
+  /** Asks the harness (which caches the answer for a day) whether npm has a newer version. */
+  private async checkForUpdate(): Promise<void> {
+    let status: UpdateStatus
+    try { status = await controlCall<UpdateStatus>('terminal.update.status', {}, 10_000) }
+    catch { return } // An older harness without the method, or no registry: say nothing.
+    if (this.stopped) return
+    this.update = status
+    // The welcome header shows it; a resumed conversation has no header, so it gets one notice.
+    if (status.state === 'available' && this.transcript.view().hasUserMessages) this.notify(`Update available: ${status.latest}. Run /update to install it.`)
+    this.change()
+  }
+
   private hotkeys(): string {
     return [
       'Tab files/folders · Shift+Tab plan mode', 'Shift+↑/↓ effort · /effort · Ctrl+K commands', 'Ctrl+O expand details · Ctrl+T thinking',
       'Ctrl+L model', 'Ctrl+N new session', '↑/↓ at either draft endpoint browse older/newer history · Ctrl+↑/↓ anywhere',
       'Enter send or queue · Cmd/Ctrl/Alt+Enter steer · Esc dismisses btw or stops reply', 'Ctrl+C clear or quit · Ctrl+D quit',
-      'PgUp/PgDn transcript or a long btw answer'
+      'PgUp/PgDn transcript or a long btw answer · Alt+M/Ctrl+] btw full page'
     ].join('\n')
   }
 
@@ -2343,31 +2401,44 @@ export class OpenTuiApplication {
 
   /** The run's real phase when the verb would hide it: a wait, a long tool, a quiet model, a retry. */
   private phaseLabel(): string | null {
-    return workingPhase({ now: Date.now(), tools: this.toolsInFlight, subagents: this.subagents, retry: this.retryPhase, progressAt: this.progressAt, answered: this.answered })
+    return workingPhase({ now: Date.now(), tools: this.toolsInFlight, subagents: this.subagents, monitors: this.monitors, retry: this.retryPhase, progressAt: this.progressAt, answered: this.answered })
+  }
+
+  /** The waiting command, once it has waited long enough to need a row and while no page covers the composer. */
+  private visibleCommand(): NonNullable<typeof this.commandRun> | null {
+    const run = this.commandRun
+    return run && Date.now() - run.since >= COMMAND_STATUS_DELAY_MS && !this.host.hasOverlay() ? run : null
   }
 
   private working(): OpenTuiView['working'] {
     // A compaction during a run keeps the run's clock; a /compact while idle starts its own.
-    const since = this.startedAt ?? this.compacting?.since ?? null
+    const command = this.visibleCommand()
+    const since = this.startedAt ?? this.compacting?.since ?? command?.since ?? null
     const active = since !== null
+    const badge = monitorBadge(this.monitors)
     if (!active && this.completedWorkingStatus) {
-      return { active: false, frame: '', ...this.completedWorkingStatus }
+      return { active: false, frame: '', monitorBadge: badge?.label ?? null, ...this.completedWorkingStatus }
     }
+    const paused = Boolean(badge && (badge.paused || (this.toolsInFlight.size > 0 && [...this.toolsInFlight.values()].every(tool => tool.name === 'monitor' || tool.name === 'monitor_wait'))))
     const state = this.ui?.state
     const label = !active
       ? ''
       : this.compacting
         ? this.compacting.label
+        : command && this.startedAt === null
+          ? `${command.label}${command.cancellable ? ' (Esc cancels)' : ''}`
         : state?.workingVisible === false ? '' : state?.workingMessage ?? this.phaseLabel() ?? this.activeVerb ?? 'Working…'
     const elapsedMs = since !== null ? Math.max(0, Date.now() - since) : null
-    const frame = since !== null ? this.workingSpinnerFrame(since) : ''
+    const frame = since !== null ? (paused ? '⏸' : this.workingSpinnerFrame(since)) : ''
     return {
       active,
+      paused,
+      monitorBadge: badge?.label ?? null,
       frame,
       label,
       elapsedMs,
-      // A /compact while idle has no response rate of its own.
-      tokensPerSecond: this.startedAt !== null ? this.lastResponseTokensPerSecond : null
+      // A /compact while idle has no response rate of its own; a parked monitor spends 0 tok/s.
+      tokensPerSecond: paused ? 0 : (this.startedAt !== null ? this.lastResponseTokensPerSecond : null)
     }
   }
 
@@ -2411,6 +2482,7 @@ export class OpenTuiApplication {
     const sideQuestionDock = this.componentLines(this.sideQuestionDock, width)
     return {
       remoteControl: this.remoteState,
+      update: this.update?.state === 'available' ? this.update.latest ?? null : null,
       goal: goalFooter(this.runtime?.goal?.get() ?? null),
       // Single-line notices can accompany the welcome; multiline output such as /help takes over the transcript.
       home: !transcript.hasMultilineNotice && items.every(item => item.kind === 'notice'),
@@ -2446,7 +2518,6 @@ export class OpenTuiApplication {
       ],
       working: { ...this.working(), sessionName: snapshot?.name },
       statuses: [...this.statuses.values()],
-      linkHovered: this.hoveredLink !== null,
       toast: this.toastMessage ?? null,
       palette: this.paletteView(),
       fileCompletion: this.fileCompletion,
@@ -2456,6 +2527,7 @@ export class OpenTuiApplication {
       footer: this.componentLines(this.footer, width),
       widgets: { above, below },
       subagents: subagentRoster(this.subagents, width, this.workingSpinnerFrame(this.startedAt ?? Date.now())),
+      monitors: monitorsRoster(this.monitors, width, this.workingSpinnerFrame(this.startedAt ?? Date.now())),
       toolsExpanded: this.toolsExpanded
     }
   }
@@ -2591,10 +2663,10 @@ export class OpenTuiApplication {
         } catch (error) { this.failure ??= error instanceof Error ? error : new Error(String(error)) }
       }
       this.stopped = true
+      // A command still waiting (an npm install, say) must not outlive the terminal.
+      this.commandRun?.controller.abort()
       this.mouseTail.reset()
       this.decisionWatch?.abort()
-      protect(() => this.renderer?.setMousePointer('default'))
-      this.hoveredLink = null
       if (this.toastTimer) clearTimeout(this.toastTimer)
       this.toastTimer = undefined
       if (this.publishTimer) clearTimeout(this.publishTimer)

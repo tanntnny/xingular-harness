@@ -3,6 +3,7 @@ import { matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrap
 import { doctorReportSchema, type DoctorFinding, type DoctorReport } from '../../../doctor/types'
 import type { TerminalPage } from '../page'
 import type { TabInfo } from '../chrome'
+import { statusMark, type MarkState } from '../glyphs'
 
 interface DoctorPageOptions {
   theme(): Theme
@@ -16,12 +17,21 @@ interface DoctorPageOptions {
 type StatusTone = 'success' | 'warning' | 'error' | 'dim' | 'muted' | 'accent'
 
 const STATUSES: DoctorFinding['status'][] = ['pass', 'warning', 'fail', 'disabled', 'blocked', 'unverified']
+const STATUS_MARK: Record<DoctorFinding['status'], MarkState> = {
+  pass: 'done', warning: 'attention', fail: 'failed', disabled: 'off', blocked: 'attention', unverified: 'waiting'
+}
 const STATUS_TONE: Record<DoctorFinding['status'], StatusTone> = {
   pass: 'success', warning: 'warning', fail: 'error', disabled: 'dim', blocked: 'warning', unverified: 'muted'
 }
 
 function cleanText(value: string): string {
   return stripTerminalSequences(value).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ').replace(/\t/g, ' ')
+}
+
+/** A finding's status as one glyph in its tone; the counts line above names each status in words. */
+function statusCell(theme: Theme, status: DoctorFinding['status']): string {
+  const mark = statusMark(STATUS_MARK[status])
+  return theme.fg(mark.tone, mark.char)
 }
 
 function oneLine(value: string): string {
@@ -168,22 +178,16 @@ export class DoctorPage implements TerminalPage {
 
     const content: string[] = []
     if (report?.findings.length) {
-      const statusWidth = 11
+      const statusWidth = 3
       const categoryWidth = 14
       const verificationWidth = 12
       const gapsWidth = 6
       const checkWidth = width - statusWidth - categoryWidth - verificationWidth - gapsWidth
       if (checkWidth >= 18) {
         const widths = [statusWidth, checkWidth, categoryWidth, verificationWidth]
-        content.push(...tableRow([
-          theme.bold(theme.fg('dim', 'STATUS')),
-          theme.bold(theme.fg('dim', 'CHECK')),
-          theme.bold(theme.fg('dim', 'CATEGORY')),
-          theme.bold(theme.fg('dim', 'VERIFY'))
-        ], widths, width))
         for (const [index, finding] of report.findings.entries()) {
           content.push(...tableRow([
-            theme.bold(theme.fg(STATUS_TONE[finding.status], finding.status.toUpperCase())),
+            statusCell(theme, finding.status),
             oneLine(finding.title), oneLine(finding.category), oneLine(finding.verification)
           ], widths, width))
           appendDetails(content, 'Evidence', finding.evidence, width, theme)
@@ -192,7 +196,7 @@ export class DoctorPage implements TerminalPage {
         }
       } else {
         for (const [index, finding] of report.findings.entries()) {
-          const heading = `${theme.bold(theme.fg(STATUS_TONE[finding.status], finding.status.toUpperCase()))} · ${oneLine(finding.title)}`
+          const heading = `${statusCell(theme, finding.status)} ${oneLine(finding.title)}`
           content.push(...wrapTextWithAnsi(heading, width))
           content.push(...wrapTextWithAnsi(theme.fg('dim', `${oneLine(finding.category)} · ${oneLine(finding.verification)}`), width))
           appendDetails(content, 'Evidence', finding.evidence, width, theme)

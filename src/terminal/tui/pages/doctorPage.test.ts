@@ -48,17 +48,15 @@ describe('Doctor terminal page', () => {
 
     const wide = joinLines(page.render(110, 30))
     const wideText = stripTerminalSequences(wide)
-    expect(wideText).toContain('STATUS')
-    expect(wideText).toContain('CATEGORY')
-    expect(wideText).toContain('VERIFY')
+    expect(wideText).not.toContain('STATUS')
     expect(wideText).toContain('Evidence: Evidence for pass.')
     expect(wideText).toContain('Next step: Review pass.')
-    for (const [status, tone] of [['pass', 'success'], ['warning', 'warning'], ['fail', 'error'], ['disabled', 'dim'], ['blocked', 'warning'], ['unverified', 'muted']] as const) {
-      expect(wide).toContain(theme.fg(tone, status.toUpperCase()))
+    for (const [glyph, tone] of [['✓', 'success'], ['⚠', 'warning'], ['✗', 'error'], ['○', 'dim'], ['⚠', 'warning'], ['○', 'muted']] as const) {
+      expect(wide).toContain(theme.fg(tone, glyph))
     }
 
     const narrow = page.render(32, 20)
-    expect(joinLines(narrow.map(stripTerminalSequences))).toContain('PASS · Check pass')
+    expect(joinLines(narrow.map(stripTerminalSequences))).toContain('✓ Check pass')
     expect(narrow.every(line => visibleWidth(line) <= 32)).toBe(true)
     page.dispose()
   })

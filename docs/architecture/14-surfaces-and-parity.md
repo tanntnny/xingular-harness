@@ -25,14 +25,21 @@ terminal command or page, a host screen.
 
 ## Contracts
 
+- Person-owned interactive shells use the host-backed `personalShell.*` contract and are never agent tools. The standalone terminal reports the missing interactive shell backend in `/doctor` and `/tools`; the host owns PTY supervision and buffering (ADR-0090).
+- A model's background command (`monitor`, ADR-0097) is not a person-owned shell: it is run-scoped, sandboxed like `bash`, and never reachable through `personalShell.*`; the two contracts share no state.
 - A capability is reachable through server methods (page 10) and, where a model uses it, through a
   tool that passes the gate (page 07). Both front ends use the same methods; neither has a private
   path to Harness state. Foundation context behavior, including bounded checkpoint restoration after
   compaction (PROP-0033), is shared by terminal and embedded sessions; a host does not reimplement it.
-  The direct `/plugins` page manages local plugin state and package lifecycle; `/marketplace` (`/hub`
-  alias) presents the Marketplace catalog and installed Marketplace receipts, with routes to local
-  management. These are distinct presentations of existing Harness services, not host-only
-  capabilities. The broad `/harness` browser remains available.
+  `/plugins` presents Discover, Installed, Marketplaces, Errors and Stats together; `/marketplace` (`/hub` alias)
+  opens that same manager on its Marketplaces view. Hub receipts retain ownership of installed
+  resources, and the manager keeps discovery, switching, trust, review and receipt lifecycle on
+  existing Harness services. The broad `/harness` browser remains available.
+- The compaction guard is one Harness-owned setting on both surfaces: `workSlice.settings.*` persists
+  the device-level default in the state directory, and the terminal's protected
+  `terminal.workSlice.settings.*` controls use the same store. Settings in both front ends change the
+  next reply's default; a reply and its automatic continuations keep their pinned policy. The App
+  must not mirror this value in its own `config/settings.json`.
 - Workspace write scope is Harness-owned on both surfaces. Each run pins a canonical root after
   worktree selection; reads retain OS-permission scope, while native file writes and shell
   filesystem effects default to that root; the filesystem root itself is not a valid workspace.
@@ -49,7 +56,7 @@ terminal command or page, a host screen.
   omit it.
 - Harness core terminal commands use unprefixed names and are registered independently of feature
   plugin command metadata. This includes `/doctor`, `/worktree`, `/trajectory`, `/subagents` and
-  `/agents`; `/history` remains session-branch navigation, and `/mcp` remains a Connections shortcut.
+  `/agents`; `/history` remains session-branch navigation, and `/mcp` opens MCP server management.
   Every plugin-owned terminal command uses `/<owner-prefix>:<command>`, for required and optional
   built-ins and Pi extensions alike. Built-in prefixes are stable registry metadata; Pi package
   extensions use a normalized package name or the package's `harness.commandPrefix`, and loose
@@ -100,11 +107,11 @@ terminal command or page, a host screen.
   It is in the shared plan-mode allowlist and grants no permission. Hosts use this Harness tool rather
   than defining a duplicate.
 - `browser/contracts.ts` owns shared backend-neutral browser schemas. The isolated Harness engine
-  and paired Brave extension implement the snapshot-ref contract. A native WebKit host backend lacks
-  accessibility snapshots and snapshot-ref interactions, waits and keyboard input; it supports page
-  screenshots without refs in source, with live acceptance pending. The App chooses WebKit or Brave
-  at the device level; unsupported calls return an explicit refusal before effects and never trigger
-  an automatic backend switch (page 13, PAR-015, ADR-0082).
+  and paired Brave extension implement the snapshot-ref contract, and so does a host's own browser
+  supplied through `HarnessOptions.browserHost` (ADR-0098), which reuses the Brave session and tools.
+  The device selects isolated, Brave or host; with nothing saved the host's browser is the default
+  where there is one. A chosen browser that is not connected refuses calls before effects and never
+  triggers an automatic backend switch (page 13, PAR-015, ADR-0082, ADR-0098).
 - Shared interactive defaults, profile adoption, credentials and a cross-surface session catalog
   remain in progress under PROP-0040. Existing pins and explicit profile choices win; adoption must
   not merge stores, copy credentials or silently downgrade the secret backend.
@@ -118,6 +125,9 @@ terminal command or page, a host screen.
   capabilities over harness live sessions, and its plugin presentation is the host subset
   (INV-TUI-8). Its runs, approvals and questions are the structured path's, so the terminal and a
   host share one lifecycle. `XINGULAR_TERMINAL_RUNTIME=inprocess` keeps the in-process runtime.
+- Native local clients may receive an explicit, revocable grant for one live session (page 10,
+  ADR-0107). The terminal's `/rc local` copies a grant for its current live session; a host
+  uses the same Harness service. The local endpoint does not register a host or expose daemon methods.
 - The register of capabilities and their surfaces is [`docs/parity.md`](../parity.md). It is
   descriptive; the invariants below are binding.
 - A host keeps its own register of host-only surfaces. The Harness names no host surface.

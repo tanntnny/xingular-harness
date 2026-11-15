@@ -8,13 +8,15 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { inheritedCredentialVars } from '../accounts/env'
 import { fileSecretStore, type SecretStore } from '../accounts/secrets'
 import { setLogSink } from '../core/bus'
-import { DEFAULT_PRODUCT_NAME } from '../core/env'
+import { TERMINAL_PRODUCT_NAME } from '../core/env'
 import { interactiveProfileSecretStore, resolveInteractiveProfile, type InteractiveProfile, type InteractiveProfileOverrides, type SecretBackendDescriptor } from '../core/interactiveProfile'
 import { createHarness, type Harness, type HarnessOptions } from '../harness'
+import { DEFAULT_TUI_PRESET, isPresetId, parseSelectablePresetId, type PresetId } from '../presets/presets'
 import { seedVariant } from '../variant/seed'
 import * as variantStore from '../variant/store'
 import type { TerminalLaunch } from './terminals'
 import { REMOTE_CONTROL_ENV } from './client'
+import { offerProfileMigration, terminalQuestion } from './profileMigration'
 
 export interface StandalonePaths {
   dataRoot: string
@@ -26,6 +28,8 @@ export interface StandalonePaths {
   accountState?: string | null
   /** `--worktree [name]`: start in a new managed worktree (true) or the named one. */
   worktree?: string | true | null
+  /** `--preset <chat|workbench|code>`: domain preset to launch in. */
+  preset?: PresetId | null
   /** `--variant <scope>`: run on that scope's head, as a host's agent of that scope does. */
   variant?: string | null
   /** `--remote-control`, `--rc`: turn on `/remote-control` as the terminal opens. */
@@ -50,6 +54,8 @@ export interface StandaloneDependencies {
   createHarness?: (options: HarnessOptions) => Harness
   hostSecretStore?: (descriptor: Extract<SecretBackendDescriptor, { kind: 'host' }>) => SecretStore | Promise<SecretStore>
   spawn?: typeof nodeSpawn
+  /** Asks the person a question on the terminal; tests supply their own answers. */
+  ask?: (question: string) => Promise<string>
 }
 
 export function standaloneArguments(argv: string[]): string[] | null {
@@ -85,6 +91,7 @@ export function resolveStandaloneOptions(argv: string[], home = homedir(), cwd =
   const overrides: InteractiveProfileOverrides = {}
   const given = new Set<string>()
   let worktree: StandalonePaths['worktree']
+  let preset: StandalonePaths['preset']
   let variant: StandalonePaths['variant']
   let accountState: StandalonePaths['accountState']
   let remoteControl = false
@@ -105,6 +112,13 @@ export function resolveStandaloneOptions(argv: string[], home = homedir(), cwd =
         worktree = name
         index += 1
       } else worktree = true
+      continue
+    }
+    if (argument === '--preset') {
+      const value = argv[index + 1]
+      if (!value || value.startsWith('-')) throw new Error('--preset needs chat, workbench or code.')
+      preset = parseSelectablePresetId(value)
+      index += 1
       continue
     }
     if (argument === '--variant') {
@@ -174,6 +188,7 @@ export function resolveStandaloneOptions(argv: string[], home = homedir(), cwd =
       stateDir: profile.stateDir,
       ...(accountState !== undefined ? { accountState } : {}),
       ...(worktree !== undefined ? { worktree } : {}),
+      ...(preset !== undefined ? { preset } : {}),
       ...(variant !== undefined ? { variant } : {}),
       ...(remoteControl ? { remoteControl } : {}),
       ...daemonChoice(daemon, daemonFromEnvironment(env[DAEMON_ENV]))
@@ -193,7 +208,7 @@ export async function createStandaloneHarness(paths: StandalonePaths, profile: I
     dataRoot: paths.dataRoot,
     stateDir: paths.stateDir,
     ...(paths.accountState ? { accountsDir: join(paths.accountState, 'accounts') } : {}),
-    productName: DEFAULT_PRODUCT_NAME,
+    productName: TERMINAL_PRODUCT_NAME,
     ...extra,
     secrets
   })
@@ -201,9 +216,14 @@ export async function createStandaloneHarness(paths: StandalonePaths, profile: I
 
 /** What every launch needs before its first terminal: the profile's default variant and an account. */
 export function ensureStandaloneDefaults(harness: Harness, paths: StandalonePaths, profile: InteractiveProfile): string {
-  const variantScope = paths.variant ?? profile.defaultVariantScope
-  if (variantScope === profile.defaultVariantScope && !variantStore.head(paths.dataRoot, variantScope)) {
-    variantStore.seed(paths.dataRoot, variantScope, seedVariant(paths.dataRoot, {}), 'interactive profile default')
+  const variantScope = paths.variant ?? paths.preset ?? profile.defaultVariantScope
+  if ((variantScope === profile.defaultVariantScope || isPresetId(variantScope)) && !variantStore.head(paths.dataRoot, variantScope)) {
+    variantStore.seed(
+      paths.dataRoot,
+      variantScope,
+      seedVariant(paths.dataRoot, isPresetId(variantScope) ? { agentId: variantScope } : {}),
+      isPresetId(variantScope) ? `Initial ${variantScope} preset variant` : 'interactive profile default'
+    )
   }
   if (harness.accounts.overview().accounts.length === 0) harness.accounts.create('Default', 'subscription')
   return variantScope
@@ -336,6 +356,9 @@ export async function runStandaloneTerminal(argv: string[], dependencies: Standa
   }
 
   let cwd = resolve(dependencies.cwd ?? process.cwd())
+  // A profile still in the retired folder is moved first, with the person's approval, or the launch stops.
+  const migration = await offerProfileMigration(argv, { home: dependencies.home ?? homedir(), ask: dependencies.ask ?? terminalQuestion() })
+  if (migration === 'declined') return 1
   const { paths, profile } = resolveStandaloneOptions(argv, dependencies.home, cwd)
   if (paths.daemon) {
     const why = daemonUnsupported(dependencies)
@@ -376,7 +399,9 @@ export async function runStandaloneTerminal(argv: string[], dependencies: Standa
 
   try {
     await harness.ready
-    const variantScope = ensureStandaloneDefaults(harness, paths, profile)
+    let variantScope = ensureStandaloneDefaults(harness, paths, profile)
+    let activePreset: PresetId = paths.preset ?? DEFAULT_TUI_PRESET
+    let presetSelected = !!paths.preset
 
     let worktreeId: string | null = null
     if (paths.worktree) {
@@ -388,9 +413,19 @@ export async function runStandaloneTerminal(argv: string[], dependencies: Standa
     let variantVersion: string | null = null
     for (;;) {
       const sessionFolder = terminalSessionFolder(paths.dataRoot, cwd)
-      const launch = await harness.terminals.prepare({ ...current, cwd, sessionFolder, variant: { scope: variantScope, ...(variantVersion ? { version: variantVersion } : {}) }, ...(worktreeId ? { run: { worktreeId } } : {}) })
+      const runFields = {
+        ...(worktreeId ? { worktreeId } : {}),
+        ...(presetSelected ? { preset: activePreset } : {})
+      }
+      const launch = await harness.terminals.prepare({
+        ...current,
+        cwd,
+        sessionFolder,
+        variant: { scope: variantScope, ...(variantVersion ? { version: variantVersion } : {}) },
+        ...(Object.keys(runFields).length > 0 ? { run: runFields } : {})
+      })
       const code = await spawnFrontend(paths.remoteControl ? { ...launch, env: { ...launch.env, [REMOTE_CONTROL_ENV]: '1' } } : launch, cwd, dependencies.spawn)
-      // `/accounts` and `/worktree` ask for a switch and end the frontend. An account switch resumes
+      // `/accounts`, `/worktree`, and `/preset` ask for a switch and end the frontend. An account switch resumes
       // the conversation; a folder switch starts a new one there.
       const next = harness.terminals.takeRelaunch(current.sessionId)
       if (!next) return code
@@ -398,6 +433,12 @@ export async function runStandaloneTerminal(argv: string[], dependencies: Standa
         process.stdout.write(`Opening ${next.cwd}.\n`)
         cwd = next.cwd
         worktreeId = next.worktreeId ?? null
+      } else if (next.preset) {
+        activePreset = next.preset
+        presetSelected = true
+        variantScope = ensureStandaloneDefaults(harness, { ...paths, preset: next.preset, variant: undefined }, profile)
+        variantVersion = null
+        process.stdout.write(`Switching this terminal to preset ${next.preset}.\n`)
       } else if (next.variantVersion) {
         process.stdout.write(`Switching this conversation to variant version ${next.variantVersion.slice(0, 8)}.\n`)
         variantVersion = next.variantVersion

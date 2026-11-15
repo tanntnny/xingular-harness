@@ -27,7 +27,7 @@ export class SwitchablePort implements RemoteSessionPort {
   }
 
   title(): string { return this.current.title() }
-  send(text: string): Promise<{ runId: string }> { return this.current.send(text) }
+  send(text: string, context?: string | null): Promise<{ runId: string }> { return this.current.send(text, context) }
   control(call: Parameters<RemoteSessionPort['control']>[0], params: Record<string, unknown>): Promise<unknown> { return this.current.control(call, params) }
   history(): RunEvent[] { return this.current.history() }
   state(): { ready: boolean; active: boolean } { return this.current.state() }

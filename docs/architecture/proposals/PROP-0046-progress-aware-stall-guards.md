@@ -30,7 +30,7 @@ Finally, plan-research children receive only the explicit read-only research too
 
 Remove the 25-call file-change/check detector from every run. Remove its counter and plan-mode exception; do not replace it with another general “no file change” threshold. The tool-call/time work-slice budget remains.
 
-Keep the targeted stall protections: the same exact call signature still receives one nudge at its existing threshold and ends the reply on a subsequent trigger; the same Bash check failing twice remains a trigger; per-file edit churn remains limited to four successful edits without a passing check; and the existing third-compaction thrash guard remains. Todo bookkeeping remains exempt from repeated-call detection and remains counted toward the work-slice tool-call budget.
+Keep the targeted stall protections: the same exact call signature still receives one nudge at its existing threshold and ends the reply on a subsequent trigger; the same Bash check failing twice remains a trigger; per-file edit churn remains limited to four successful edits without a passing check; and the configurable context-compaction guard remains, with four events by default and 0 disabling only this threshold (ADR-0093). Todo bookkeeping remains exempt from repeated-call detection and remains counted toward the work-slice tool-call budget.
 
 ### 2. Tie check retries and edit churn to observed results
 

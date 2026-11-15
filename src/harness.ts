@@ -3,12 +3,16 @@
 // tools, and connected apps. An application embeds one of these and adds its own prompt
 // sections, tools, and policy; nothing here knows what that application is.
 import { Subagents } from './sessions/subagentService'
+import { Monitors } from './monitor/monitors'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { Accounts } from './accounts/accounts'
 import { Hub, type HubOptions } from './hub/hub'
 import * as capabilities from './capabilities/api'
+import { syncCases } from './cases/store'
+import { LocalArtifactStore, type ArtifactStore } from './artifacts/store'
+import { importOpenUiCards } from './artifacts/importOpenUi'
 import { ensureSharedDir, isolateProcess } from './accounts/env'
 import { fileSecretStore, type SecretStore } from './accounts/secrets'
 import { Bus, log } from './core/bus'
@@ -46,19 +50,20 @@ import { approvalKey, Approvals } from './sessions/approvals'
 import type { ToolPolicy } from './sessions/policy'
 import { RunRegistry } from './sessions/registry'
 import { WorkSliceSettingsStore } from './sessions/workSliceSettings'
-import { loadRun, markInterruptedRuns, reconcileStaleRuns } from './sessions/runStore'
+import { markInterruptedRuns, reconcileStaleRuns } from './sessions/runStore'
 import type { SessionFactory } from './sessions/runner'
 import { Sessions } from './sessions/sessions'
 import { SideQuestions } from './sessions/sideQuestions'
 import { Terminals, type TerminalAssets } from './terminal/terminals'
 import { RemoteSessions } from './remote/sessionRemotes'
+import { SessionSharing } from './server/sessionSharing'
 import type { RemoteControlOptions } from './remote/service'
 import { Worktrees } from './worktrees/service'
 import { Usage } from './usage/service'
 import { UsageLimits } from './usage/limits/service'
 import { indexRunUsage, syncUsage } from './usage/ledger'
 import { AnnotationCapture } from './annotations/capture'
-import { NoteDeliveries } from './annotations/delivery'
+import { LiveAnnotate } from './annotations/live/service'
 import type { WorktreesOptions } from './worktrees/types'
 import { PersonalShells } from './personalShell/service'
 import type { PersonalShellBackend } from './personalShell/contracts'
@@ -68,6 +73,12 @@ export interface HarnessOptions {
   browser?: boolean
   /** Enables the Brave extension bridge when a host supplies its own isolated browser. */
   browserExtension?: { port?: number }
+  /**
+   * The host's own browser, when it has one a person already uses (the App's built-in browser). It is the default browser of
+   * a run until a person chooses another in Browser settings, and it answers the Brave extension's named operations, so
+   * the same snapshot refs, approvals and refusals apply. A host that returns null for a session has no browser there.
+   */
+  browserHost?: import('./browser').BrowserPartOptions['host']
   /** Disable the generic desktop control when a host supplies its own computer tools. */
   desktop?: boolean
   hub?: HubOptions
@@ -182,7 +193,11 @@ export class Harness {
   descriptors: readonly PluginDescriptor[] = HARNESS_PLUGINS
   applicationPlugins: ReadonlySet<string> = new Set()
   readonly subagents: Subagents
+  /** Background commands of the runs; each dies with its run (ADR-0097). */
+  readonly monitors: Monitors
   readonly sessions: Sessions
+  /** The shared artifact store: typed, versioned objects a person and an agent both edit. */
+  readonly artifacts: ArtifactStore
   /** Tool-free, run-backed questions over a redacted projection of the main conversation. */
   readonly sideQuestions: SideQuestions
   /** Web, browser and computer tools (page 13). */
@@ -197,6 +212,7 @@ export class Harness {
   readonly terminals: Terminals
   /** The remote-control pairings, one per conversation: a terminal's and a host's live session's (page 15). */
   readonly remotes: RemoteSessions
+  readonly sessionSharing: SessionSharing
   readonly doctor: Doctor
   /** Usage analytics over the derived ledger, and the provider limits last reported. */
   readonly usage: Usage
@@ -206,7 +222,8 @@ export class Harness {
   /** The terminal's visible browser for capturing page notes (PROP-0017). */
   readonly noteCapture: AnnotationCapture
   /** Page notes on their way to a session (PROP-0018). */
-  readonly pageNotes: NoteDeliveries
+  /** Annotate live (ADR-0106): the journal, the toolbar pump and the review of one live session. */
+  readonly liveAnnotate: LiveAnnotate
   /** Resolves when what was loaded in the background at construction is in place. */
   readonly ready: Promise<void>
   recovery: Recovery = { interruptedRuns: 0, interruptedRunIds: [], reindexedPages: 0, migrationError: null }
@@ -235,15 +252,27 @@ export class Harness {
     // Response headers are the free, always-fresh limit signal; the account runtime reports them here.
     this.accounts.observeModels = (models, accountId) => this.usageLimits.observeModels(models, accountId)
     this.usage = new Usage({ root: () => this.env.root, accounts: this.accounts })
+    this.monitors = new Monitors()
     this.runs = new RunRegistry({
       root: () => this.env.root,
       automatic: async (run, target, operation, standing) => {
+        if (standing === 'workspace') {
+          const facts = (await this.policy.approval?.({ run, target, operation })) ?? {}
+          if (facts.unattended || facts.readOnly) return null
+          if (this.approvals.isAuto(approvalKey(run))) return 'always'
+          return this.approvals.read().outsideWorkspace ? 'remembered' : null
+        }
         if (standing === 'switch') return this.approvals.isAuto(approvalKey(run)) ? 'always' : null
         return this.approvals.automatic(run, target, (await this.policy.approval?.({ run, target, operation })) ?? {})
       },
       redact: (event) => this.apps.connections.redactEvent(event),
-      ended: (runId, sessionId) => this.apps.revokeRun(runId, sessionId)
+      ended: (runId, sessionId) => {
+        this.monitors.stopRun(runId)
+        void this.liveAnnotate?.runEnded(runId).catch((error) => log('annotate live', error instanceof Error ? error.message : String(error)))
+        this.apps.revokeRun(runId, sessionId)
+      }
     })
+    this.monitors.onChange = (runId) => this.bus.emit({ type: 'monitors.changed', runId })
     this.apps = new ConnectedApps({ env: this.env, stateDir: this.stateDir, secrets, bus: this.bus, runs: this.runs, policy: this.policy, oauthClients: options.oauthClients })
     this.plugins = new Plugins({ stateDir: this.stateDir, bus: this.bus, resolver: options.resolver, attachments: () => (this.env.dataRoot ? attachments.load(this.env.dataRoot) : null), packagesDir: () => (this.env.dataRoot ? join(this.env.dataRoot, 'plugins') : null) })
     this.hooks = new Hooks({
@@ -276,9 +305,13 @@ export class Harness {
     this.describe(options.plugins ?? [])
     this.worktrees = new Worktrees(this.stateDir, options.worktrees)
     this.noteCapture = new AnnotationCapture({ stateDir: this.stateDir })
+    this.liveAnnotate = new LiveAnnotate({ stateDir: this.stateDir, capture: this.noteCapture, legacyRoot: () => this.env.root, onChange: (sessionId) => this.bus.emit({ type: 'annotations.changed', sessionId, ids: [] }) })
     this.subagents = new Subagents(this.env, this.runs, (input) => this.sessions.run(input), { descriptors: () => HARNESS_PLUGINS })
+    this.artifacts = new LocalArtifactStore(() => this.env.root, (id) => this.bus.emit({ type: 'artifacts.changed', id }))
     this.sessions = new Sessions({
       subagents: this.subagents,
+      monitors: this.monitors,
+      artifacts: this.artifacts,
       env: this.env,
       accounts: this.accounts,
       runs: this.runs,
@@ -294,7 +327,7 @@ export class Harness {
       workSliceSettings: this.workSliceSettings
     })
     this.sideQuestions = new SideQuestions({ env: this.env, sessions: this.sessions, runs: this.runs })
-    this.world = new World({ root: () => this.env.root, stateDir: this.stateDir, secrets, browser: this.browserEnabled ? undefined : false, desktop: this.desktopEnabled ? undefined : false, browserExtension: options.browserExtension })
+    this.world = new World({ root: () => this.env.root, stateDir: this.stateDir, secrets, browser: this.browserEnabled ? undefined : false, desktop: this.desktopEnabled ? undefined : false, browserExtension: options.browserExtension, browserHost: options.browserHost, annotations: { live: () => this.liveAnnotate, bridge: () => this.noteCapture.bridge } })
     // The harness's own world tools come first; a tool an application provides under the same name is not added again.
     this.sessions.provide(this.world.provider())
     this.doctor = new Doctor({
@@ -304,9 +337,9 @@ export class Harness {
     const refineRuntime = { root: () => this.env.root, runs: this.runs, run: (input: Parameters<Sessions['run']>[0]) => this.sessions.run(input) }
     this.refine = new Refinements({ root: () => this.env.root, bus: this.bus, trust: this.trust, host: () => this.refineHost, runtime: refineRuntime })
     this.lessons = new Lessons({ root: () => this.env.root, runtime: refineRuntime })
-    this.pageNotes = new NoteDeliveries({ root: () => this.env.root, bus: this.bus, terminals: () => this.terminals ?? null })
     this.remotes = new RemoteSessions({ root: () => this.env.root, runs: this.runs, sessions: this.sessions, productName: this.env.productName, allowTool: (target) => { this.approvals.allowTool('pi', target) }, ...(options.remoteControl ? { remoteControl: options.remoteControl } : {}) })
-    this.terminals = new Terminals({ remotes: this.remotes, trust: this.trust, subagents: this.subagents, sideQuestions: this.sideQuestions, resolveCapabilities: (caller, tools, cwd) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools }), env: this.env, stateDir: this.stateDir, workSliceSettings: this.workSliceSettings, accounts: this.accounts, runs: this.runs, approvals: this.approvals, apps: this.apps, policy: this.policy, bus: this.bus, plugins: this.plugins, usage: this.usage, usageLimits: this.usageLimits, pluginControl: { list: (scope) => pluginApi.list(this, scope), attach: (params, on) => pluginApi.attach(this, params, on), trust: (scope) => pluginApi.trust(this, scope), untrust: (scope) => pluginApi.untrust(this, scope), configure: (params) => pluginApi.configure(this, params), install: params => pluginInstall.install(this, params), remove: params => pluginInstall.remove(this, params), proposals: { list: () => pluginProposals.list(this.env.root), preview: id => pluginProposals.preview(this.env.root, id), accept: (id, hash) => pluginProposals.accept(this, id, hash), reject: (id, hash) => pluginProposals.reject(this.env.root, id, hash) } }, assets: options.assets, hub: this.hub, world: this.world, doctor: this.doctor, worktrees: this.worktrees, noteCapture: this.noteCapture, pageNotes: this.pageNotes, refine: this.refine, sessionService: this.sessions })
+    this.sessionSharing = new SessionSharing({ live: (id) => !!this.sessions.live.status(id), makePort: (id) => this.remotes.livePort(id), onEnd: (listener) => this.sessions.live.onEnd(listener) })
+    this.terminals = new Terminals({ remotes: this.remotes, sessionSharing: this.sessionSharing, trust: this.trust, monitors: this.monitors, artifacts: this.artifacts, subagents: this.subagents, sideQuestions: this.sideQuestions, resolveCapabilities: (caller, tools, cwd) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools }), env: this.env, stateDir: this.stateDir, workSliceSettings: this.workSliceSettings, accounts: this.accounts, runs: this.runs, approvals: this.approvals, apps: this.apps, policy: this.policy, bus: this.bus, plugins: this.plugins, usage: this.usage, usageLimits: this.usageLimits, pluginControl: { list: (scope) => pluginApi.list(this, scope), attach: (params, on) => pluginApi.attach(this, params, on), trust: (scope) => pluginApi.trust(this, scope), untrust: (scope) => pluginApi.untrust(this, scope), configure: (params) => pluginApi.configure(this, params), install: params => pluginInstall.install(this, params), remove: params => pluginInstall.remove(this, params), proposals: { list: () => pluginProposals.list(this.env.root), preview: id => pluginProposals.preview(this.env.root, id), accept: (id, hash) => pluginProposals.accept(this, id, hash), reject: (id, hash) => pluginProposals.reject(this.env.root, id, hash) } }, assets: options.assets, hub: this.hub, world: this.world, doctor: this.doctor, worktrees: this.worktrees, noteCapture: this.noteCapture, liveAnnotate: this.liveAnnotate, refine: this.refine, sessionService: this.sessions })
     this.ready = this.apps.start().catch((error) => log('connected apps', error instanceof Error ? error.message : String(error)))
     this.runs.listen((event, run) => {
       this.accounts.onRunEvent(event, run)
@@ -317,11 +350,6 @@ export class Harness {
       // The usage ledger is derived from the same recorded events; a failure never blocks the run.
       // An interrupted run is indexed too, so its spent tokens are not lost until the next start.
       if (runEnded) indexRunUsage(this.env.root, event.runId)
-      if (runEnded && run?.sessionId) {
-        // Notes sent while this session was working go out now (runEnded waits for the terminal to
-        // see its run as ended, and tries again while it is still busy).
-        void this.pageNotes.runEnded(run.sessionId).catch((error) => log('page notes', error instanceof Error ? error.message : String(error)))
-      }
       if ((event.type === 'completed' || event.type === 'failed') && run) {
         if (event.type === 'completed') this.lessons.consider(run)
         this.hooks.emit({ type: 'history.run.ended', runId: run.id, sessionId: run.sessionId, status: run.status, goal: run.goal ?? null, agentId: run.agentId ?? null, projectId: run.projectId ?? null, startedAt: run.startedAt, endedAt: run.endedAt ?? null, at: event.timestamp })
@@ -349,7 +377,10 @@ export class Harness {
    */
   open(dataRoot: string, _agentIds: readonly string[] = []): Recovery {
     if (this.hub.busy && this.env.dataRoot !== dataRoot) throw new HarnessError('hub_busy', 'Wait for the hub installation before changing the data location.')
-    if (this.env.dataRoot && this.env.dataRoot !== dataRoot) closeIndex(this.env.dataRoot)
+    if (this.env.dataRoot && this.env.dataRoot !== dataRoot) {
+      this.sessionSharing.revokeAll()
+      closeIndex(this.env.dataRoot)
+    }
     this.env.dataRoot = dataRoot
     this.hub.watch(dataRoot)
     const root = dataRoot
@@ -384,17 +415,6 @@ export class Harness {
     let interruptedRunIds: string[] = []
     try {
       interruptedRunIds = markInterruptedRuns(root, `${this.env.productName} stopped before the run settled.`)
-      const recoveredSessions = new Set<string>()
-      for (const runId of interruptedRunIds) {
-        try {
-          const sessionId = loadRun(root, runId).sessionId
-          if (!sessionId || recoveredSessions.has(sessionId)) continue
-          recoveredSessions.add(sessionId)
-          void this.pageNotes.runEnded(sessionId).catch((error) => log('page notes', error instanceof Error ? error.message : String(error)))
-        } catch {
-          // A malformed run record does not prevent the rest of recovery.
-        }
-      }
     } catch (error) {
       log('run recovery', error instanceof Error ? error.message : String(error))
     }
@@ -410,6 +430,14 @@ export class Harness {
     } catch (error) {
       log('usage ledger', error instanceof Error ? error.message : String(error))
     }
+    try {
+      // Saved cases are files first; their table is rebuilt from them.
+      syncCases(root)
+    } catch (error) {
+      log('cases', error instanceof Error ? error.message : String(error))
+    }
+    // Cards an earlier version kept in the files vault become Data artifacts, once.
+    void importOpenUiCards(root, this.artifacts).catch((error) => log('artifacts', error instanceof Error ? error.message : String(error)))
     this.recovery = { interruptedRuns: interruptedRunIds.length, interruptedRunIds, reindexedPages: safeCount(root), migrationError, legacyWiki }
     if (!this.staleRuns) {
       // A reply that stops emitting heartbeats while its process lives is settled here, not left
@@ -430,6 +458,7 @@ export class Harness {
   rebuildIndex(): number {
     recall.sync(this.env.root)
     syncUsage(this.env.root)
+    syncCases(this.env.root)
     const count = safeCount(this.env.root)
     this.recovery = { ...this.recovery, reindexedPages: count }
     return count
@@ -444,10 +473,13 @@ export class Harness {
     await this.lessons.close()
     await this.terminals.close()
     await this.remotes.close()
+    await this.sessionSharing.close()
     this.sessions.close()
+    await this.liveAnnotate.closeAll()
     await this.noteCapture.close()
     await this.sideQuestions.close()
     await this.runs.interruptAll()
+    this.monitors.close()
     await this.world.close()
     await this.hooks.settled().catch(() => undefined)
     this.hooks.close()

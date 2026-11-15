@@ -6,7 +6,7 @@
 import type { SessionTreeNode, Theme } from '@earendil-works/pi-coding-agent'
 import { matchesKey, sliceByColumn, truncateToWidth, visibleWidth, type Component, type Focusable, type TUI } from '@earendil-works/pi-tui'
 
-import { centerDialogChromeRows, centerDialogContentWidth, centerDialogFrame, contentWidth, pageFrame, safeText, selectedRow, selectionText, tabStrip } from './chrome'
+import { CENTER_DIALOG_CHROME_ROWS, CHROME_ROWS, centerDialogContentWidth, centerDialogFrame, contentWidth, pageFrame, pageHeader, safeText, tabStrip } from './chrome'
 import { centeredDialogHost, dialogFits, pageRows } from './dialogGeometry'
 import { SearchField, searchFieldRowsFor } from './search'
 import { TREE_FILTER_MODES, TreeModel, type FlatNode, type TreeFilterMode } from './treeModel'
@@ -43,7 +43,7 @@ export interface TreePickerOptions {
 interface Row { gutter: string; body: string; anchor: number; width: number; selected: boolean }
 
 /** Keeps the gutter in view and pans the bodies only as far as needed to show the selected row's text. */
-function viewport(rows: Row[], width: number, theme: Theme): string[] {
+function viewport(rows: Row[], width: number): string[] {
   const room = Math.max(0, width - GUTTER)
   const widest = rows.reduce((most, row) => Math.max(most, row.width), 0)
   const maxScroll = Math.max(0, widest - room)
@@ -58,7 +58,7 @@ function viewport(rows: Row[], width: number, theme: Theme): string[] {
   }
   return rows.map(row => {
     const line = scroll > 0 ? `${row.gutter}${sliceByColumn(row.body, scroll, room, true)}\x1b[0m` : row.gutter + row.body
-    return row.selected ? selectedRow(line, width, theme) : truncateToWidth(line, width, '')
+    return truncateToWidth(line, width, '')
   })
 }
 
@@ -154,18 +154,20 @@ export class TreePicker implements Component, Focusable {
     this.options.changed()
   }
 
+  private frameRows(): number {
+    const tui = this.options.tui
+    return centeredDialogHost(tui) && dialogFits(tui.terminal.columns, tui.terminal.rows) ? CENTER_DIALOG_CHROME_ROWS : CHROME_ROWS
+  }
+
   private searchRows(): number {
     const rows = pageRows(this.options.tui)
-    const centered = centeredDialogHost(this.options.tui) && dialogFits(this.options.tui.terminal.columns, this.options.tui.terminal.rows)
-    const chromeRows = centered ? centerDialogChromeRows(rows) : 4
-    return searchFieldRowsFor(rows - chromeRows - 1)
+    return searchFieldRowsFor(rows - this.frameRows() - 1)
   }
 
   /** Rows the list can show: the page (or dialog), less the frame, the search field and filter strip. */
   private listRows(): number {
     const rows = pageRows(this.options.tui)
-    const centered = centeredDialogHost(this.options.tui) && dialogFits(this.options.tui.terminal.columns, this.options.tui.terminal.rows)
-    return Math.max(1, rows - (centered ? centerDialogChromeRows(rows) : 4) - this.searchRows() - 1)
+    return Math.max(1, rows - this.frameRows() - this.searchRows() - 1)
   }
 
   private prefix(flat: FlatNode, entryId: string): string {
@@ -206,9 +208,9 @@ export class TreePicker implements Component, Focusable {
     const contentText = safeText(text.lead) + safeText(text.text)
     const leadText = this.prefix(flat, entry.id) + foldText + pathText
     const lead = theme.fg('dim', this.prefix(flat, entry.id)) + fold + path
-    const marker = selected ? selectionText(theme, '❯ ') : '  '
+    const marker = selected ? theme.fg('accent', '❯ ') : '  '
     const body = selected
-      ? selectionText(theme, leadText + labelText + stampText + contentText)
+      ? theme.fg('accent', leadText + labelText + stampText + contentText)
       : lead + label + stamp + content
     return { gutter: marker, body, anchor: visibleWidth(lead), width: visibleWidth(body), selected }
   }
@@ -225,19 +227,17 @@ export class TreePicker implements Component, Focusable {
     const start = Math.max(0, Math.min(Math.max(0, total - count), model.selectedIndex - Math.floor(count / 2)))
     const shown = model.rows.slice(start, start + count).map((flat, offset) => this.row(flat, start + offset === model.selectedIndex))
     const stamps = model.showLabelTimestamps ? theme.fg('dim', '  [label time]') : ''
-    const strip = tabStrip(FILTERS, model.filterMode, inner, theme, 'sub') + stamps
+    const strip = tabStrip(FILTERS, model.filterMode, inner, theme) + stamps
     const searchNote = model.searchQuery ? `${total} ${total === 1 ? 'entry' : 'entries'} · all entries` : `${total} ${total === 1 ? 'entry' : 'entries'}`
     const body = [
       ...this.search.renderLines(inner, searchNote, this.searchRows()),
       strip,
-      ...(total ? viewport(shown, inner, theme) : [theme.fg('dim', 'No entries found')])
+      ...(total ? viewport(shown, inner) : [theme.fg('dim', 'No entries found')])
     ]
-    if (centered) return centerDialogFrame({ title: 'Session tree', body: body.map(line => truncateToWidth(line, inner, '')), width, rows, theme })
-    return pageFrame({
-      title: 'Session tree', meta: total ? `(${model.selectedIndex + 1}/${total})` : '(0/0)', body,
-      footer: '↑/↓ move · ←/→ page · Alt+←/→ branch · Ctrl+E label · Ctrl+X copy · Ctrl+O filter · Enter go · Esc cancel',
-      width, rows, theme
-    })
+    const header = pageHeader({ title: 'Session tree', meta: total ? `(${model.selectedIndex + 1}/${total})` : '(0/0)', tabs: [], activeId: '', width: inner, theme })
+    const footer = '↑/↓ move · ←/→ page · Alt+←/→ branch · Ctrl+E label · Ctrl+X copy · Ctrl+O filter · Enter go · Esc cancel'
+    if (centered) return centerDialogFrame({ header, body: body.map(line => truncateToWidth(line, inner, '')), footer, width, rows, theme })
+    return pageFrame({ header, body, footer, width, rows, theme })
   }
 }
 

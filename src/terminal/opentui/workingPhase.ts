@@ -1,3 +1,4 @@
+import type { MonitorSnapshot } from '../../monitor/monitors'
 import { ACTIVE_SUBAGENT_STATUSES, type TerminalSubagentActivity } from '../subagentMonitor'
 import { toolDisplayName } from '../toolName'
 import { formatWorkingDuration } from '../tui/workingStatus'
@@ -25,6 +26,8 @@ export interface WorkingPhaseInput {
   tools: ReadonlyMap<string, { name: string; at: number; detail?: string }>
   /** The reply's own subagents, as the roster has them. */
   subagents: readonly TerminalSubagentActivity[]
+  /** Active background command monitors of the run. */
+  monitors?: readonly MonitorSnapshot[]
   retry: RetryPhase | null
   /** When anything last happened in the reply: a token, a tool, a turn. */
   progressAt: number | null
@@ -71,6 +74,11 @@ export function workingPhase(input: WorkingPhaseInput): string | null {
     const head = `Reconnecting ${retry.attempt}/${retry.maxAttempts}`
     const when = retry.retryAt > now ? ` · retry in ${Math.ceil((retry.retryAt - now) / 1000)}s` : ''
     return `${head}${when} · ${retry.error.replace(/\s+/g, ' ').slice(0, 80)}`
+  }
+  const parked = input.monitors?.find((m) => m.parked)
+  if (parked) {
+    const condition = parked.match ? `match: ${parked.match}` : 'exit'
+    return `Paused on monitor: ${parked.title || parked.command} · waiting for ${condition}`
   }
   const running = [...tools.values()]
   if (running.length) {

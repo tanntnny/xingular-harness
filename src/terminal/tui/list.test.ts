@@ -9,9 +9,10 @@ import { createHarnessTheme } from './theme'
 const theme = createHarnessTheme({ getColorMode: () => 'truecolor' } as Theme)
 const rows = (count: number, extra: Partial<ListRow> = {}): ListRow[] => Array.from({ length: count }, (_, index) => ({ id: `r${index}`, label: `Row ${index}`, ...extra }))
 const plain = (list: FilterList<unknown>, width = 40, height?: number) => list.render(width, height).map(stripTerminalSequences)
-const mouse = (y: number, type: 'move' | 'click' = 'move'): TerminalMouseInput => ({
+const mouse = (y: number, type: 'move' | 'click' | 'wheel' = 'move'): TerminalMouseInput => ({
   type, button: type === 'click' ? 'left' : 'none', x: 0, y, screenX: 0, screenY: y,
-  width: 40, height: 20, shift: false, alt: false, ctrl: false
+  width: 40, height: 20, shift: false, alt: false, ctrl: false,
+  ...(type === 'wheel' ? { wheelDelta: -1 } : {})
 })
 const make = (source: ListRow[], options: Partial<ConstructorParameters<typeof FilterList>[0]> = {}) => {
   const list = new FilterList({ theme: () => theme, rows: source, ...options })
@@ -23,8 +24,9 @@ describe('the shared filter list', () => {
   it('marks the selected row, fills its width with the selection background and moves with the arrows', () => {
     const list = make(rows(3), { search: 'never' })
     expect(plain(list)).toEqual(['❯ Row 0', '  Row 1', '  Row 2'].map(line => expect.stringContaining(line)))
-    expect(list.render(40)[0]).toContain(theme.getBgAnsi('selectedBg'))
-    expect(visibleWidth(stripTerminalSequences(list.render(40)[0]!))).toBe(40)
+    expect(list.render(40)[0]).toContain(theme.fg('accent', 'Row 0'))
+    expect(list.render(40)[0]).not.toContain(theme.getBgAnsi('selectedBg'))
+    expect(visibleWidth(stripTerminalSequences(list.render(40)[0]!))).toBeLessThanOrEqual(40)
     list.handleInput('\x1b[B')
     expect(list.selected?.id).toBe('r1')
     list.handleInput('\x1b[B'); list.handleInput('\x1b[B')
@@ -47,8 +49,8 @@ describe('the shared filter list', () => {
     expect(rendered).toHaveLength(4)
     expect(stripTerminalSequences(rendered[0]!)).toContain('❯ First session')
     expect(stripTerminalSequences(rendered[1]!)).toContain('3 minutes ago · project:main · 5.1MB')
-    expect(rendered[0]).toContain(theme.getBgAnsi('selectedBg'))
-    expect(rendered[1]).toContain(theme.getBgAnsi('selectedBg'))
+    expect(rendered[0]).toContain(theme.fg('accent', 'First session'))
+    expect(rendered[1]).not.toContain(theme.getBgAnsi('selectedBg'))
     expect(rendered[3]).toContain(theme.fg('muted', '  1 hour ago · project:feature · 8.0KB'))
     expect(list.handleMouse(mouse(3, 'click'))).toMatchObject({ handled: true, render: true })
     expect(list.selected?.id).toBe('second')
@@ -105,24 +107,25 @@ describe('the shared filter list', () => {
   it('shows the search row when the rows do not fit, counts matches and filters as you type', () => {
     const list = make(rows(30), { limit: () => 8 })
     const first = plain(list, 40, 9)
-    expect(first.some(line => line.includes('Type to search') && line.includes('30 options'))).toBe(true)
+    expect(first.some(line => line.includes('Search…'))).toBe(true)
+    expect(first.join('\n')).not.toContain('30 options')
     expect(first).toHaveLength(9)
     list.handleInput('Row 2')
     expect(list.shown).toBeGreaterThan(0)
     expect(list.shown).toBeLessThan(30)
     expect(plain(list, 40, 9).some(line => line.includes(`${list.shown} of 30`))).toBe(true)
-    expect(plain(list, 40, 9).slice(list.pinnedRows).every(line => /Row 2/.test(line))).toBe(true)
+    expect(plain(list, 40, 9).slice(list.pinnedRows).filter(line => !/more$/.test(line)).every(line => /Row 2/.test(line))).toBe(true)
     list.handleInput('zzzz')
     expect(plain(list).at(-1)).toContain('No matches')
   })
 
   it('keeps the search row visible for a short list unless search is explicitly disabled', () => {
-    expect(plain(make(rows(3), { limit: () => 8 })).some(line => line.includes('Type to search'))).toBe(true)
+    expect(plain(make(rows(3), { limit: () => 8 })).some(line => line.includes('Search…'))).toBe(true)
     const hidden = make(rows(3), { search: 'never' })
     expect(plain(hidden)[0]).toContain('Row 0')
     expect(hidden.handleInput('x')).toBe(false)
     expect(hidden.pinnedRows).toBe(0)
-    expect(make(rows(3)).pinnedRows).toBe(5)
+    expect(make(rows(3)).pinnedRows).toBe(4)
   })
 
   it('clears a search with Escape first and only then cancels', () => {
@@ -136,7 +139,7 @@ describe('the shared filter list', () => {
     expect(onCancel).toHaveBeenCalledOnce()
   })
 
-  it('selects and activates the row under the pointer, ignoring headings and disabled rows', () => {
+  it('ignores pointer movement and scrolling, and activates only a clicked row', () => {
     const onActivate = vi.fn()
     const list = make([
       { id: 'a', label: 'Alpha', group: 'Choices' },
@@ -145,11 +148,13 @@ describe('the shared filter list', () => {
     ], { search: 'never', onActivate })
     list.render(40)
 
-    expect(list.handleMouse(mouse(0))).toBeUndefined()
-    expect(list.handleMouse(mouse(1))).toMatchObject({ handled: true, render: false })
+    expect(list.handleMouse(mouse(1))).toBeUndefined()
+    expect(list.handleMouse(mouse(5, 'move'))).toBeUndefined()
+    expect(list.handleMouse(mouse(5, 'wheel'))).toBeUndefined()
     expect(list.selected?.id).toBe('a')
-    expect(list.handleMouse(mouse(2))).toBeUndefined()
-    expect(list.handleMouse(mouse(4, 'click'))).toMatchObject({ handled: true, render: true })
+    expect(list.handleMouse(mouse(0, 'click'))).toBeUndefined()
+    expect(list.handleMouse(mouse(2, 'click'))).toBeUndefined()
+    expect(list.handleMouse(mouse(5, 'click'))).toMatchObject({ handled: true, render: true })
     expect(list.selected?.id).toBe('c')
     expect(onActivate).toHaveBeenCalledWith(expect.objectContaining({ id: 'c' }))
     expect(list.handleMouse(mouse(-1, 'click'))).toBeUndefined()
@@ -160,7 +165,7 @@ describe('the shared filter list', () => {
     const list = make(rows(3), { onToggle })
     list.render(40, 8)
 
-    expect(list.handleMouse(mouse(list.pinnedRows))).toMatchObject({ handled: true })
+    expect(list.handleMouse(mouse(list.pinnedRows))).toBeUndefined()
     expect(list.selected?.id).toBe('r0')
     expect(list.handleMouse(mouse(list.pinnedRows + 1, 'click'))).toMatchObject({ handled: true, render: true })
     expect(list.selected?.id).toBe('r1')
@@ -186,12 +191,12 @@ describe('the shared filter list', () => {
   it('draws a heading for each group, hides them while searching, and keeps the selection when rows change', () => {
     const list = make([{ id: 'a', label: 'One', group: 'Theme' }, { id: 'b', label: 'Two', group: 'Theme' }, { id: 'c', label: 'Three', group: 'Display' }], { search: 'always' })
     const shown = plain(list, 40)
-    expect(shown.filter(line => line === 'Theme' || line === 'Display')).toHaveLength(2)
+    expect(shown.filter(line => line.trim() === 'Theme' || line.trim() === 'Display')).toHaveLength(2)
     list.handleInput('\x1b[B'); list.handleInput('\x1b[B')
     list.setRows([{ id: 'c', label: 'Three', group: 'Display' }, { id: 'a', label: 'One', group: 'Theme' }])
     expect(list.selected?.id).toBe('c')
     list.handleInput('Th')
-    expect(plain(list, 40).some(line => line === 'Theme' || line === 'Display')).toBe(false)
+    expect(plain(list, 40).some(line => line.trim() === 'Theme' || line.trim() === 'Display')).toBe(false)
   })
 
   it('never writes past the width, including wide glyphs, and says when it is empty', () => {

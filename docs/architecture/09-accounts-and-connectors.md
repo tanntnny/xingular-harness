@@ -39,11 +39,17 @@ skills, prompts, rules and Pi packages.
   its scope allows the caller and the policy's `connections` keeps it. Calls that are not reads
   are approved through the gate. Each call's redacted result is traced in `mcp-context.json`.
 - **Bundled REA connector.** The optional, initially disabled `rea` plugin supplies a virtual stdio connector through the broker. Its scoped plugin attachment and the run's frozen connector and contribution IDs must all allow access; every operation requires approval. It launches the pinned `rea-agents` runtime only when needed and uses its matching shipped skill. The plugin's timeout setting defaults to 450 seconds. The terminal Connections browser lists it even when disabled, with management through its owning plugin; this is an inventory projection, not a saved connection or a live-health check. The runtime reports a clear error when the REA package is absent or the Harness's Node version does not meet REA's stricter requirement.
+- **Bundled tldraw connector.** The optional, initially disabled `tldraw` plugin supplies a virtual stdio connector and skill. Its scoped attachment and the run's frozen connector and skill must all allow access; every operation needs approval. The broker exposes only the four read tools: the upstream mutation tools can produce invalid records. The pinned local runtime is an optional Harness dependency, started only when needed. The server can access absolute paths outside its default directory with the user's OS permissions; its validation does not establish full tldraw schema correctness.
+- **Workspace mutation approval.** A Workspace connector's `x_workspace_mutation_apply` consumes a fresh, unexpired preview bound to its session, run and connection, then requires a new explicit human decision for that exact call. Full Permission, saved grants and `readTools` cannot approve it. Read-only sessions cannot preview or apply. Denial consumes the preview. Other connector operations retain their existing approval behavior.
 - **MCP deadlines.** Saved connections have a `callTimeoutSeconds` value from 1 to 1,800; old definitions default to 60 seconds. A client timeout does not prove that the server stopped or that an operation had no effects, and the broker does not automatically replay the call.
 - **`apps.expose(tools)`** offers the application's own tools through the broker, which is how a
   terminal session reaches them.
 - **Marketplace (`hub.*` API).** `hub.list`, `get`, `preview`, `install`, `uninstall`,
-  `readDocument`. Pi packages need an exact npm version or a full Git commit. Documents are saved as
+  `readDocument`, and `hub.marketplaces.add`, `refresh`, `remove`, `restoreDefaults`. Pi packages
+  need an exact npm version or a full Git commit. Claude Code marketplaces (two built in, others
+  added) list plugins that install as Pi packages or as commit-addressed snapshots held in
+  `<data root>/hub/snapshots/` (ADR-0100). A name written `marketplace/plugin[@version]` resolves to
+  one exact item. Documents are saved as
   inert JSON. The `/marketplace` view (also `/hub`) filters Community entries for display; the
   service and other callers retain the full catalog. Installed shows receipts from every channel and links
   to the matching local management surface. A configured package with no discoverable receipt-owned
@@ -86,6 +92,15 @@ skills, prompts, rules and Pi packages.
   package, including `plugins.remove`, goes through Hub's receipt-owning uninstall operation. A
   floating plugin-package update must not change a Hub-owned package; replacement uses an explicit
   exact catalog version (PROP-0047). Source matching prevents a same-named unrelated package from being removed or treated as receipt-owned.
+  Receipt-owned document, registry and snapshot paths are anchored at the canonical data root and reject
+  symbolic links encountered during path checks. A snapshot receipt owns one folder, named from the
+  receipt, and is `installed` only while that folder matches its digest; uninstall unregisters its
+  package source after the folder moves and restores both if it cannot finish. Uninstall stages these resources with recovery
+  metadata before mutation; if rollback cannot finish, it retains the staging directory and reports
+  its path for recovery. The checks and later operations use ordinary paths, so a same-user
+  filesystem change can race validation and use. A process crash during staged uninstall can leave
+  recovery data that must be restored manually; there is no automatic startup recovery. See known
+  drift D-38.
 
 ## Data
 
@@ -95,7 +110,11 @@ skills, prompts, rules and Pi packages.
 <state dir>/secrets.json      default SecretStore (owner-only)
 <state dir>/connections.json  connected apps, no secrets
 <state dir>/hub/catalog.json  catalog cache
+<state dir>/hub/marketplaces/<id>.json  one marketplace's cached entries and the commit they were read at
 <data root>/hub/              installed documents and provenance
+<data root>/hub/marketplaces.json  marketplaces the person added
+<data root>/hub/marketplace-defaults.json  built-in marketplaces the person hid
+<data root>/hub/snapshots/<name>/  one installed Claude plugin snapshot per receipt
 <data root>/runs/<id>/mcp-context.json
 ```
 

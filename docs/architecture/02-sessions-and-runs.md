@@ -55,7 +55,7 @@ A session that cannot open ends its run as `failed` and returns `nativeSessionId
   `message.completed`, `message.steered`, `tool.started`, `tool.completed`, `tool.refused`, `retry.started`,
   `retry.ended`, `compaction.started`, `compaction.ended`, `approval.requested`,
   `approval.resolved`, `question.requested`, `question.answered`, `extension.notice`,
-  `reaction.added`, `agent.message`, `todo.updated`, `checkpoint`, `heartbeat`, `artifact.added`, `file.changed`, `usage.updated`,
+  `reaction.added`, `agent.message`, `todo.updated`, `monitor.started`, `monitor.output`, `monitor.parked`, `monitor.resumed`, `monitor.ended`, `checkpoint`, `heartbeat`, `artifact.added`, `file.changed`, `usage.updated`,
   `account.status`, `status.changed`, `failed`, `completed`. Each has a payload schema in
   `runEventPayloadSchemas`.
 - **Stop codes.** `terminalCode` is nullable for legacy records and identifies a recorded outcome independently of `terminalReason`. Structured sessions record `completed`, `user_abort`, `slice_budget`, `compaction_thrash`, `provider_error`, or `failed`; recovery can record `harness_restart`, `stalled` or `owner_gone`. Other shared codes include `terminal_attention`, `terminal_closed` and `parent_stopped`. Interrupted `status.changed` events may carry the code; failure codes map to a stop code. Legacy events without a code remain unknown.
@@ -150,9 +150,10 @@ A session that cannot open ends its run as `failed` and returns `nativeSessionId
   subagent service rechecks profile eligibility before launch. Other calls must be in
   `PLAN_READ_ONLY_TOOLS` (including `get_capabilities` when frozen for the run), be provider tools
   marked `readOnly`, or be explicitly classified by `planModeSafe`. Model-issued `bash` is allowed
-  and runs in the sandbox's read-only scope: no writes except a discarded temp folder, no network,
-  nothing that widens the scope; the gate refuses `outside` requests and `PLAN_BASH_DENIED` commands
-  (PROP-0043). The dynamic plan instruction asks the model to check whether the requested work
+  and runs in the sandbox's locally read-only scope: no writes except a discarded temp folder, and
+  no widening of local write access. Network access, including SSH, is allowed; remote and local
+  service effects are not sandboxed, so the prompt directs research only and no remote changes
+  (ADR-0110). The gate refuses `outside` requests and `PLAN_BASH_DENIED` commands. The dynamic plan instruction asks the model to check whether the requested work
   already exists before designing it, to name the evidence and stop when it does, and says that a
   person's instruction not to plan outranks the mode's output shape. It also
   requires an opening `Goal` or `Summary`, evidence-grounded findings when useful, and task-scaled
@@ -295,12 +296,18 @@ them, one per `run.sessionId`.
 - **Settling.** `runTurn` calls `TurnParams.release` instead of disposing the session. An idle live
   session closes after 30 minutes (`SessionsOptions.liveIdleMs`), on `sessions.close`, or when the
   harness closes.
-- **Follow-ups.** `sessions.followUp { sessionId, text }` starts the next run at once when the
-  session is idle, or queues the text (at most 20) for after the active run. The queue follows the
-  queued-message dispatch rule above: it is sent after a reply that completed or that the person
+- **Follow-ups.** `sessions.followUp { sessionId, text, context? }` starts the next run at once when
+  the session is idle, or queues the text (at most 20) for after the active run. The queue follows
+  the queued-message dispatch rule above: it is sent after a reply that completed or that the person
   stopped, and parked after a failure or any other interruption; a work-slice continuation runs
   first. A follow-up run repeats the last live run's input with its own text and no Bash, images,
   command, continuation or goal. `runs.steer` steers the active run as before.
+- **Follow-up context.** A client may attach a short `context` note to a follow-up (at most 8,000
+  characters; a longer one is refused with `invalid_request`). It is data about that request, not
+  the person's words: the run gets it as a hidden context message before the request (page 04),
+  merged after the session's own preamble rather than replacing it, and it never joins the message
+  text. A queued message keeps the note its sender attached, in queue order, and the note belongs to
+  that one follow-up, so the next follow-up starts from the session's preamble again.
 - **Follow-up after `request_capability`.** When a person chooses Enable, the Harness queues one
   fixed follow-up (`Continue my previous request; <Title> is now enabled.`) on the live session. It
   goes only when the reply that asked completed: if the person stopped it, it failed, or another run
@@ -321,11 +328,30 @@ them, one per `run.sessionId`.
   (`sessions/extensionUi.ts`). A host may ignore it; the answer is the usual `QuestionAnswer`.
 - **Methods.** `sessions.live {}` → `{ sessions: LiveSessionStatus[] }`; `sessions.close { sessionId }`
   → `{ closed, afterRun }` (a busy session closes when its run settles);
-  `sessions.followUp { sessionId, text }` → `{ runId } | { queued }`;
+  `sessions.followUp { sessionId, text, context? }` → `{ runId } | { queued }`;
   `sessions.followUp.clear { sessionId }` → `{ removed }`;
+  `sessions.status { nativeSessionIds, sessionDir? }` → `{ sessions: SessionStatusEntry[] }`, one entry
+  per history id in the order given (`sessions/sessionStatus.ts`); `sessions.pause { sessionId }` →
+  `{ sessionId, runId }` (fails `not_found` for a session that is not open, `run_not_active` for an idle
+  one); `sessions.end { sessionId }` → `{ sessionId, ended, interruptedRunId }`
+  (`sessions/sessionControl.ts`);
   `sessions.remoteControl.*` pairs a phone with the live session (page 15). `LiveSessions.onEnd`
   reports a session closed for good (a request, 30 idle minutes, harness close), not one replaced at
   a pin change.
+
+### Session status and pausing (ADR-0096)
+
+A session list reads one status per conversation: `working`, `waiting_for_approval`,
+`waiting_for_input`, `paused`, `interrupted`, `failed` or `idle`. It is derived from the newest run of
+the history (matched by `RunRecord.nativeSessionId`, indexed since migration 9) and adds no run state
+and no stored field. A run that settled `interrupted` with `terminalCode: user_abort` (or none, for
+records written before stop codes) reads as `paused`; any other stop code reads as `interrupted`. A
+live session is the authority on whether a run is active: a record that still says `running` while its
+live session is idle reads as `idle`. `resumable` repeats `continuationOf(...).resumable`. Pausing is
+`runs.interrupt` reached through the session; it does not stop the session, and the next message
+carries on from the history, which holds the interrupted turn. `continueFrom` is not accepted together
+with `live: true`, so a live terminal or App reply cannot use the structured continuation prompt
+(PAR-003).
 
 ## Invariants
 
@@ -475,8 +501,9 @@ them, one per `run.sessionId`.
   clock (its last event other than a heartbeat; its running tools), and a child quiet for the same
   windows is interrupted with reason `stalled`, so the wait returns and the parent carries on by
   itself. The parent's own rule resumes if no child answers to its watch, or one ignored the stop for
-  five minutes (ADR-0078). An unanswered approval or question is never cut short. The watchdog never
-  restarts work (ADR-0054).
+  five minutes (ADR-0078). A reply whose only running tools are `monitor` or `monitor_wait` is judged
+  by the wait's own deadline plus five minutes instead (`INV-RUN-17`). An unanswered approval or
+  question is never cut short. The watchdog never restarts work (ADR-0054).
 - **INV-RUN-12** A post-compaction checkpoint is a bounded context projection of the active request,
   the validated todo list and applicable plan instructions as of a compaction that happened during
   that run. It is compiled by `prompt/compile.ts` once per compaction and placed, unchanged, directly
@@ -484,6 +511,16 @@ them, one per `run.sessionId`.
   reasoning or changes permissions, stable prompt text, native history or run-event schemas. Its
   in-memory state is cleared when the run settles or the active session branch changes
   (PROP-0033, ADR-0032, ADR-0067).
+
+- **INV-RUN-17** A monitor (ADR-0097, `INV-TOOL-11`) belongs to the run that started it and is killed
+  when that run settles, is interrupted or stalls, and when the harness closes; a live session never
+  carries one into its next run. Pausing for a monitor is a parked tool call: the run stays `running`
+  (no new status), makes no model request while parked, and the wait ends with a monitor, a match, its
+  time limit or the run's end. The run's events say so: `monitor.parked` and `monitor.resumed`,
+  with `monitor.started`, bounded `monitor.output` batches and `monitor.ended`. A monitor's lines reach
+  the model as hidden, untrusted custom messages at turn boundaries and at the end of a reply
+  (the hooks subagent results use), never in the system prompt (`INV-PRM-2`), at most once and never
+  replayed. A run that is already over cannot record `monitor.ended` (`INV-RUN-3`).
 
 ## Data
 

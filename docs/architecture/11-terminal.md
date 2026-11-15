@@ -29,6 +29,7 @@ Screen: transcript above the composer, centred dialogs, full-screen resource bro
 
 ## Contracts
 
+- The person-owned interactive shell requires a host PTY backend. The standalone terminal has no shell pane; `/doctor` and `/tools` report it unavailable and direct the person to a host. This is separate from agent Bash and `!` command mode (ADR-0090).
 - The published executable is `xagent`; `xharness` is not retained as a compatibility alias. With no command, `xagent` starts the interactive terminal. `terminal` remains an explicit alias, and `serve` remains the host-facing RPC path.
 - The composer token totals cover recorded usage for the session across runs and compactions; the cache hit percentage is a separate recent-request diagnostic. The working clock measures the current or last completed run, continuing across compactions and native continuations.
 - `TerminalAssets` is `{ node, cli, piExtension, openTui }`. The command is Bun with
@@ -43,10 +44,10 @@ Screen: transcript above the composer, centred dialogs, full-screen resource bro
   the request. The eligible Full Permission switch is the only standing boundary bypass; remembered
   per-tool grants do not widen it, and command output never triggers approval or replay.
 - The terminal compiles its prompt once (`compile` + `render`) and keeps that pack; each run
-  records a copy (page 04). Switching the conversation to another variant version (`/variant`,
+  records a copy (page 04). Switching the conversation to another variant version (`/variant:`,
   restoring, reverting, or adopting a refinement) restarts the frontend on that version at a turn
   boundary and resumes the same native conversation (`TerminalRelaunch.variantVersion`, ADR-0065).
-- Each turn a person types records a workspace snapshot before the agent acts (page 02); `/refine`
+- Each turn a person types records a workspace snapshot before the agent acts (page 02); `/variant:refine`
   replays the latest one (page 05). The shared compaction checkpoint extension reintroduces the active
   request and its todo list, as of a compaction during the run, right after the summary until the
   run settles (ADR-0067).
@@ -74,7 +75,7 @@ Screen: transcript above the composer, centred dialogs, full-screen resource bro
   cannot run inside the plan's read-only request.
 - The terminal message-delivery contract is Enter to send or queue a follow-up, and
   Cmd/Ctrl/Alt+Enter to steer an active reply. Pending steering, follow-up and deferred plan/Bash
-  inputs are projected above the working line from Pi's queues and the deferred barrier. Native
+  inputs are projected above the working line from Pi's queues and the deferred barrier. The frontend requests the kitty keyboard protocol on supporting terminals; Cmd+Backspace deletes back to the current composer line's start when reported, with Ctrl+U as a fallback. Native
   Follow-up and Steer rows are clickable and open `/follow-up`, which edits, sends the next eligible
   item, or removes a selected message while preserving attached images. A successful reply keeps
   Pi's configured queue behavior. At an explicit user-stop boundary, the terminal sends one
@@ -82,7 +83,7 @@ Screen: transcript above the composer, centred dialogs, full-screen resource bro
   provider failures and non-user interruptions do not dispatch the queue. A queued plan or Bash
   command runs separately after the active reply, and later inputs cannot bypass it through Pi's
   native queues. Modified shortcuts require terminal support.
-- Current standalone source defaults: `~/.xingular-harness/{data,state}`; `npm run dev` uses
+- Current standalone source defaults: `~/.xagent/{data,state}`; `npm run dev` uses
   `~/.xingular-harness-dev/{data,state}`. The standalone development launch uses a file SecretStore
   under its resolved state directory or the `--account-state` one, even when its profile names a
   host backend; it does not use or alter host credentials. `--account-state <dir>` signs in as the
@@ -103,10 +104,22 @@ Screen: transcript above the composer, centred dialogs, full-screen resource bro
   the model unchanged.
   Pi CLI built-ins (llama.cpp, codemode, tool-search and MCP) are not loaded as a terminal-only
   resource path. Harness MCP remains available.
-- An empty conversation shows a centered welcome using `env.productName` (default `Xingular Agent`):
-  the first letter of a multiword name is the orange block mark and its remaining words are letter-spaced
-  in blue. The welcome adds a greeting, tagline and `/help` hint without replacing the composer or
-  status bar. Explicit host product names use the same generic formatting.
+- An empty conversation shows a top-left welcome header: the package's own mascot icon beside the
+  product name (`env.productName`: `Xingular Agent CLI` for the standalone terminal, from
+  `TERMINAL_PRODUCT_NAME` in `core/env.ts`, and `Xingular Agent` when a host sets no name) with its
+  version, the model, thinking
+  level and account, the working folder and branch, and a `/help` hint. It does not replace the
+  composer or status bar. Explicit host product names appear in the same place.
+- Pointer movement does not change terminal selection, focus, tabs or styling. Clicks and wheel
+  scrolling remain available, and mouse-motion reporting stays enabled for drag-to-select text.
+- Update detection (ADR-0099): after start the terminal asks `terminal.update.status`, which compares
+  this version with npm's dist-tag for its channel (`unstable` for `-unstable` versions, else `latest`)
+  and caches the answer for a day in the state directory. A newer version appears after the version in
+  the welcome header with a `/update` hint, or as one notice in a resumed conversation. `/update` checks
+  again, asks, and runs `npm install -g @xingular/harness@<version>` in the terminal's own process;
+  `xagent update [--check]` does the same from a shell. Checks are off with
+  `XINGULAR_HARNESS_NO_UPDATE_CHECK=1`, in CI, and in a source checkout unless
+  `XINGULAR_HARNESS_UPDATE_REGISTRY` names a registry.
 - `/remote-control` (`/rc`) lets a phone or iPad continue this session: a page with the pairing
   link and its QR code, paired devices, and the person's answer to a pair request; `rc` / `rc ●` in
   the status bar while it is on. `xagent --remote-control` (`--rc`) turns it on at start. The
@@ -117,11 +130,12 @@ Screen: transcript above the composer, centred dialogs, full-screen resource bro
   one switches folders by asking the host to restart the frontend there (`TerminalRelaunch.cwd`),
   as a new conversation: Pi keeps one history per working folder.
 - Slash-command aliases share one registry entry: `/session (resume)` opens the full-screen, searchable
-  saved-session page with unnumbered title and metadata rows; `/history (tree)` navigates branches in
+  saved-session page with unnumbered title and metadata rows, a status badge per row and `Ctrl+P` pause and double `Ctrl+E` end keys over `terminal.sessions.*`; `/history (tree)` navigates branches in
   the current session, and `/btw (side)` asks a side
   question through the Harness `SideQuestions` service. It uses the same account/model/effort,
   mirrors the main run's redacted prompt and public evidence, starts a separate tool-free run, and
-  leaves the main conversation untouched. The dock streams, scrolls and copies the complete answer.
+  leaves the main conversation untouched. The dock streams, scrolls and copies the complete answer, and a key (`app.sideQuestion.expand`)
+  toggles it between a short answer window and a full-page height derived from the terminal rows.
   Aliases remain callable and searchable, but help and palette show only the canonical
   entry. `/context` opens the Context page, with Run details and Context usage tabs. Run details
   shows recorded run configuration, available tools and connectors, skills loaded via `skill_load`,
@@ -130,16 +144,19 @@ Screen: transcript above the composer, centred dialogs, full-screen resource bro
   free space; `/context growth` opens measured request history and compaction markers. The page
   reads `terminal.context`, never computes a figure of its own, and says `?` where nothing measured a
   window. `/usage:` and `/usage:analysis` open the usage page's Analysis tab, and `/usage:limit`
-  opens its Limits tab (PROP-0042); `/usage:accounts` opens the All accounts limits tab. These are plugin-owned namespaced routes. All-account refresh reads due providers using their own account credentials without switching the session account. The usage page is a
-  full-screen page with a top tab strip: each window is a label and reset line above a quota-left bar coloured green at
-  50% or more left, amber from 20–49%, and red below 20%. `commands.list`
+  opens its Limits tab (PROP-0042); `/usage:accounts` opens the All accounts limits tab. These are plugin-owned namespaced routes. `/session-meta:` and `/session-meta:list [query]` open the Cases page: saved conversations, newest first, with Enter reading the note and frozen transcript, ctrl+d removing a case, ctrl+r reloading and typing filtering. `/session-meta:save <note>` saves the current conversation, `/session-meta:remove <id>` removes one, and `/session-meta:sweep [focus]` sends the `case-sweep` skill a request to group the cases and propose fixes (page 08). The page and commands use control-key-protected `terminal.cases.*` routes returning the structured case results; model tools retain their text responses. The `session-meta` plugin ships switched off. All-account refresh reads due providers using their own account credentials without switching the session account. The usage page is a
+  full-screen page with a top tab strip. The Limits tab puts each window's label and reset above its
+  quota-left bar; All accounts uses compact single-line windows and brief unavailable-provider statuses.
+  Bars are coloured green at 50% or more left, amber from 20–49%, and red below 20%. `commands.list`
   publishes the effective routes; the browser-safe core catalogue is `commands/registry.ts`. First-class Harness commands are unprefixed and live in that registry,
   independently of plugin command metadata. Every plugin-owned command uses
   `/<owner-prefix>:<command>`; plugin-owned prompt templates use the same owner namespace as
   extension commands. A plugin namespace root is offered only for an explicit default: built-in
   default commands remain supported, and a package's `harness.defaultPrompt` selects its own named
   template for `/<owner-prefix>:`. Standalone prompt templates retain their existing forms, as does
-  `/skill:<name>` (ADR-0061).
+  `/skill:<name>` (ADR-0061). Whichever route reaches them, the transcript shows the command as the
+  person typed it; the template or skill body Pi would expand rides as a hidden `xingular-command`
+  note, so the person's message is never text they did not write (ADR-0089).
 
 The `/plugins` Proposals tab previews the complete stored files and generated manifest before
 confirmation. Accept and reject pass the preview hash through the control-key-protected socket;
@@ -160,13 +177,15 @@ their own terminal components (INV-TUI-8).
   `message_update` replaces an unread one; at most 4,000) and serves them by long poll.
 - **Routes.** `terminal.live.state`, `.events { after, wait?, waitMs? }`, `.run { text, model?,
   effort?, resume? | newHistory?, images?, plan?, goal?, command?, initialBashCommand?,
-  hiddenNotes? }`, `.steer`, `.followUp`, `.followUp.clear`, `.interrupt`, `.close { forget? }`,
+  hiddenNotes? }`, `.steer { text, hidden? }`, `.followUp`, `.followUp.clear`, `.interrupt`,
+  `.close { forget? }`,
   `.rename`, `.pending`, `.pending.wait`, `.approve`, `.answer`, `.answers`. Once a client exists,
   `terminal.pending|pending.wait|approve|answer|answers|interrupt` and remote control's send and
   stop reach it instead of `TerminalController`. Pending decisions include the active reply's
   subagents.
 - **Client.** It keeps the model catalogue, settings, the skills, prompts and themes it lists, and
-  `ModelSelection`. `$name` skills and goal notes go as `hiddenNotes`; a plugin command is sent as its
+  `ModelSelection`. `$name` skills, goal notes and a typed command's expansion go as `hiddenNotes`;
+  a plugin command is sent as its
   `/<prefix>:<name>` text; `/compact`, `/tree` navigation and HTML export are command runs;
   `/new`, `/resume`, fork and import change the file it resumes and close the live session; `/session`
   takes a history file or the session id its runs record. A `!` command is the run's initial Bash.
@@ -198,10 +217,10 @@ their own terminal components (INV-TUI-8).
   settles; `xagent attach [session]` reattaches a new window to it (`prepare { attach: true }`, same
   folder and account). Without a running reply, closing the window ends the session as before.
 - **Daemon version and lifetime.** The lock and `daemon.status` carry the package version. A new
-  window that finds a daemon of another version (or one older than the check) stops it and starts
-  its own when no window and no reply uses it; otherwise it leaves it running, says so, and runs in
-  its own harness. `attach`, `daemon status` and `daemon stop` reach a daemon of any version. The
-  daemon exits after 30 minutes (`DAEMON_IDLE_MS`) with no window, live session, phone pairing or connected client.
+  window also compares the `cli.js` build recorded in the lock; it replaces an idle mismatch and
+  runs in its own harness while a busy mismatch remains with its current clients. `attach`,
+  `daemon status` and `daemon stop` reach a daemon of any version. The daemon exits after 30 minutes
+  (`DAEMON_IDLE_MS`) with no window, live session, phone pairing or connected client.
   The lock is created whole and linked into place (no window ever reads a half-written one) and records
   version, launch hash, data folder, account folder and the `cli.js` build; a lock held by a live process whose
   socket refuses a connection and is more than 30 seconds old is stale (a reused pid).
@@ -249,7 +268,7 @@ their own terminal components (INV-TUI-8).
   through the controller and the run store.
 - **INV-TUI-4** Changes made through the session socket (`plugins.attach|detach|trust|untrust|configure`,
   `plugins.proposals.*`, `accounts.*`, Hub installs, `terminal.browser.*`, `terminal.worktrees.*`,
-  `terminal.annotations.*`, `terminal.sideQuestions.*`, `terminal.remoteControl.*`,
+  `terminal.sideQuestions.*`, `terminal.remoteControl.*`,
   `terminal.variant.*`, `terminal.refine.*`) require the control key the trusted terminal process claimed once
   (`control.claim`). The session's shell can read the session token, so the token alone is never
   enough. A phone paired through `/remote-control` is the one other party that answers decisions;
@@ -269,9 +288,8 @@ their own terminal components (INV-TUI-8).
   terminal (custom components, key handlers, renderers, shortcuts) is unavailable there, as it is
   in a host: extensions get the dialog, notice, status and text-widget subset.
 - **INV-TUI-7** Harness core commands use unprefixed names and are registered independently of
-  feature-plugin command metadata. This includes `/doctor`, `/worktree`, `/trajectory`, `/subagents`
-  and `/agents`; `/history` remains session-branch navigation, and `/mcp` remains a Connections
-  shortcut. Every plugin-owned terminal command, including a plugin-owned prompt template, uses
+  feature-plugin command metadata. This includes `/doctor`, `/worktree`, `/trajectory`, `/subagents`,
+  `/monitors` and `/agents`; `/history` remains session-branch navigation, and `/mcp` opens MCP server management. Every plugin-owned terminal command, including a plugin-owned prompt template, uses
   `/<owner-prefix>:<command>` for required and optional built-ins and Pi packages alike. There are
   no bare plugin command or template aliases. Completions, help, recognition and dispatch use the
   same owner-qualified routes. Prefixes are unique to an owner; a prefix collision or duplicate
@@ -292,6 +310,14 @@ their own terminal components (INV-TUI-8).
   for eligible interactive
   user runs and does not override hard policy denials, read-only or plan mode, unattended work, or
   refinement restrictions.
+- **INV-TUI-9** A command or page action that waits shows what it waits for. A slash command that has
+  not finished after 250 ms shows the working row with a spinner, its label (`Checking for updates…`,
+  `Installing 2.4.0 with npm…`) and the time it has taken; a page shows the label of its pending Harness
+  call at the foot, named by `describeCall` (`src/terminal/tui/busy.ts`). A fast one shows nothing. A
+  command says whether Esc can stop it, and Esc stops one that can: it fires the `AbortSignal` that
+  `host.withStatus` gave its work, and a long-running child process (the `/update` install) ends with
+  it. Quitting stops a waiting command too. A message typed meanwhile is answered with what is running
+  and whether it can be cancelled, never dropped.
 
 ## Source map
 
@@ -333,16 +359,17 @@ on close. No command text is sent to the conversation model. See [Doctor](../doc
 
 ## Resource browser (PROP-0013)
 
-`/harness` owns broad navigation for Foundation, Variant, Skills, Plugins, Connections, Tools and
-Library. `/skills`, `/connections` (`/mcp`), `/tools` and `/components` are shortcuts into that
-browser. `/plugins` opens the focused local plugin manager (Plugins, Trust and Packages tabs);
+`/harness` owns broad navigation for Foundation, Variant, Prompt, Plugins, Skills, MCPs and
+Tools. `/prompt`, `/skills`, `/mcp` and `/tools` are shortcuts into that browser. Prompt includes
+reusable prompts and rules; Skills includes reusable skills. The `/components` command is removed. `/plugins` opens the focused local plugin manager (Discover, Installed, Marketplaces, Errors and Stats tabs; Installed
+lists what needs attention, then the person's own plugins, then the built-in ones);
 `/marketplace` opens Marketplace discovery and Installed receipts, with `/hub` retained as an alias.
 The `hub.*` method names remain compatible. Marketplace Catalog shows Community entries across
 supported types; Installed retains receipts from every channel with its channel visible and offers a
 route to the matching local manager.
 Registry/document entries offer bounded payload Preview; Pi packages do not. Current
 availability in `/harness` comes from the live resource loader and active tool registry,
-independently of saved configuration and the latest variant head. Connections also lists
+independently of saved configuration and the latest variant head. MCPs also lists
 release-owned plugin connections, including when disabled, as plugin-owned resources; their scoped
 switch and settings are managed through the owning plugin rather than saved-connection actions.
 Their displayed attachment state does not claim a live connection or change a run's frozen capability set.
@@ -371,14 +398,17 @@ the focused list or action list. Account actions retain their Session, Account, 
 groups; pool actions remain grouped under Manage and Remove. See the
 [terminal guide](../terminal-tui.md#blocks-and-pages) for layout and interaction.
 
-`/settings` is a full-screen page with category tabs, search, settings list and a device-local Browser
-tab. It selects the isolated browser or Brave profile; selecting Brave requires explicit confirmation.
-The tab also shows bridge status, pairing instructions and `allowPrivate`. Brave pairing is explicit,
-site access is granted separately in the extension popup, and the in-page badge provides Pause and
-Stop. Brave exposes normal tabs only, never Incognito; the extension does not request history or
-cookie permissions or export cookies. A disconnect refuses calls without switching backends.
-Enabling private address access requires confirmation and allows both agent browsing and annotation
-capture to reach localhost and private networks. It is off by default.
+`/settings` is a full-screen page with category tabs, search and a settings list. Context includes the
+shared compaction guard setting: four context-compaction events per reply by default, with failed
+attempts counted; zero removes only this threshold. It is shared with the App and separate from Pi's
+Auto compaction option. The Browser tab selects the isolated browser or Brave profile; selecting
+Brave requires explicit confirmation. It also shows bridge status, pairing instructions and
+`allowPrivate`. Brave pairing is explicit, site access is granted separately in the extension popup,
+and the in-page badge provides Pause and Stop. Brave exposes normal tabs only, never Incognito; the
+extension does not request history or cookie permissions or export cookies. A disconnect refuses
+calls without switching backends. Enabling private address access requires confirmation and allows
+both agent browsing and annotation capture to reach localhost and private networks. It is off by
+default.
 
 ## Worktrees command (PROP-0016)
 
@@ -411,14 +441,15 @@ cells. Below 60 terminal columns, the dock uses a compact hint. Multi-select cho
 when selected and `○` when unselected, matching checklist glyphs; single-choice options remain
 numbered.
 
-The dock body has bounded height and vertical scrolling; question tabs and answer/action controls
+The dock body fits its measured content up to a bounded height and remeasures when the content or
+terminal size changes; longer questions scroll vertically. Question tabs and answer/action controls
 stay outside that scrolling region. PageUp/PageDown scroll the body and Ctrl+Home/End jump to its
 beginning/end while the dock is active, rather than scrolling the transcript. Focused choices and
 note fields are brought into view. Ordinary arrows retain question/choice navigation; Shift+arrows
 pan the sketch horizontally or vertically.
 
 When a question sets `uiSketch: true`, one shared border-only monospace preview below the choices
-shows the hovered or focused choice's ASCII wireframe, with no visible caption or extra left rule.
+shows the keyboard-focused choice's ASCII wireframe, with no visible caption or extra left rule.
 Sketch source supports up to 80 columns by 24 lines (page 02) and remains literal ASCII in
 persistence. The terminal projects every valid sketch onto a fixed 80-column content canvas, padding
 short rows and extending standalone hyphen dividers to that width. The outer preview frame stays
@@ -445,37 +476,21 @@ contract is unchanged. See [PROP-0025](proposals/PROP-0025-contextual-question-w
 PTY verification is retained in `docs/evidence/terminal-wireframe-normalization/`; it establishes
 cell topology for bounded fixtures, not every emulator/font or live-model sketch quality.
 
-## Web annotations commands (PROP-0017, PROP-0018, PROP-0048)
+## Annotate live command (ADR-0106)
 
-`/annotate:` opens the annotate page, a full-screen page with two tabs. `/annotate:notes` opens it on
-**All annotations**: every annotation in the data root, with search, and reveal, edit, resolve or
-reopen, share with this session or stop sharing, and delete. An annotation is private until shared;
-this session's agent then reads it with `page_notes_list` and `page_notes_read`.
+`/annotate: [what to change]` is the one annotation command, and it is an ordinary message. It
+starts no page and adds nothing above the composer: the terminal switches Annotate live on everywhere when it is off (the
+person typing the command is the choice, and the terminal says so), then sends the person's words through the same
+submission path as any message (`host.run`), so the run has the selected model and effort, account, history, workspace, variant, tool set,
+permissions and mode of any other message, and a model or effort change needs no special handling. The message asks the same agent to
+load the `annotate-live` skill; the agent opens the live session with `annotate_live_open`, runs the one-shot monitor, and works one batch at a time.
+The agent injects the toolbar script into the project's entry file (it asks only when several candidates or none are found), tells the person which dev page to open, and `annotate_live_open` waits for that page to connect. With one connected page it connects without asking; with several it asks once in a chat table with a sanitized address (ADR-0108). This is conversation text, not a new terminal surface.
 
-The **Annotate** tab is the panel beside the window being inspected.
+The toolbar in the page is the only interface (`annotations/pageScript.ts`, [13](13-world-tools.md#annotate-live-adr-0106)). `/annotate:notes`, `/annotate:submit` and
+`/annotate:clear`, the full-screen Annotate and All annotations page, and the `terminal.annotations.*` routes are gone (ADR-0106). The
+page-bridge target, and the page-queue and review state, are the live service's (`annotations/live/`).
 
-- **Ways to start it:**
-  - `/annotate: [url]`: the capture browser (its own window and profile, separate from the agent's
-    browser). With no address, the page returns to the window that is still open, with its URL and
-    the inspector on, and asks for one in its own inline field only when no window is open.
-  - `/annotate: --app [port | address] [name]`: an app's own windows over its DevTools port. With no
-    port, the page lists the apps answering on one (`annotations.capture.discover`).
-  - `/annotate: --bridge [name]`: app windows that load the page bridge script, which the page shows.
-- **The inspector** (`i`) outlines components on hover. A click or a text drag opens a popover in
-  the page with **Annotate** and **Annotate & send**. Every annotation is shared with this session
-  at once.
-- **Groups:** Unsent (n) and Sent, for this session.
-- **Other keys:** `s` sends every unsent annotation as one run of this session, confirming the
-  page-origin ones once first; `o` types a page address; `a` lists apps with a DevTools port, with
-  *Start an app with a DevTools port*, *Type a DevTools port*, *Use the page bridge*; `t` picks a
-  window; `Tab` switches tab. A key pressed while the page is busy gets a notice, never nothing.
-- **Commands:** `/annotate:submit <request>` sends the unsent annotations with the request after
-  them; `/annotate:clear` resolves the unsent ones and stops sharing them.
-- **Routes:** `terminal.annotations.target|attach|windows|selectWindow|inspect|stopInspect|next|confirm|confirmAll|send|clear|discover|launch`
-  act only on this terminal's session and need the control key.
-
-A page that opens a dialog as it starts gets it above itself: `PageOverlay` starts its page when the
-host reports the overlay mounted.
+Stopping or interrupting the run ends the live session; queued and unreviewed work stays in the journal for the next `/annotate:`.
 
 ## Todo list (PROP-0006, PROP-0045, PAR-001)
 
@@ -493,21 +508,28 @@ release.
 
 Terminal tool-gate and work-slice refusals are relayed as `tool.refused` events with a code and reason; the original refusal text remains the tool response. Interrupted terminal runs record stop codes for work-slice limits, user abort, stalls and terminal closure.
 
-Terminal replies carry the same work-slice guard as structured runs, with no budget by default
-(ADR-0081): no tool-call, time or token limit. When a limit is set (below), the guard refuses the
-next call and asks the model to stop and report where it is. An ordinary terminal reply settles as it ends (INV-RUN-15, ADR-0075): the terminal
-never sends it back and never marks it unfinished from the todo list. A `/goal` is the only layer
-that continues a reply; a goal that stops blocked, paused or at a limit sends a harness-written
+Terminal replies carry the same work-slice guard as structured runs. Work-slice budgets have no
+default cap (ADR-0081): no tool-call, time or token limit. Separately, the compaction guard defaults
+to four context-compaction events per reply, including failed attempts. It reads the shared
+`work-slice-settings.json` preference; `0` disables only this threshold. Per-run or launch
+`maxCompactions` overrides the saved default. The resolved policy stays pinned for a reply and its
+automatic continuation, so changes take effect on a later user reply. When the compaction limit or a
+work-slice budget is reached, the guard refuses the next tool call and asks the model to stop and
+report where it is. A `compaction-thrash` handoff is not auto-continued, including during a goal.
+An ordinary terminal reply settles as it ends (INV-RUN-15, ADR-0075): the terminal never sends it
+back and never marks it unfinished from the todo list. A `/goal` is the only layer that continues
+an ordinary reply; a goal that stops blocked, paused or at a limit sends a harness-written
 `checkpoint` and the `needs_person` or `unfinished` code, which the controller records on the active
-run, so an App reading the same session sees the handoff. No model judges an ordinary reply. A reply that
-reaches a budget someone set, after doing work, continues in place as its next slice (ADR-0070): a
-`xingular-slice-continue` message in the same run, a checkpoint and a notice per boundary, up to
-`maxSlices` (8 by default). A fruitless, blocked, failed, aborted or plan slice, or one whose todo items are all
-done, is not continued; the reply then settles `interrupted` with terminal reason `slice_complete`
-so the person or a host can continue it. A checkpoint card in the transcript is not built yet
-(PAR-004). Start the terminal with key=value pairs such as `XINGULAR_WORK_SLICE=maxToolCalls=15,maxSlices=3`
-to give replies a budget; `off` also disables the compaction guard. Neither is persisted, so the
-next launch without it restores the default of no budget.
+run, so an App reading the same session sees the handoff. No model judges an ordinary reply. A reply
+that reaches a configured work-slice budget, after doing work, continues in place as its next slice
+(ADR-0070): a `xingular-slice-continue` message in the same run, a checkpoint and a notice per
+boundary, up to `maxSlices` (8 by default). A fruitless, blocked, failed, aborted or plan slice, or
+one whose todo items are all done, is not continued; the reply then settles `interrupted` with
+terminal reason `slice_complete` so the person or a host can continue it. A checkpoint card in the
+transcript is not built yet (PAR-023). Start the terminal with key=value pairs such as
+`XINGULAR_WORK_SLICE=maxToolCalls=15,maxSlices=3` to give replies a budget or
+`XINGULAR_WORK_SLICE=maxCompactions=6` to override the compaction default; `off` disables the whole
+guard. Launch environment settings are not persisted.
 
 ## `/goal` (ADR-0072, INV-RUN-16)
 
@@ -526,6 +548,11 @@ it, as `paused`: nothing resumes by itself. The model gets `get_goal` and `updat
 goal exists (INV-TOOL-9). The goal loop runs before slice continuation; a goal's slices continue even
 when every todo item is done. `/goal` is a `session`
 command that uses `sessions.run` with `goal` (page 10); in plan mode the loop stays silent.
+
+The person's message is the objective they wrote, never the harness's goal prompt (ADR-0089). The
+provenance line and Codex's continuation rules are a hidden `xingular-goal` note, which the server
+builds and both runtimes send; an edit or resume into a running reply is a hidden steer, so it does
+not appear as their message either.
 
 ## Liveness and a reply that stops working (INV-RUN-14, ADR-0054)
 
@@ -565,7 +592,7 @@ controls to steer or stop children.
 
 The live rows sit under the status line, after one blank row, with no heading. Each row reads, in
 order: the status mark (`○` queued, a running row that shows the working spinner's frame in the profile's colour (warning for a copy of the parent), `●` waiting in the accent,
-`✓` done, `✕` failed, `!` stopped), the profile name in its colour (`subagent`, muted, for a copy
+`✓` done, `✗` failed, `!` stopped), the profile name in its colour (`subagent`, muted, for a copy
 of the parent), the title the parent gave the child (PROP-0030), and `n of m tasks` when the child
 keeps a todo list. Active rows come first, at most three, then `+N more · /subagents`; a narrow
 terminal cuts the title first. `/subagents` opens the searchable full roster, with a colored

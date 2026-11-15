@@ -18,8 +18,10 @@ export interface ApprovalInput {
   screenshotRef?: string
   /** A tool the user may choose to always allow for this session. */
   rememberable?: boolean
-  /** `switch`: only the "always approve" switch may grant it. `none`: a person always decides. */
-  standing?: 'full' | 'switch' | 'none'
+  /** Explicitly permits saving the cross-project filesystem boundary grant. */
+  rememberOutside?: boolean
+  /** `workspace` allows the explicit workspace grant; `switch` allows only Full Permission. */
+  standing?: 'full' | 'switch' | 'workspace' | 'none'
   /** How long to wait for a decision before the request counts as denied. */
   timeoutMs?: number
 }
@@ -36,6 +38,7 @@ export interface QuestionDialog {
 
 export interface QuestionInput {
   requestId?: string
+  kind?: 'question' | 'capability'
   userOnly?: boolean
   dialog?: QuestionDialog
   summary?: string
@@ -87,7 +90,7 @@ export interface ActiveRun {
   emit(type: RunEventType, payload: unknown, native?: unknown): void
   onInterrupt(handler: () => Promise<void> | void): void
   /** Hands a message to the model after its current step; the session registers how. */
-  onSteer(handler: (text: string) => Promise<void> | void): void
+  onSteer(handler: (text: string, options?: SteerOptions) => Promise<void> | void): void
   /** Resolves when the user decides; only the approval with this exact id can be resolved by it. */
   requestApproval(input: ApprovalInput): Promise<ApprovalDecision>
   /** Asks the user a question and resolves with their answer. */
@@ -110,7 +113,7 @@ export type RunListener = (event: RunEvent, run: RunRecord | null) => void
 export interface RegistryOptions {
   root: () => string
   /** Why this approval can be granted without asking, if it can. */
-  automatic?: (run: RunRecord, target: string, operation: ApprovalInput['operation'], standing: 'full' | 'switch') => Promise<AutomaticReason | null>
+  automatic?: (run: RunRecord, target: string, operation: ApprovalInput['operation'], standing: 'full' | 'switch' | 'workspace') => Promise<AutomaticReason | null>
   /** Called when a run stops being live, whatever its outcome. */
   ended?: (runId: string, sessionId: string) => void
   /** Removes secrets from an event before it is stored or shown. */
@@ -120,7 +123,13 @@ export interface RegistryOptions {
 /** Why an interrupt stops a run; a person's interrupt is `user_abort`. */
 export interface InterruptStop { reason?: string; code: RunStopCode }
 
-type LiveRun = ActiveRun & { interrupt: (stop?: InterruptStop) => Promise<void>; steer: (text: string) => Promise<void> }
+/**
+ * How a steer is delivered. A hidden steer is the harness's own text for the model: it is saved as a
+ * hidden message, not as the person's message, and it emits no `message.steered` (ADR-0089).
+ */
+export interface SteerOptions { hidden?: boolean }
+
+type LiveRun = ActiveRun & { interrupt: (stop?: InterruptStop) => Promise<void>; steer: (text: string, options?: SteerOptions) => Promise<void> }
 
 export class RunRegistry {
   private readonly runs = new Map<string, LiveRun>()
@@ -173,7 +182,7 @@ export class RunRegistry {
     let finished = false
     let finishing = false
     const interruptHandlers: Array<() => Promise<void> | void> = []
-    let steerHandler: ((text: string) => Promise<void> | void) | null = null
+    let steerHandler: ((text: string, options?: SteerOptions) => Promise<void> | void) | null = null
     const waitingStatus = (): string =>
       [...this.approvals.values()].some((request) => request.runId === runId) ? 'waiting_for_approval' : [...this.questions.values()].some((request) => request.runId === runId) ? 'waiting_for_input' : 'running'
 
@@ -219,9 +228,9 @@ export class RunRegistry {
       onSteer: (handler) => {
         steerHandler = handler
       },
-      steer: async (text) => {
+      steer: async (text, options) => {
         if (finished || !steerHandler) throw new HarnessError('run_not_active', 'This run is not accepting messages.')
-        await steerHandler(text)
+        await steerHandler(text, options)
       },
       requestApproval: async (input) => {
         const { requestId, standing = 'full', timeoutMs, ...payload } = input
@@ -366,10 +375,10 @@ export class RunRegistry {
   }
 
   /** Hands a message to a live run's model after its current step. Throws `run_not_active` when the run cannot take it. */
-  async steer(runId: string, text: string): Promise<void> {
+  async steer(runId: string, text: string, options?: SteerOptions): Promise<void> {
     const run = this.runs.get(runId)
     if (!run) throw new HarnessError('run_not_active', 'This run is not active.')
-    await run.steer(text)
+    await run.steer(text, options)
   }
 
   async interrupt(runId: string, stop?: InterruptStop): Promise<void> {

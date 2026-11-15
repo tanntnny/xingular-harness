@@ -14,7 +14,7 @@ import { packageManifest } from './manifest'
  * `hook` is a package's hooks file, which the harness runs itself; Pi never loads it.
  * `agent` is a subagent profile a package brings; the harness reads it, Pi never does.
  */
-export type FoundKind = 'extension' | 'skill' | 'prompt' | 'theme' | 'context' | 'hook' | 'agent'
+export type FoundKind = 'extension' | 'skill' | 'prompt' | 'theme' | 'context' | 'hook' | 'agent' | 'diagnostic'
 
 /** Where a found item comes from. `builtin` is one of the Pi command's own extensions. */
 export type FoundOrigin = 'shared' | 'package' | 'project' | 'home' | 'builtin'
@@ -32,6 +32,8 @@ export interface Found {
   source: string | null
   /** Left on in Pi's settings. An item switched off there is found but never loaded. */
   enabled: boolean
+  /** Inert package compatibility information, never loaded into a session. */
+  diagnostic?: string
 }
 
 export interface ResolveInput {
@@ -91,6 +93,38 @@ const MAX_MANIFEST_SKILLS = 100
  * The skills a package's foreign manifest declares: a folder with a `SKILL.md`, a folder of skill
  * folders, or a `SKILL.md` file. Paths are already relative and inside the package.
  */
+function safePackagePath(root: string, path: string): boolean {
+  if (path === '.') return true
+  let current = root
+  try {
+    for (const part of path.split('/')) {
+      current = join(current, part)
+      if (lstatSync(current).isSymbolicLink()) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function markdownFiles(root: string, paths: readonly string[], directories: boolean, nested = false): string[] {
+  const result = new Set<string>()
+  const visit = (path: string, depth: number): void => {
+    if (result.size >= MAX_PACKAGE_PROFILES) return
+    let stat
+    try { stat = lstatSync(path) } catch { return }
+    if (stat.isFile() && path.endsWith('.md')) result.add(path)
+    else if (directories && stat.isDirectory() && depth <= (nested ? 8 : 0)) {
+      for (const name of readdirSync(path).sort()) {
+        if (!name.startsWith('.')) visit(join(path, name), depth + 1)
+        if (result.size >= MAX_PACKAGE_PROFILES) break
+      }
+    }
+  }
+  for (const relative of paths) if (safePackagePath(root, relative)) visit(join(root, relative), 0)
+  return [...result]
+}
+
 function declaredSkillFiles(root: string, declared: readonly string[]): string[] {
   const found = new Set<string>()
   const visit = (path: string, depth: number): void => {
@@ -118,7 +152,7 @@ function declaredSkillFiles(root: string, declared: readonly string[]): string[]
     }
     for (const name of readdirSync(path).sort()) visit(join(path, name), depth + 1)
   }
-  for (const path of declared) visit(join(root, path), 0)
+  for (const path of declared) if (safePackagePath(root, path)) visit(join(root, path), 0)
   return [...found]
 }
 
@@ -137,19 +171,27 @@ function origin(path: string, metadata: Metadata): FoundOrigin {
   return metadata.baseDir && inside(metadata.baseDir, join(process.env.HOME || homedir(), '.agents')) ? 'home' : 'shared'
 }
 
+let scriptSuppressionDepth = 0
+let priorIgnoreScripts: string | undefined
+
 /**
  * Runs an install with the package manager's install scripts switched off, so fetching a
  * package runs none of its code. A package that builds itself on install then fails to load,
  * and says so; that is the price of installing being safe to do before trust.
  */
 export async function withoutInstallScripts<T>(action: () => Promise<T>): Promise<T> {
-  const before = process.env.npm_config_ignore_scripts
-  process.env.npm_config_ignore_scripts = 'true'
+  if (scriptSuppressionDepth++ === 0) {
+    priorIgnoreScripts = process.env.npm_config_ignore_scripts
+    process.env.npm_config_ignore_scripts = 'true'
+  }
   try {
     return await action()
   } finally {
-    if (before === undefined) delete process.env.npm_config_ignore_scripts
-    else process.env.npm_config_ignore_scripts = before
+    if (--scriptSuppressionDepth === 0) {
+      if (priorIgnoreScripts === undefined) delete process.env.npm_config_ignore_scripts
+      else process.env.npm_config_ignore_scripts = priorIgnoreScripts
+      priorIgnoreScripts = undefined
+    }
   }
 }
 
@@ -202,8 +244,10 @@ export const piResolver: Resolver = async ({ cwd, agentDir, install, packages })
   // A foreign manifest's skills are text, so a project's package may bring them too.
   const skillRoots = new Map<string, { source: string; project: boolean }>()
   const filtered = new Set<string>()
+  const filteredPrompts = new Set<string>()
   for (const entry of [...(settings.getGlobalSettings().packages ?? []), ...(settings.getProjectSettings().packages ?? [])]) {
     if (entry && typeof entry === 'object' && Array.isArray(entry.skills)) filtered.add(entry.source)
+    if (entry && typeof entry === 'object' && Array.isArray(entry.prompts)) filteredPrompts.add(entry.source)
   }
   for (const configured of manager().listConfiguredPackages()) {
     if (!configured.installedPath) continue
@@ -216,12 +260,34 @@ export const piResolver: Resolver = async ({ cwd, agentDir, install, packages })
   }
   for (const [root, source] of roots) {
     const manifest = packageManifest(root)
-    for (const path of packageProfiles(root, manifest.agents)) found.push({ kind: 'agent', path, origin: 'package', project: false, packageRoot: root, source, enabled: true })
+    const profiles = manifest.claude && manifest.agents === 'agents'
+      ? markdownFiles(root, manifest.claude.agents ?? ['agents'], true, true).filter((path) => {
+        try {
+          const front = frontmatter.parse(readFileSync(path, 'utf8'))?.front
+          return typeof front?.name === 'string' && !!front.name.trim() && typeof front.description === 'string' && !!front.description.trim()
+        } catch { return false }
+      })
+      : packageProfiles(root, manifest.agents)
+    for (const path of profiles) found.push({ kind: 'agent', path, origin: 'package', project: false, packageRoot: root, source, enabled: true })
     const hooks = manifest.hooks
     if (!hooks || !existsSync(join(root, hooks))) continue
     found.push({ kind: 'hook', path: join(root, hooks), origin: 'package', project: false, packageRoot: root, source, enabled: true })
     // Pi takes a folder with none of its own resources to be an extension itself. A package that
     // only brings hooks is not one, and must not be handed to Pi as code to load.
+    const fallback = found.findIndex((item) => item.kind === 'extension' && item.path === root)
+    if (fallback !== -1) found.splice(fallback, 1)
+  }
+  // Claude commands are prompt templates, subject to the same package switch and Pi filters.
+  for (const [root, meta] of skillRoots) {
+    const manifest = packageManifest(root)
+    if (!manifest.claude) continue
+    if (!filteredPrompts.has(meta.source)) {
+      for (const path of markdownFiles(root, manifest.claude.commands, true)) {
+        if (!found.some((item) => item.kind === 'prompt' && item.path === path)) found.push({ kind: 'prompt', path, origin: 'package', project: meta.project, packageRoot: root, source: meta.source, enabled: true })
+      }
+    }
+    if (manifest.claude.warnings.length) found.push({ kind: 'diagnostic', path: join(root, '.claude-plugin/plugin.json'), origin: 'package', project: meta.project, packageRoot: root, source: meta.source, enabled: false, diagnostic: `Claude compatibility: ${manifest.claude.warnings.join('; ')}. These components are not loaded.` })
+    // A Claude-layout directory is data, not Pi's fallback extension.
     const fallback = found.findIndex((item) => item.kind === 'extension' && item.path === root)
     if (fallback !== -1) found.splice(fallback, 1)
   }
@@ -234,6 +300,15 @@ export const piResolver: Resolver = async ({ cwd, agentDir, install, packages })
       if (found.some((item) => item.kind === 'skill' && item.path === path)) continue
       found.push({ kind: 'skill', path, origin: 'package', project: meta.project, packageRoot: root, source: meta.source, enabled: true })
       added = true
+    }
+    // A skill bundle lists its skills; Pi also found the conventional folder, whose other skills are not part of it.
+    const manifest = packageManifest(root)
+    if (manifest.exclusiveSkills) {
+      const allowed = new Set(declaredSkillFiles(root, manifest.skills))
+      for (let index = found.length - 1; index >= 0; index -= 1) {
+        const item = found[index]!
+        if (item.kind === 'skill' && item.packageRoot === root && !allowed.has(item.path)) found.splice(index, 1)
+      }
     }
     if (!added) continue
     // The package has resources of its own, so it is not itself an extension.

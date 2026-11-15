@@ -155,6 +155,16 @@ export function refineCall(ctx: VariantControlContext, call: string, params: Rec
       const id = own(textParam(params, 'id'))
       return refine.adopt(id, { label: typeof params.label === 'string' && params.label ? params.label : null, tag: typeof params.tag === 'string' && params.tag.trim() ? params.tag.trim() : null })
     }
+    case 'library':
+      return ctx.scope ? refine.library(ctx.scope) : []
+    case 'recoverLegacy': {
+      const scope = writableScope(ctx)
+      return refine.recoverLegacy(scope, textParam(params, 'area'), textParam(params, 'task'))
+    }
+    case 'libraryEntry': {
+      const scope = writableScope(ctx)
+      return refine.libraryEntry(scope, textParam(params, 'area'), textParam(params, 'task'), params.archive === true)
+    }
     default:
       throw new HarnessError('unknown_method', `Unknown call ${call}.`)
   }

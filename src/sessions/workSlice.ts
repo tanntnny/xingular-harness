@@ -16,6 +16,8 @@ export interface WorkSliceInput {
   maxMinutes?: number
   /** New tokens in one reply (new input + cache writes + output); 0 disables this limit, and no limit is the default. */
   maxNewTokens?: number
+  /** Context-compaction events in one reply; failed attempts count and 0 disables only this guard. */
+  maxCompactions?: number
   /** Slices one task may use before it is handed back to the person; 0 disables the cap. */
   maxSlices?: number
   /** Start the next slice from the checkpoint without asking. */
@@ -27,22 +29,23 @@ export interface SlicePolicy {
   maxToolCalls: number
   maxMinutes: number
   maxNewTokens: number
+  maxCompactions: number
   maxSlices: number
   continue: boolean
 }
 
 /**
- * The foundation defaults: no budget (ADR-0081). A reply is not cut at a number of tool calls, a
- * length of time or a number of tokens, and nothing is continued as a "next slice"; it ends when the
- * work is done, a person's decision is needed, or the person interrupts. The limits stay available
- * to a caller that asks for one (`workSlice`, `XINGULAR_WORK_SLICE`), and the three-compaction guard
- * is not a budget and stays on.
+ * The foundation defaults: no work-slice budget (ADR-0081). Replies have no tool-call, time or
+ * token cap by default; the separate compaction guard allows four context-compaction events.
  */
+export const DEFAULT_MAX_COMPACTIONS = 4
+
 export const DEFAULT_SLICE_POLICY: SlicePolicy = {
   enabled: true,
   maxToolCalls: 0,
   maxMinutes: 0,
   maxNewTokens: 0,
+  maxCompactions: DEFAULT_MAX_COMPACTIONS,
   // Inert while no limit ends a slice; a caller that sets one gets the same continuation as before.
   maxSlices: 8,
   continue: true
@@ -52,6 +55,7 @@ const LIMITS: Record<Exclude<keyof SlicePolicy, 'enabled' | 'continue'>, { min: 
   maxToolCalls: { min: 1, max: 2_000 },
   maxMinutes: { min: 1, max: 480 },
   maxNewTokens: { min: 1_000, max: 5_000_000 },
+  maxCompactions: { min: 1, max: Number.MAX_SAFE_INTEGER },
   maxSlices: { min: 1, max: 100 }
 }
 
@@ -73,16 +77,17 @@ function launchPolicy(text: string): Record<string, unknown> {
  * off for every run in this process; nothing is persisted, so restarting without it restores the
  * defaults.
  */
-export function parseWorkSlice(input: unknown): SlicePolicy {
+export function parseWorkSlice(input: unknown, defaults: Pick<SlicePolicy, 'maxCompactions'> = { maxCompactions: DEFAULT_MAX_COMPACTIONS }): SlicePolicy {
+  const base = { ...DEFAULT_SLICE_POLICY, ...defaults }
   if (input === undefined || input === null) {
     const launch = process.env.XINGULAR_WORK_SLICE?.trim()
-    if (launch === undefined || launch === '') return { ...DEFAULT_SLICE_POLICY }
-    if (['off', '0', 'false'].includes(launch.toLowerCase())) return { ...DEFAULT_SLICE_POLICY, enabled: false }
-    return parseWorkSlice(launchPolicy(launch))
+    if (launch === undefined || launch === '') return { ...base }
+    if (['off', '0', 'false'].includes(launch.toLowerCase())) return { ...base, enabled: false }
+    return parseWorkSlice(launchPolicy(launch), defaults)
   }
   if (typeof input !== 'object' || Array.isArray(input)) throw new WorkSliceError('workSlice must be an object.')
   const record = input as Record<string, unknown>
-  const policy: SlicePolicy = { ...DEFAULT_SLICE_POLICY }
+  const policy: SlicePolicy = { ...base }
   for (const key of Object.keys(record)) {
     if (key === 'enabled') {
       if (typeof record.enabled !== 'boolean') throw new WorkSliceError('workSlice.enabled must be true or false.')
@@ -97,7 +102,7 @@ export function parseWorkSlice(input: unknown): SlicePolicy {
     const limits = LIMITS[key as keyof typeof LIMITS]
     if (!limits) throw new WorkSliceError(`workSlice has no field ${key}.`)
     const value = record[key]
-    if (typeof value !== 'number' || !Number.isInteger(value)) throw new WorkSliceError(`workSlice.${key} must be a whole number.`)
+    if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new WorkSliceError(`workSlice.${key} must be a safe whole number.`)
     // 0 switches one limit off, as the settings page says.
     if (value === 0) {
       policy[key as keyof typeof LIMITS] = 0
@@ -171,10 +176,16 @@ const clip = (value: string, limit: number): string => (value.length <= limit ? 
 
 // The harness writes the handoff itself from the reply's files, checks and todo list (ADR-0069), so
 // the model is only asked to stop and say where it is.
-function handoffRequest(limit: string, state: SliceState): string {
+function handoffRequest(limit: string, state: SliceState, kind: 'work-slice' | 'compaction' = 'work-slice'): string {
+  const boundary = kind === 'compaction'
+    ? `This reply reached its compaction guard (${limit}; step ${state.steps}). `
+    : `This reply reached its work-slice limit (${limit}; step ${state.steps}). `
+  const continuation = kind === 'compaction'
+    ? 'The Harness records a checkpoint from this reply\'s evidence; the person decides whether to continue later.'
+    : 'The Harness records a checkpoint from this reply\'s evidence. If the work-slice policy continues automatically, the next slice starts from it; otherwise the person can choose what to do.'
   return clip(
-    `This reply reached its work-slice limit (${limit}; step ${state.steps}). Stop using tools and write a short report: what is done or found, what is left, and the single next step. ` +
-    'The Harness records a checkpoint from this reply\'s evidence, and the next slice continues from it. Do not call other tools.',
+    `${boundary}Stop using tools and write a short report: what is done or found, what is left, and the single next step. ` +
+    `${continuation} Do not call other tools.`,
     600
   )
 }
@@ -196,13 +207,17 @@ export interface WorkSliceGuardOptions {
   state: SliceState
   /** Called when a triggering call terminates the reply; the runner ends it. */
   onEnd?: (end: SliceEnd, limit: string) => void
+  /** Reloads shared defaults before the next user reply in a long-lived terminal process. */
+  refreshPolicy?: () => Promise<void> | void
+  /** Keeps inherited compaction events on the first user message of an automatic continuation. */
+  preserveCompactionsOnStart?: boolean
   onRefuse?: (event: ToolCall, reason: string) => void
 }
 
 /**
  * Bounds one reply. A call past the budget is refused with one wrap-up request, and an ended reply
- * lets only a handoff call through. Three compactions in one reply end it too. Every other call is
- * allowed, however often it is made.
+ * lets only a handoff call through. The configurable compaction limit also ends a reply on its next
+ * tool call. Every other call is allowed, however often it is made.
  */
 export function workSliceGuard(options: WorkSliceGuardOptions): (pi: GuardApi) => void {
   const { policy, state } = options
@@ -212,7 +227,7 @@ export function workSliceGuard(options: WorkSliceGuardOptions): (pi: GuardApi) =
     state.endedByLimit = limit
     options.onEnd?.(kind, limit)
     const reason = kind === 'compaction-thrash'
-      ? handoffRequest('three context compactions in one reply', state)
+      ? handoffRequest(`${limit} in one reply`, state, 'compaction')
       : handoffRequest(limit, state)
     return { block: true, terminate: true, reason }
   }
@@ -221,9 +236,17 @@ export function workSliceGuard(options: WorkSliceGuardOptions): (pi: GuardApi) =
     // Pi emits agent_start again for every continuation (a slice continuation, delivered subagent
     // results, a plan repair), and those belong to the same reply and the same budget. Only a
     // person's message starts a new slice.
+    let firstUserStart = true
     pi.on('before_agent_start', (event) => {
       if (event.messageType !== undefined && event.messageType !== 'user') return
-      resetSliceState(state)
+      const inheritedCompactions = firstUserStart && options.preserveCompactionsOnStart ? state.compactions : undefined
+      firstUserStart = false
+      const reset = (): void => {
+        resetSliceState(state)
+        if (inheritedCompactions !== undefined) state.compactions = inheritedCompactions
+      }
+      if (options.refreshPolicy) return Promise.resolve(options.refreshPolicy()).then(reset)
+      reset()
     })
     pi.on('message_end', (event) => {
       const usage = event.message.usage
@@ -242,13 +265,14 @@ export function workSliceGuard(options: WorkSliceGuardOptions): (pi: GuardApi) =
         const reason = 'This reply is over. The Harness will record an evidence-derived checkpoint; nothing else runs.'
         return handoff ? undefined : refuse({ block: true, terminate: true, reason })
       }
-      if (state.compactions >= 3) {
+      if (policy.maxCompactions > 0 && state.compactions >= policy.maxCompactions) {
+        const limit = `${policy.maxCompactions} context compactions`
         if (handoff) {
           state.endedBy = 'compaction-thrash'
-          state.endedByLimit = 'three compactions'
+          state.endedByLimit = limit
           return undefined
         }
-        return refuse(end('compaction-thrash', 'three compactions'))
+        return refuse(end('compaction-thrash', limit))
       }
       const limit = sliceLimitReached(policy, state)
       if (limit) {

@@ -5,8 +5,9 @@ import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const transport = vi.hoisted(() => ({
-  socket: vi.fn(async (_connection: unknown, call: string, _params?: Record<string, unknown>): Promise<Record<string, unknown>> => call === 'control.claim' ? { key: 'lexical-key' } : { tools: [] }),
-  telemetry: vi.fn(async (event: string): Promise<Record<string, unknown>> => event === 'poll' ? { command: null } : event === 'begin' ? { runId: 'run-1', workspaceRoot: process.cwd() } : {})
+  socket: vi.fn(async (_connection: unknown, call: string, _params?: Record<string, unknown>): Promise<Record<string, unknown>> =>
+    call === 'control.claim' ? { key: 'lexical-key' } : call === 'terminal.workSlice.settings.get' ? { maxCompactions: 4 } : { tools: [] }),
+  telemetry: vi.fn(async (event: string, _params?: Record<string, unknown>): Promise<Record<string, unknown>> => event === 'poll' ? { command: null } : event === 'begin' ? { runId: 'run-1', workspaceRoot: process.cwd() } : {})
 }))
 vi.mock('./client', () => ({
   connectionFromEnv: () => ({ socket: '/extension-test', token: 'lifecycle' }),
@@ -47,6 +48,8 @@ function extension() {
 }
 
 beforeEach(() => {
+  transport.socket.mockImplementation(async (_connection: unknown, call: string): Promise<Record<string, unknown>> =>
+    call === 'control.claim' ? { key: 'lexical-key' } : call === 'terminal.workSlice.settings.get' ? { maxCompactions: 4 } : { tools: [] })
   transport.telemetry.mockClear()
 })
 afterEach(() => vi.useRealTimers())
@@ -466,10 +469,12 @@ describe('terminal bridge lifecycle', () => {
     }
     await handlers.get('session_before_compact')!({ reason: 'overflow' }, ctx)
     await handlers.get('session_compact_failed')!({ reason: 'overflow', aborted: false, willRetry: true, errorMessage: 'failed' }, ctx)
+    await handlers.get('session_before_compact')!({ reason: 'threshold' }, ctx)
+    await handlers.get('session_compact')!({ reason: 'threshold', willRetry: false, compactionEntry: { summary: 'Summary', tokensBefore: 123 } }, ctx)
     expect(transport.telemetry).toHaveBeenCalledWith('compaction.ended', { reason: 'threshold', aborted: false, tokensBefore: 123, willRetry: false, summary: 'Summary' })
     expect(transport.telemetry).toHaveBeenCalledWith('compaction.ended', { reason: 'overflow', aborted: false, willRetry: true, error: 'failed' })
     await vi.advanceTimersByTimeAsync(30_000)
-    expect(transport.telemetry).toHaveBeenCalledWith('heartbeat', expect.objectContaining({ compactions: 3 }), 10_000)
+    expect(transport.telemetry).toHaveBeenCalledWith('heartbeat', expect.objectContaining({ compactions: 4 }), 10_000)
     await handlers.get('tool_call')!({ toolName: 'read', toolCallId: 'thrash', input: {} }, ctx)
     await handlers.get('agent_settled')!({ aborted: false }, ctx)
     expect(transport.telemetry).toHaveBeenCalledWith('checkpoint', expect.objectContaining({ reason: 'compaction-thrash', slice: 1 }))

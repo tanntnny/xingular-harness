@@ -11,7 +11,7 @@ const payload = { url: 'https://example.com/data', sha256: 'a'.repeat(64) }
 const entries: Array<[HubEntry, string, string]> = [
   [{ ...base, delivery: { kind: 'pi-package', source: 'npm:example@1.0.0' } }, 'Plugins', '/plugins'],
   [{ ...base, delivery: { kind: 'registry', registryKind: 'skills', ...payload } }, 'Skills', '/skills'],
-  [{ ...base, delivery: { kind: 'registry', registryKind: 'rules', ...payload } }, 'Rules', '/components'],
+  [{ ...base, delivery: { kind: 'registry', registryKind: 'rules', ...payload } }, 'Rules', '/prompt'],
   [{ ...base, delivery: { kind: 'registry', registryKind: 'prompts', ...payload } }, 'Prompts', 'cannot be added'],
   [{ ...base, category: 'connector', delivery: { kind: 'document', ...payload } }, 'MCP definitions', '/mcp'],
   [{ ...base, category: 'other', delivery: { kind: 'document', ...payload } }, 'Documents', 'compatible application']
@@ -25,7 +25,7 @@ describe('Marketplace installation guidance', () => {
     expect(marketplaceType(entry)).toBe(label)
     expect(call).toHaveBeenCalledWith('hub.install', { id: entry.id, version: entry.version })
     expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining(guidance), 'info')
-    if (entry.delivery.kind === 'document') expect(hubSummary(entry)).toContain('No connection is created or enabled')
+    if (entry.delivery.kind === 'document') expect(hubSummary(entry)).toContain('No MCP server is created or enabled')
   })
 
   it('does not install or report success when confirmation is declined', async () => {

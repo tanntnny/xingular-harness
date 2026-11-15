@@ -44,7 +44,7 @@ describe('subagentRoster', () => {
 
   it('marks finished rows and leaves out tasks when there is no todo', () => {
     const roster = subagentRoster([child(0, { todo: { done: 3, total: 3 } }), child(1, { status: 'failed' }), child(2, { status: 'interrupted' })], 100)!
-    expect(roster.rows.map(row => [row.mark, row.tone, row.tasks])).toEqual([['✓', 'success', '3 of 3 tasks'], ['✕', 'error', null], ['!', 'muted', null]])
+    expect(roster.rows.map(row => [row.mark, row.tone, row.tasks])).toEqual([['✓', 'success', '3 of 3 tasks'], ['✗', 'error', null], ['!', 'muted', null]])
     expect(roster.overflow).toBeNull()
     expect(subagentRoster([], 100)).toBeNull()
   })

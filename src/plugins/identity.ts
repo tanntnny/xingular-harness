@@ -10,7 +10,7 @@ import type { ContributionKind } from './types'
 
 export { packageManifest } from './manifest'
 
-export const FOUND_KINDS: Record<Found['kind'], ContributionKind> = { extension: 'code', hook: 'code', skill: 'skill', prompt: 'command', agent: 'agent', theme: 'theme', context: 'instruction' }
+export const FOUND_KINDS: Record<Found['kind'], ContributionKind> = { extension: 'code', hook: 'code', skill: 'skill', prompt: 'command', agent: 'agent', theme: 'theme', context: 'instruction', diagnostic: 'instruction' }
 
 /** The id of the plugin a found item is listed under. */
 export function pluginIdOf(item: Found): string {
@@ -21,6 +21,7 @@ export function pluginIdOf(item: Found): string {
 
 /** A found item's name and description as a person reads them. */
 export function describeFound(item: Found): { name: string; description: string | null } {
+  if (item.kind === 'diagnostic') return { name: 'Compatibility', description: item.diagnostic ?? '' }
   if (item.path.startsWith(BUILTIN_PREFIX)) return { name: item.path.slice(BUILTIN_PREFIX.length), description: null }
   const file = basename(item.path)
   if (item.kind === 'extension') return { name: file.startsWith('index.') ? basename(dirname(item.path)) : file, description: null }

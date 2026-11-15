@@ -19,6 +19,7 @@ export interface LiveDecisionsOptions {
   activeRun(): string | null
   /** Always allow a tool for every session of this profile, as the person's "always allow" does. */
   allowTool(target: string): void
+  allowOutside?(): void
 }
 
 export type PendingRequest = Record<string, unknown>
@@ -115,8 +116,11 @@ export class LiveDecisions {
     const decision = params.decision === 'approved' ? 'approved' : params.decision === 'denied' ? 'denied' : null
     if (!decision) throw invalid('A decision must be approved or denied.')
     if (decision === 'approved' && params.alwaysAllow === true) {
-      if (request.rememberable !== true || typeof request.target !== 'string') throw invalid('This action cannot be always allowed.')
-      this.options.allowTool(request.target)
+      if (request.rememberOutside === true && this.options.allowOutside) this.options.allowOutside()
+      else {
+        if (request.rememberable !== true || typeof request.target !== 'string') throw invalid('This action cannot be always allowed.')
+        this.options.allowTool(request.target)
+      }
     }
     this.options.runs.resolveApproval(String(request.runId), String(request.requestId), decision)
     return {}

@@ -76,7 +76,7 @@ describe('working line display', () => {
     expect(workingVerbShimmerProfile({ ...state, elapsedMs: 1560 })).toEqual([0, 0, 0, 0, 0, 0, 0])
   })
 
-  it('does not shimmer completed statuses or an empty active label', () => {
+  it('does not shimmer completed statuses, paused monitor waits, or an empty active label', () => {
     expect(workingVerbShimmerProfile({
       active: false,
       frame: '',
@@ -86,11 +86,36 @@ describe('working line display', () => {
     })).toEqual([])
     expect(workingVerbShimmerProfile({
       active: true,
+      paused: true,
+      monitorBadge: '2 Monitors',
+      frame: '⏸',
+      label: 'Paused on monitor: Training · waiting for exit',
+      elapsedMs: 5000,
+      tokensPerSecond: 0
+    })).toEqual([])
+    expect(workingVerbShimmerProfile({
+      active: true,
       frame: '✢',
       label: '',
       elapsedMs: 5000,
       tokensPerSecond: null
     })).toEqual([])
+  })
+
+  it('reserves width for the leading monitor badge when fitting the working line', () => {
+    const state = {
+      active: true,
+      paused: true,
+      monitorBadge: '2 Monitors',
+      frame: '⏸',
+      label: 'Paused on monitor: Model training · waiting for exit',
+      elapsedMs: 120_000,
+      tokensPerSecond: 0
+    }
+    const parts = workingLineParts(state, 40)
+    const rendered = `${parts.prefix}${parts.label}${parts.suffix}`
+    expect(parts.prefix).toBe('⏸ ')
+    expect(visibleWidth(rendered) + visibleWidth(' 2 Monitors ') + 1).toBeLessThanOrEqual(40)
   })
 
   it('shows the completed run duration and a placeholder before response usage arrives', () => {

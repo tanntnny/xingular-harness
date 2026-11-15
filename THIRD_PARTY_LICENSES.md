@@ -4,6 +4,38 @@ Original Xingular Harness code is licensed under Apache-2.0; see LICENSE.
 Adapted source attribution, change descriptions and the Oh My Pi MIT text are retained in NOTICE.md.
 Runtime dependencies are external packages; their installed licenses remain applicable.
 
+## PptxGenJS 4.0.1
+
+Copyright (c) 2015-2022 Brent Ely. MIT license; distributed as an external dependency.
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2015-2022 Brent Ely
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Anthropic web-artifacts-builder
+
+Copyright 2026 Anthropic, PBC. Apache-2.0. Source: https://github.com/anthropics/skills/tree/1780c5e5a552fd4d1c9d6a7b0cab26b0c2bef064/skills/web-artifacts-builder. The skill instructions were adapted for the Harness artifact store and preview; the initialization script was changed to require pnpm rather than installing it globally and to remove absolute template assets; the bundling script tolerates ignored dependency build scripts. The scripts and upstream license are included in `builtin/skills/web-artifacts-builder`.
+
 ## @earendil-works/pi-coding-agent 1.2.0
 
 Declared license: MIT
@@ -526,6 +558,34 @@ Declared license: MIT. The generated `reverse-engineer-anything` skill is copied
 modification from the [published rea-agents 6.8.0 package](https://registry.npmjs.org/rea-agents/-/rea-agents-6.8.0.tgz).
 Its copyright and license are retained in `builtin/skills/reverse-engineer-anything/LICENSE`.
 The runtime dependency also contains its own third-party notices.
+
+## tldraw MCP and exporter
+
+`@talhaorak/tldraw-mcp` 0.1.1 and `@kitschpatrol/tldraw-cli` 6.1.1 are optional npm dependencies, declared MIT; their published packages include their licenses. The exporter bundles the tldraw SDK, whose separate license terms apply. The tldraw test fixture is copied from the exporter repository, under this license:
+
+```text
+MIT License
+
+Copyright (c) 2024-2026 Eric Mika
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## agent-desktop 1.2.0
 

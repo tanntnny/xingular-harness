@@ -37,13 +37,14 @@ export function subagentTools(service: Subagents, parentRunId: string): ToolSpec
       continue: Type.Optional(Type.String({ description: 'The run ID of one of your subagents that stopped before finishing, to continue it from where it stopped instead of starting a fresh child' })),
       agent: Type.Optional(Type.String({ description: 'The name of a specialist profile from your Subagents list; omit only when no listed profile fits (omitting starts an unprofiled copy)' })),
       tools: Type.Optional(Type.Array(Type.String({ description: 'Only request a stricter subset of the profile and parent tools. In plan mode, omit this field to inherit the safe available research intersection.' }))),
-      wait: Type.Optional(Type.Boolean({ description: 'Wait for the child and return its result; default false' }))
+      wait: Type.Optional(Type.Boolean({ description: 'Wait for the child and return its result; default false' })),
+      background: Type.Optional(Type.Boolean({ description: 'Run this child in the background so your main turn can complete immediately without waiting for the child to finish (default true in Super Agent mode)' }))
     }),
     execute: execute(async (input) => {
       const resume = input.continue === undefined ? undefined : input.continue as string
       const title = resume === undefined ? subagentTitle(input.title) : undefined
       if (resume === undefined && !title) throw invalid(`Give the subagent a title of at most ${MAX_SUBAGENT_TITLE_WORDS} words, with no control characters.`)
-      const child = await service.spawn({ parentRunId, brief: input.brief as string, title, agent: input.agent as string | undefined, tools: input.tools as string[] | undefined, wait: input.wait as boolean | undefined, ...(resume === undefined ? {} : { continue: resume }) })
+      const child = await service.spawn({ parentRunId, brief: input.brief as string, title, agent: input.agent as string | undefined, tools: input.tools as string[] | undefined, wait: input.wait as boolean | undefined, background: input.background as boolean | undefined, ...(resume === undefined ? {} : { continue: resume }) })
       if (input.wait === true) return reported(parentRunId, service.results({ parentRunId, runIds: [child.runId] }), [child.runId])
       return { text: JSON.stringify(child), details: { [SUBAGENT_RECEIPT]: { version: 1, ownerRunId: parentRunId, spawned: [child.runId] } satisfies SubagentReceipt } }
     })

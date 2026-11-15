@@ -40,11 +40,11 @@ describe('plan mode', () => {
   })
 
   it('admits Bash for the read-only sandbox but refuses outside scope and system-acting commands', () => {
-    for (const command of ['git log --oneline -5', 'rg -n planRefusal src | head', 'ls -la && cat package.json']) {
+    for (const command of ['git log --oneline -5', 'rg -n planRefusal src | head', 'ls -la && cat package.json', 'ssh host uname', 'cat x | /usr/bin/ssh host', 'curl https://example.com']) {
       expect(planRefusal('bash', new Set(), { command }), command).toBeNull()
     }
     expect(planRefusal('bash', new Set(), { command: 'ls', workspaceWriteScope: 'outside' })).toContain('Plan mode Bash is read-only')
-    for (const command of ['sudo ls', 'ls; osascript -e 1', 'cat x | /usr/bin/ssh host', 'echo $(defaults read x)', 'true && kill 1', '(open .)']) {
+    for (const command of ['sudo ls', 'ls; osascript -e 1', 'echo $(defaults read x)', 'true && kill 1', '(open .)']) {
       expect(planRefusal('bash', new Set(), { command }), command).toContain('Plan mode Bash is read-only')
     }
     expect(deniedPlanBashCommand('git open-pr')).toBeNull()
@@ -70,7 +70,7 @@ describe('plan mode', () => {
     expect(planSection(true, null, true)?.body).toContain('read-only research subagent')
     expect(PLAN_INSTRUCTIONS).toContain('<proposed_plan>')
     expect(PLAN_INSTRUCTIONS).toContain('path:line')
-    expect(PLAN_INSTRUCTIONS).toContain('read-only sandbox with no network')
+    expect(PLAN_INSTRUCTIONS).toContain('never edit remote files, change remote data')
     expect(PLAN_INSTRUCTIONS).toContain('Start each plan with a concise `Goal` or `Summary` section')
     expect(PLAN_INSTRUCTIONS).toContain('Scale detail, not word count')
     expect(PLAN_INSTRUCTIONS).toContain('specific verification')

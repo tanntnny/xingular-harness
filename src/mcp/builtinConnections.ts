@@ -11,6 +11,22 @@ export const REA_CONNECTION_ID = 'builtin-rea'
 export const REA_PLUGIN_ID = 'rea'
 export const REA_SKILL_CONTRIBUTION = 'rea/skill/reverse-engineer-anything'
 export const REA_VERSION = '6.8.0'
+export const TLDRAW_CONNECTION_ID = 'builtin-tldraw'
+export const TLDRAW_PLUGIN_ID = 'tldraw'
+export const TLDRAW_SKILL_CONTRIBUTION = 'tldraw/skill/tldraw-skill'
+export const TLDRAW_VERSION = '0.1.1'
+
+export function tldrawLauncher(): string | null {
+  try {
+    const require = createRequire(import.meta.url)
+    const root = dirname(require.resolve('@talhaorak/tldraw-mcp/package.json'))
+    const manifest = require(join(root, 'package.json')) as { name?: string; version?: string }
+    const launcher = join(root, 'dist', 'index.js')
+    return manifest.name === '@talhaorak/tldraw-mcp' && manifest.version === TLDRAW_VERSION && existsSync(launcher) ? launcher : null
+  } catch {
+    return null
+  }
+}
 
 /** The installed upstream launcher checks that the runtime and skill share this exact version. */
 export function reaLauncher(): string | null {
@@ -36,12 +52,18 @@ export function reaRuntimeSupported(version = process.versions.node): boolean {
 export function builtinConnections(root: string | null, scope: AttachScope): Connection[] {
   if (!root) return []
   const choices = load(root)
-  if (!attached(choices, [REA_PLUGIN_ID], scope, false)) return []
-  const configured = choices.settings[REA_PLUGIN_ID]?.callTimeoutSeconds
-  const callTimeoutSeconds = typeof configured === 'number' && Number.isInteger(configured) && configured >= 1 && configured <= 1800 ? configured : 450
-  return [connectionSchema.parse({
-    id: REA_CONNECTION_ID, name: 'REA', kind: 'local', enabled: true, global: true,
-    command: process.execPath, args: [reaLauncher() ?? '', 'mcp'], callTimeoutSeconds,
-    readTools: []
-  })]
+  const connections: Connection[] = []
+  if (attached(choices, [REA_PLUGIN_ID], scope, false)) {
+    const configured = choices.settings[REA_PLUGIN_ID]?.callTimeoutSeconds
+    const callTimeoutSeconds = typeof configured === 'number' && Number.isInteger(configured) && configured >= 1 && configured <= 1800 ? configured : 450
+    connections.push(connectionSchema.parse({
+      id: REA_CONNECTION_ID, name: 'REA', kind: 'local', enabled: true, global: true,
+      command: process.execPath, args: [reaLauncher() ?? '', 'mcp'], callTimeoutSeconds, readTools: []
+    }))
+  }
+  if (attached(choices, [TLDRAW_PLUGIN_ID], scope, false)) connections.push(connectionSchema.parse({
+    id: TLDRAW_CONNECTION_ID, name: 'tldraw', kind: 'local', enabled: true, global: true,
+    command: process.execPath, args: [tldrawLauncher() ?? ''], callTimeoutSeconds: 60, readTools: []
+  }))
+  return connections
 }

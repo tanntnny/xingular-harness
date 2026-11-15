@@ -7,7 +7,7 @@ import { memorySecretStore } from '../accounts/secrets'
 import { createHarness, type Harness } from '../harness'
 import type { PiSessionLike } from '../sessions/runner'
 import { rootWithProject, writeFile } from '../../tests/helpers'
-import { remoteDirectory, remotePolicy, remoteSecrets, remoteTools } from './remote'
+import { remoteDirectory, remotePersonalShell, remotePolicy, remoteSecrets, remoteTools } from './remote'
 import { RpcPeer, type Transport } from './rpc'
 import { attach, serve } from './serve'
 
@@ -59,6 +59,28 @@ function host(hostCalls: Record<string, (params: any) => unknown> = {}) {
 const idle = (): PiSessionLike => ({ sessionId: 'native-1', subscribe: () => () => undefined, prompt: async () => undefined, sendCustomMessage: async () => undefined, abort: async () => undefined, dispose: () => undefined })
 
 describe('the harness served to a host', () => {
+  it('forwards person-owned shell operations over host calls', async () => {
+    const calls: unknown[] = []
+    const { transport, request } = host({
+      'personalShell.create': params => { calls.push(params); return { id: 'shell' } },
+      'personalShell.attach': params => { calls.push(params); return { id: 'shell', data: 'eA==', cursor: '1', truncated: false, exited: false, exitCode: null } },
+      'personalShell.write': params => { calls.push(params) },
+      'personalShell.resize': params => { calls.push(params) },
+      'personalShell.close': params => { calls.push(params) }
+    })
+    const peer = new RpcPeer(transport)
+    const harness = createHarness({ stateDir: mkdtempSync(join(tmpdir(), 'hs-')), secrets: memorySecretStore(), personalShell: remotePersonalShell(peer) })
+    open.push(harness)
+    attach(harness, peer)
+    expect(await request('personalShell.status')).toEqual({ available: true, reason: null })
+    expect(await request('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24 })).toEqual({ id: 'shell' })
+    expect(await request('personalShell.attach', { id: 'shell', cursor: '0' })).toMatchObject({ data: 'eA==', cursor: '1' })
+    await request('personalShell.write', { id: 'shell', data: 'x' })
+    await request('personalShell.resize', { id: 'shell', cols: 100, rows: 30 })
+    await request('personalShell.close', { id: 'shell' })
+    expect(calls).toEqual([{ cwd: '/tmp', cols: 80, rows: 24 }, { id: 'shell', cursor: '0' }, { id: 'shell', data: 'x' }, { id: 'shell', cols: 100, rows: 30 }, { id: 'shell' }])
+  })
+
   it('starts native subagents over RPC using the live parent launch', async () => {
     const { transport, request } = host()
     const harness = createHarness({
@@ -122,7 +144,7 @@ describe('the harness served to a host', () => {
 
     const status = await request('harness.status')
     expect(status).toMatchObject({ dataRoot: harness.env.root, productName: 'Xingular Agent', activeRuns: [] })
-    expect(await request<string[]>('harness.methods')).toEqual(expect.arrayContaining(['accounts.list', 'accounts.selection', 'accounts.select', 'sessions.run', 'sessions.spawnSubagent', 'subagents.spawn', 'subagents.wait', 'subagents.results', 'agents.list', 'agents.get', 'agents.create', 'agents.remove', 'wiki.list', 'wiki.write', 'terminal.prepare', 'variants.seed', 'variants.save', 'refine.start', 'refine.adopt', 'library.list', 'connections.list', 'harness.shutdown']))
+    expect(await request<string[]>('harness.methods')).toEqual(expect.arrayContaining(['accounts.list', 'accounts.selection', 'accounts.select', 'sessions.run', 'sessions.spawnSubagent', 'subagents.spawn', 'subagents.wait', 'subagents.results', 'agents.list', 'agents.get', 'agents.create', 'agents.remove', 'wiki.list', 'wiki.write', 'terminal.prepare', 'variants.seed', 'variants.save', 'refine.start', 'refine.adopt', 'library.list', 'library.recover', 'connections.list', 'harness.shutdown']))
 
     await expect(request('sessions.spawnSubagent', { parentRunId: 'missing', brief: 'Review' })).rejects.toMatchObject({ code: 'run_not_active' })
 
@@ -222,13 +244,25 @@ describe('variants over the wire', () => {
     const first = await request('variants.get', { scope: 'a1' })
     expect(first.variant['systemprompt.md']).toBe('You help with releases.\n')
 
+    await request('variants.createComponent', { kind: 'prompts', name: 'Release Checklist' })
+    expect((await request('variants.readComponent', { id: 'prompts/release-checklist' })).content).toContain('# release-checklist')
+    await expect(request('variants.createComponent', { kind: '../outside', name: 'bad' })).rejects.toMatchObject({ code: 'invalid_request' })
     const library = await request<any[]>('variants.components')
-    expect(library.map((item) => item.id)).toEqual(['rules/plain', 'skills/review'])
+    expect(library.map((item) => item.id)).toEqual(['prompts/release-checklist', 'rules/plain', 'skills/review'])
+    expect(await request('variants.readComponent', { id: 'skills/review' })).toEqual({ content: expect.stringContaining('Read the diff first.') })
+    await expect(request('variants.readComponent', { id: '../outside' })).rejects.toMatchObject({ code: 'not_found' })
+    await expect(request('variants.importComponents', { kind: '../outside', items: [{ name: 'x', files: [{ path: 'CONTENT.md', content: 'x', encoding: 'utf8' }] }] })).rejects.toMatchObject({ code: 'invalid_request' })
     const added = await request('variants.addComponent', { scope: 'a1', id: 'skills/review' })
     expect(added.ok).toBe(true)
     expect(added.variant['guardrails.md']).toContain('load the `review` skill')
     const saved = await request('variants.save', { scope: 'a1', variant: added.variant, note: 'Added review' })
     expect(saved.parent).toBe(seeded.fingerprint)
+
+    expect(await request('variants.installComponent', { scope: 'a1', id: 'skills/review' })).toEqual({ fingerprint: saved.fingerprint, alreadyPresent: true })
+    const installed = await request('variants.installComponent', { scope: 'a1', id: 'rules/plain' })
+    expect(installed.alreadyPresent).toBe(false)
+    expect((await request('variants.get', { scope: 'a1' })).variant['guardrails.md']).toContain('Use plain words.')
+    await request('variants.restore', { scope: 'a1', version: saved.fingerprint })
 
     const bad = await request('variants.validate', { variant: { ...added.variant, 'plugins/x.ts': 'nothing' } })
     expect(bad).toMatchObject({ ok: false })
@@ -236,7 +270,7 @@ describe('variants over the wire', () => {
     await expect(request('variants.save', { scope: 'a1', edit: { 'plugins/x.ts': 'nothing' } })).rejects.toMatchObject({ code: 'variant_invalid' })
 
     const edited = await request('variants.save', { scope: 'a1', edit: { 'memory.md': 'Releases ship on Tuesdays.\n' } })
-    expect((await request<any[]>('variants.lineage', { scope: 'a1' })).map((version) => version.fingerprint)).toEqual([edited.fingerprint, saved.fingerprint, seeded.fingerprint])
+    expect((await request<any[]>('variants.lineage', { scope: 'a1' })).map((version) => version.fingerprint)).toEqual([edited.fingerprint, installed.fingerprint, saved.fingerprint, seeded.fingerprint])
     const compiled = await request('context.compile', { context: { agentId: 'a1', actor: 'Chat' }, variant: { scope: 'a1' }, render: true })
     expect(compiled.text).toContain('Releases ship on Tuesdays.')
     await request('variants.restore', { scope: 'a1', version: seeded.fingerprint })

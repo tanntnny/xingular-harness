@@ -23,6 +23,11 @@ interface ExtensionSettings {
   paused: boolean
 }
 
+interface WorkSliceSettings {
+  maxCompactions: number
+}
+
+const COMPACTION_LIMIT_ID = 'workSlice.maxCompactions'
 const BROWSER_BACKEND_ID = 'browser.backend'
 const BROWSER_CONNECTION_ID = 'browser.connection'
 const PRIVATE_ACCESS_ID = 'browser.allowPrivate'
@@ -31,6 +36,7 @@ const GROUP_ORDER = ['Theme', 'Display', 'Images', 'Thinking', 'Recovery', 'Edit
 export function createSettingsModel(host: SettingsModelHost) {
   let browserSettings: BrowserSettings | null = null
   let extensionSettings: ExtensionSettings | null = null
+  let workSliceSettings: WorkSliceSettings | null = null
   let pairingCode: string | null = null
 
   const booleans = (session: AgentSession) => {
@@ -74,6 +80,16 @@ export function createSettingsModel(host: SettingsModelHost) {
       const split = option.indexOf(':')
       return { id: String(index), tab: locations[index]![0], group: locations[index]![1], label: split < 0 ? option : option.slice(0, split), value: split < 0 ? '' : option.slice(split + 1).trim(), description: descriptions[index] }
     })
+    if (workSliceSettings) {
+      result.push({
+        id: COMPACTION_LIMIT_ID,
+        tab: 'Context',
+        group: 'Compaction',
+        label: 'Compactions per reply',
+        value: workSliceSettings.maxCompactions === 0 ? 'Unlimited' : String(workSliceSettings.maxCompactions),
+        description: 'Next tool call ends reply at this count. Failures count. 0 removes only this guard. Separate from Auto compaction.'
+      })
+    }
     if (browserSettings) {
       result.push({
         id: BROWSER_BACKEND_ID,
@@ -103,25 +119,41 @@ export function createSettingsModel(host: SettingsModelHost) {
         group: 'Network',
         label: 'Private address access',
         value: browserSettings.allowPrivate ? 'On' : 'Off',
-        description: 'This device-wide setting lets agent browsing and annotation capture reach localhost and private networks.'
+        description: 'This device-wide setting lets agent browsing reach localhost and private networks.'
       })
     }
     return result.sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group))
   }
 
   async function load(): Promise<void> {
-    const [config, extension] = await Promise.all([
+    const [config, extension, workSlice] = await Promise.all([
       host.control<BrowserSettings>('terminal.browser.config'),
-      host.control<ExtensionSettings>('terminal.browser.extension.status')
+      host.control<ExtensionSettings>('terminal.browser.extension.status'),
+      host.control<WorkSliceSettings>('terminal.workSlice.settings.get')
     ])
     if (!config || typeof config.allowPrivate !== 'boolean' || !['isolated', 'brave'].includes(config.backend)) throw new Error('The Harness returned invalid browser settings.')
     if (!extension || typeof extension.connected !== 'boolean' || typeof extension.paired !== 'boolean' || !['stopped', 'pairing', 'waiting', 'connected', 'paused'].includes(extension.state)) throw new Error('The Harness returned invalid Brave extension status.')
+    if (!workSlice || !Number.isSafeInteger(workSlice.maxCompactions) || workSlice.maxCompactions < 0) throw new Error('The Harness returned invalid compaction guard settings.')
     browserSettings = { backend: config.backend, allowPrivate: config.allowPrivate }
     extensionSettings = extension
+    workSliceSettings = { maxCompactions: workSlice.maxCompactions }
     if (extension.paired) pairingCode = null
   }
 
   async function apply(id: string): Promise<void> {
+    if (id === COMPACTION_LIMIT_ID) {
+      if (!workSliceSettings) return
+      const value = await host.ui.input('Compactions per reply', String(workSliceSettings.maxCompactions))
+      if (value === undefined) return
+      const maxCompactions = Number(value.trim())
+      if (!/^\d+$/u.test(value.trim()) || !Number.isSafeInteger(maxCompactions) || maxCompactions < 0) throw new Error('Enter a non-negative whole number; 0 means no compaction limit.')
+      const saved = await host.control<WorkSliceSettings>('terminal.workSlice.settings.update', { maxCompactions })
+      if (!saved || !Number.isSafeInteger(saved.maxCompactions) || saved.maxCompactions < 0) throw new Error('The Harness returned invalid compaction guard settings.')
+      workSliceSettings = { maxCompactions: saved.maxCompactions }
+      host.refresh()
+      return
+    }
+
     if (id === BROWSER_BACKEND_ID) {
       if (!browserSettings) return
       const selected = await host.ui.select('Browser backend', ['Isolated browser', 'Brave profile'])
@@ -169,7 +201,7 @@ export function createSettingsModel(host: SettingsModelHost) {
       const allowPrivate = !browserSettings.allowPrivate
       if (allowPrivate && !await host.ui.confirm(
         'Allow private network addresses?',
-        'This device-wide setting lets pages opened by agent browsing and annotation capture reach localhost and private networks.'
+        'This device-wide setting lets pages opened by agent browsing reach localhost and private networks.'
       )) return
       const saved = await host.control<BrowserSettings>('terminal.browser.configure', { allowPrivate })
       if (!saved || typeof saved.allowPrivate !== 'boolean') throw new Error('The Harness returned invalid browser settings.')

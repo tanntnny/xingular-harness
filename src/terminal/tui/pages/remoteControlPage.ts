@@ -6,6 +6,7 @@ import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works
 
 import type { RemoteStatus } from '../../../remote/service'
 import { safeText } from '../chrome'
+import { statusMark } from '../glyphs'
 import type { TerminalPage } from '../page'
 import { qrLines } from '../qr'
 
@@ -140,7 +141,7 @@ export class RemoteControlPage implements TerminalPage {
       return lines.slice(0, rows)
     }
     const kind = status.kind ? KIND_LABEL[status.kind] : ''
-    lines.push(theme.fg('success', '● ') + theme.bold(`Remote control is on${kind ? ` · ${kind}` : ''}`))
+    lines.push(theme.fg('success', `${statusMark('on').char} `) + theme.bold(`Remote control is on${kind ? ` · ${kind}` : ''}`))
     wrap(status.kind === 'tailscale'
       ? 'Scan with a phone or iPad signed in to the same Tailscale network, or open this link on it:'
       : 'Scan with a phone or iPad on the same Wi-Fi, or open this link on it:', 'dim')
@@ -148,7 +149,7 @@ export class RemoteControlPage implements TerminalPage {
     if (status.warning) wrap(safeText(status.warning), 'warning')
     if (status.kind === 'lan') wrap('On a network you do not trust, use Tailscale instead: anyone there can see that this computer is listening.', 'dim')
     const devices = status.devices.length
-      ? status.devices.map((device) => `${device.connected ? theme.fg('success', '●') : theme.fg('dim', '○')} ${safeText(device.label)}${device.connected ? '' : theme.fg('dim', ' (paired, not connected)')}`)
+      ? status.devices.map((device) => `${device.connected ? theme.fg(statusMark('on').tone, statusMark('on').char) : theme.fg(statusMark('off').tone, statusMark('off').char)} ${safeText(device.label)}${device.connected ? '' : theme.fg('dim', ' (paired, not connected)')}`)
       : [theme.fg('dim', 'No device paired yet.')]
     const footer = ['', ...devices]
     if (this.showQr && status.url) {

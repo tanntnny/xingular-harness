@@ -42,7 +42,8 @@ export interface SocketHandlers {
   accounts?(grant: SocketGrant, call: string, params: Record<string, unknown>, control: boolean): Promise<unknown>
 }
 
-const MAX_REQUEST_BYTES = 1024 * 1024
+/** Image attachments cross this socket as base64 JSON; allow several images up to 5 MiB each. */
+const MAX_REQUEST_BYTES = 32 * 1024 * 1024
 /** macOS refuses a socket path longer than 103 bytes. */
 const MAX_SOCKET_PATH = 100
 
@@ -179,7 +180,7 @@ export class SessionSocket {
       }
       const call = typeof request.call === 'string' ? request.call : ''
       const params = (request.params && typeof request.params === 'object' ? request.params : {}) as Record<string, unknown>
-      if (['wiki.', 'skill.', 'recall.', 'trajectory.'].some((prefix) => call.startsWith(prefix))) return { result: this.handlers.memory(grant.caller(), call, params) }
+      if (['wiki.', 'skill.', 'recall.', 'trajectory.', 'cases.'].some((prefix) => call.startsWith(prefix))) return { result: this.handlers.memory(grant.caller(), call, params) }
       if (call === 'tools.list' && !grant.broker) return { result: { tools: [] } }
       if (['mcp.', 'tools.'].some((prefix) => call.startsWith(prefix))) {
         if (!grant.broker) throw new HarnessError('mcp_unauthorized', 'Connected apps are not available to this session.')

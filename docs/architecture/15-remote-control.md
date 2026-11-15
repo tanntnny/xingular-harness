@@ -113,6 +113,13 @@ Phone browser ── http://<tailscale or LAN address>:<port> ──> RemoteCont
 - **INV-RC-8** Every body between the phone and the harness, except the static page, is sealed.
   A frame that does not open, or whose counter was seen, is refused the same way.
 
+## Local session sharing
+
+A separately authenticated loopback endpoint reuses `liveSessionPort` and the phone event and
+request projections for native local clients. It is separate from remote pairing and the daemon
+protocol; its grant, revocation, polling and threat boundary are specified on page 10 (ADR-0107).
+It cannot change an existing phone pairing or replace the session's host.
+
 ## Threat notes
 
 Sealing defeats a passive listener on the network and replays. It does not defeat an attacker who

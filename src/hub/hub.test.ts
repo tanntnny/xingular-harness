@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,7 @@ import { Bus } from '../core/bus'
 import { Harness } from '../harness'
 import { memorySecretStore } from '../accounts/secrets'
 import * as registry from '../variant/components'
+import * as attachments from '../plugins/attachments'
 import { Hub } from './hub'
 import { hubCatalogSchema, hubEntrySchema, type HubEntry } from './schema'
 import { runHubMenu } from '../terminal/hubMenu'
@@ -22,10 +23,14 @@ afterEach(() => { vi.restoreAllMocks(); for (const folder of folders.splice(0)) 
 function entry(kind: 'document' | 'registry' = 'document', content = '{"message":"data only"}'): HubEntry {
   return hubEntrySchema.parse({ id: 'example/review', title: 'Review', description: 'A reviewed item.', publisher: 'Example', license: 'MIT', version: '1.0.0', category: kind === 'document' ? 'preset' : 'skill', channel: 'community', tags: [], requires: {}, sourceUrl: 'https://github.com/example/review', delivery: { kind, ...(kind === 'registry' ? { registryKind: 'skills' } : {}), url: 'https://raw.githubusercontent.com/example/review/main/payload.json', sha256: createHash('sha256').update(content).digest('hex'), bundled: content } })
 }
+function payloadDelivery(item: HubEntry): Extract<HubEntry['delivery'], { kind: 'registry' | 'document' }> {
+  if (item.delivery.kind !== 'registry' && item.delivery.kind !== 'document') throw new Error('Expected a JSON payload delivery.')
+  return item.delivery
+}
 function fixture(items: HubEntry[], fetcher?: typeof fetch) {
   const root = mkdtempSync(join(tmpdir(), 'hub-test-')); folders.push(root)
   const harness = { dataRoot: join(root, 'data'), stateDir: join(root, 'state'), env: { root: join(root, 'data') }, bus: new Bus() } as Harness
-  const hub = new Hub(harness, { catalog: { schemaVersion: 1, entries: items }, fetch: fetcher })
+  const hub = new Hub(harness, { defaultMarketplaces: [], catalog: { schemaVersion: 1, entries: items }, fetch: fetcher })
   return { hub, harness, root: harness.env.root }
 }
 const skill = (name = 'review', path = 'SKILL.md') => JSON.stringify({ items: [{ name, files: [{ path, encoding: 'utf8', content: '---\nname: review\ndescription: Review evidence.\n---\n\nRead sources.' }] }] })
@@ -35,6 +40,7 @@ describe('Hub installation', () => {
     const { hub, root } = fixture([entry()])
     const receipt = await hub.install('example/review', '1.0.0')
     expect(receipt.resourceIds).toEqual([])
+    expect((await hub.list()).installed[0]!.packageSource).toBeNull()
     expect(await hub.install('example/review', '1.0.0')).toEqual(receipt)
     expect(hub.readDocument('example/review', '1.0.0').content).toContain('data only')
     expect(existsSync(join(root, 'config', 'plugin-attachments.json'))).toBe(false)
@@ -71,7 +77,7 @@ describe('Hub installation', () => {
     }
   })
   it('does not commit a download with the wrong digest', async () => {
-    const item = entry(); if (item.delivery.kind !== 'pi-package') delete item.delivery.bundled
+    const item = entry(); delete payloadDelivery(item).bundled
     const { hub, root } = fixture([item], (async () => new Response('{"different":true}')) as typeof fetch)
     await expect(hub.install(item.id, item.version)).rejects.toThrow('differs')
     expect(existsSync(join(root, 'hub', 'installed.json'))).toBe(false)
@@ -80,22 +86,24 @@ describe('Hub installation', () => {
   it('rejects malformed UTF-8 JSON even when its byte digest matches', async () => {
     const bytes = Buffer.from([0x7b, 0x22, 0x78, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d])
     const item = entry()
-    if (item.delivery.kind !== 'pi-package') { delete item.delivery.bundled; item.delivery.sha256 = createHash('sha256').update(bytes).digest('hex') }
+    const delivery = payloadDelivery(item)
+    delete delivery.bundled
+    delivery.sha256 = createHash('sha256').update(bytes).digest('hex')
     const { hub, root } = fixture([item], (async () => new Response(bytes)) as typeof fetch)
     await expect(hub.install(item.id, item.version)).rejects.toThrow('valid UTF-8')
     expect(existsSync(join(root, 'hub', 'installed.json'))).toBe(false)
   })
   it('previews reviewed bytes without creating files or receipts', async () => {
-    const item = entry(); if (item.delivery.kind !== 'pi-package') delete item.delivery.bundled
+    const item = entry(); delete payloadDelivery(item).bundled
     const { hub, root } = fixture([item], (async () => new Response('{"message":"data only"}')) as typeof fetch)
     const preview = await hub.get(item.id, item.version, true)
-    expect(preview.delivery.kind !== 'pi-package' && preview.delivery.bundled).toContain('data only')
+    expect(payloadDelivery(preview).bundled).toContain('data only')
     expect(existsSync(join(root, 'hub'))).toBe(false)
   })
   it('returns bounded UTF-8-safe preview pages and reuses the verified download for install', async () => {
     const content = `"${'é'.repeat(20_000)}"`
     const item = entry('document', content)
-    if (item.delivery.kind !== 'pi-package') delete item.delivery.bundled
+    delete payloadDelivery(item).bundled
     const fetcher = vi.fn(async () => new Response(content)) as typeof fetch
     const { hub, root } = fixture([item], fetcher)
     const pages = []
@@ -136,6 +144,64 @@ describe('Hub installation', () => {
     expect(readFileSync(unrelated, 'utf8')).toContain('unrelated')
     expect((await hub.list()).installed).toEqual([])
     expect(receipt.resourceIds).toEqual(['skills/review'])
+  })
+  it('refuses receipt-owned paths through symlinked parents on read and uninstall', async () => {
+    const { hub, root } = fixture([entry()])
+    const receipt = await hub.install('example/review', '1.0.0')
+    const documents = join(root, 'hub', 'documents')
+    const outside = join(root, 'outside')
+    renameSync(documents, outside)
+    symlinkSync(outside, documents)
+    expect((await hub.list()).installed[0].state).toBe('incomplete')
+    expect(() => hub.readDocument('example/review', '1.0.0')).toThrow('symbolic link')
+    await expect(hub.uninstall('example/review', '1.0.0')).rejects.toThrow('symbolic link')
+    expect(existsSync(join(outside, receipt.document!))).toBe(true)
+    expect((await hub.list()).installed).toHaveLength(1)
+  })
+  it('refuses registry symlink parents for installation and receipt removal', async () => {
+    const { hub, root } = fixture([entry('registry', skill())])
+    const outside = join(root, 'outside')
+    mkdirSync(outside, { recursive: true })
+    mkdirSync(join(root, 'registry'), { recursive: true })
+    symlinkSync(outside, join(root, 'registry', 'skills'))
+    await expect(hub.install('example/review', '1.0.0')).rejects.toThrow('symbolic link')
+    expect(readdirSync(outside)).toEqual([])
+    rmSync(join(root, 'registry', 'skills'))
+    await hub.install('example/review', '1.0.0')
+    renameSync(join(root, 'registry', 'skills'), join(root, 'real-skills'))
+    symlinkSync(join(root, 'real-skills'), join(root, 'registry', 'skills'))
+    expect((await hub.list()).installed[0].state).toBe('incomplete')
+    await expect(hub.uninstall('example/review', '1.0.0')).rejects.toThrow('symbolic link')
+    expect(existsSync(join(root, 'real-skills', 'review', 'SKILL.md'))).toBe(true)
+  })
+  it('keeps staged resources and recovery details if uninstall rollback cannot restore them', async () => {
+    const { hub, root } = fixture([entry('registry', skill())])
+    await hub.install('example/review', '1.0.0')
+    const save = vi.spyOn(attachments, 'save')
+    save.mockImplementation(() => { throw new Error('attachment write failed') })
+    await expect(hub.uninstall('example/review', '1.0.0')).rejects.toThrow('Recovery data remains at')
+    const staging = readdirSync(join(root, 'hub')).find(name => name.startsWith('.uninstall-'))!
+    const recovery = JSON.parse(readFileSync(join(root, 'hub', staging, 'recovery.json'), 'utf8'))
+    expect(recovery.paths).toEqual([join(realpathSync(root), 'registry', 'skills', 'review')])
+    expect(recovery.choicesBefore).toBeTruthy()
+    expect(existsSync(join(root, 'registry', 'skills', 'review', 'SKILL.md'))).toBe(true)
+    expect((await hub.list()).installed).toHaveLength(1)
+  })
+  it('does not overwrite a replacement when uninstall rollback restores staged files', async () => {
+    const { hub, root } = fixture([entry('registry', skill())])
+    await hub.install('example/review', '1.0.0')
+    const target = join(root, 'registry', 'skills', 'review')
+    const originalSave = attachments.save
+    vi.spyOn(attachments, 'save').mockImplementationOnce(() => {
+      mkdirSync(target)
+      writeFileSync(join(target, 'SKILL.md'), 'replacement')
+      throw new Error('attachment write failed')
+    }).mockImplementation(originalSave)
+    await expect(hub.uninstall('example/review', '1.0.0')).rejects.toThrow('Recovery data remains at')
+    const staging = readdirSync(join(root, 'hub')).find(name => name.startsWith('.uninstall-'))!
+    expect(readFileSync(join(target, 'SKILL.md'), 'utf8')).toBe('replacement')
+    expect(readFileSync(join(root, 'hub', staging, '0', 'SKILL.md'), 'utf8')).toContain('Read sources')
+    expect((await hub.list()).installed).toHaveLength(1)
   })
   it('can reinstall deleted resources and clears stale attachment grants', async () => {
     const { hub, root } = fixture([entry('registry', skill())])
@@ -192,7 +258,7 @@ describe('Hub installation', () => {
     expect((await hub.list()).entries).toHaveLength(1)
   })
   it('rejects simultaneous writers and releases locks after a failed download', async () => {
-    const item = entry(); if (item.delivery.kind !== 'pi-package') delete item.delivery.bundled
+    const item = entry(); delete payloadDelivery(item).bundled
     let resolve!: (response: Response) => void
     const { hub } = fixture([item], (() => new Promise<Response>((done) => { resolve = done })) as typeof fetch)
     const first = hub.install(item.id, item.version)
@@ -202,7 +268,7 @@ describe('Hub installation', () => {
     expect(hub.busy).toBe(false)
   })
   it('keeps an in-progress installation pinned to its data root', async () => {
-    const item = entry(); if (item.delivery.kind !== 'pi-package') delete item.delivery.bundled
+    const item = entry(); delete payloadDelivery(item).bundled
     const root = mkdtempSync(join(tmpdir(), 'hub-root-pin-')); folders.push(root)
     let resolve!: (response: Response) => void
     const harness = new Harness({ dataRoot: join(root, 'data'), stateDir: join(root, 'state'), secrets: memorySecretStore(), hub: { catalog: { schemaVersion: 1, entries: [item] }, fetch: (() => new Promise<Response>((done) => { resolve = done })) as typeof fetch } })
@@ -215,6 +281,13 @@ describe('Hub installation', () => {
       expect((await harness.hub.list()).installed).toHaveLength(1)
       expect(existsSync(join(root, 'other'))).toBe(false)
     } finally { await harness.close() }
+  })
+  it('accepts an optional published install count and nothing else in stats', async () => {
+    expect(hubEntrySchema.parse({ ...entry(), stats: { installs: 1_100_000 } }).stats).toEqual({ installs: 1_100_000 })
+    expect(hubEntrySchema.parse(entry()).stats).toBeUndefined()
+    expect(() => hubEntrySchema.parse({ ...entry(), stats: { installs: -1 } })).toThrow()
+    expect(() => hubEntrySchema.parse({ ...entry(), stats: { installs: 1.5 } })).toThrow()
+    expect(() => hubEntrySchema.parse({ ...entry(), stats: { downloads: 4 } })).toThrow()
   })
   it('rejects unpinned packages and incompatible runtimes', async () => {
     expect(() => hubEntrySchema.parse({ ...entry(), delivery: { kind: 'pi-package', source: 'npm:unknown@latest' } })).toThrow()

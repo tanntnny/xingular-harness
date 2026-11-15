@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { PACKAGE_VERSION } from '../core/version'
+import { checkForUpdate, findPackageRoot } from '../update/check'
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, delimiter, isAbsolute, join } from 'node:path'
 import type { Harness } from '../harness'
@@ -90,6 +92,12 @@ export async function builtinChecks(harness: Harness, context: DoctorContext, se
       ? { status: 'unverified', evidence: 'A computer screenshot tool is listed for this session; its backend and window isolation were not tested.', remedy: 'Check the provider and approve an application window before capture.' }
       : { status: 'blocked', evidence: 'No computer screenshot tool is listed for this session. An application window cannot be read through this capability.', remedy: 'Use a host with an approved-window capture backend.' }),
     check('runtime.pi', 'runtime', 'Pi runtime', async () => { await loadPi(); return pass(`Pi ${PINNED_PI_VERSION} loaded with its required dispatcher.`) }),
+    check('runtime.update', 'runtime', 'Harness version', async () => {
+      const status = await checkForUpdate({ version: PACKAGE_VERSION, stateDir: harness.stateDir, packageRoot: findPackageRoot() })
+      if (status.state === 'current') return pass(`${status.current} is the newest ${status.channel} version on npm (checked ${status.checkedAt}).`)
+      if (status.state === 'available') return { status: 'warning', evidence: `${status.latest} is available on the ${status.channel} channel; this is ${status.current}.`, remedy: 'Run /update, or xagent update.' }
+      return { status: 'unverified', evidence: `${status.current} (${status.channel} channel). ${status.reason ?? ''}`.trim() }
+    }),
     check('runtime.launcher', 'runtime', 'Terminal launcher', async () => {
       if (!executable(assets.node)) return fail('The configured Node executable cannot be accessed.', 'Check the host launch configuration.')
       return executable(process.env.XINGULAR_HARNESS_BUN || 'bun')

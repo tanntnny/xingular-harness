@@ -47,7 +47,7 @@ export class SettingsPage implements TerminalPage {
 
   constructor(private readonly options: SettingsPageOptions) {
     this.list = new FilterList<TerminalSettingItem>({
-      theme: options.theme, search: 'always', noun: ['setting', 'settings'], empty: 'No settings',
+      theme: options.theme, search: 'always', empty: 'No settings',
       searchContext: () => 'every category',
       onActivate: row => {
         void options.apply(row.id).then(() => this.reload(), error => options.notify(error instanceof Error ? error.message : String(error), 'error'))

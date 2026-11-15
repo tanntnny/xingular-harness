@@ -5,7 +5,7 @@ import { afterEach, expect, test } from 'vitest'
 
 import { dataRoot } from '../../tests/helpers'
 import type { CallerContext } from '../core/caller'
-import { createEnv, type HarnessEnv } from '../core/env'
+import { createEnv, TERMINAL_PRODUCT_NAME, type HarnessEnv } from '../core/env'
 import { writeJson } from '../core/fs'
 import { closeIndex } from '../core/index'
 import { materialise } from '../variant/materialise'
@@ -15,7 +15,7 @@ import * as notes from '../wiki/notes'
 import { SESSION_GUIDANCE } from '../tools/sessionName'
 import { TODO_GUIDANCE } from '../tools/todo'
 import { PLAN_INSTRUCTIONS, planSection } from '../sessions/planMode'
-import { compile, fit, load, render, renderCompactionCheckpoint, REPORTING_GUIDANCE, sessionFile, sessionLaunch, SECTION_ORDER, type ContextUpdate, type HostSection, type Launch } from './compile'
+import { compile, fit, load, render, requiredSkillsText, REQUIRED_SKILLS_BUDGET, renderCompactionCheckpoint, REPORTING_GUIDANCE, sessionFile, sessionLaunch, SECTION_ORDER, type ContextUpdate, type HostSection, type Launch } from './compile'
 import { REPORTING_BUDGET } from './reporting'
 
 const roots: string[] = []
@@ -114,7 +114,7 @@ test('the variant supplies the instructions, guardrails, memory, subagents, scri
   const ids = pack.sections.map((entry) => entry.id)
   expect(ids).toEqual(['harness-identity', 'identity', 'system', 'guardrails', 'memory', 'subagents', 'scripts', 'work', 'wiki', 'tools', 'reporting'])
   const text = render(env, pack)
-  expect(text).toContain('## Harness identity\n\nYou are an AI agent running in Xingular Agent.')
+  expect(text).toContain('## Harness identity\n\nYou are an AI agent running on Xingular Agent.')
   expect(text).toContain('You draft release notes.')
   expect(text).toContain('Never publish without a review.')
   expect(text).toContain('Releases ship on Tuesdays.')
@@ -138,12 +138,25 @@ test('the stable Harness identity uses the configured product name', () => {
   expect(identitySection).toMatchObject({
     id: 'harness-identity',
     title: 'Harness identity',
-    body: 'You are an AI agent running in Xingular Agent. You and the user share one workspace, and your job is to collaborate with them until their intended goal is completely handled.'
+    body: 'You are an AI agent running on Xingular Agent. You and the user share one workspace, and your job is to collaborate with them until their intended goal is completely handled.'
   })
   expect(compile(env, agent(), hosted({ model: 'openai/gpt-6' })).sections[0]!.body).toContain('based on openai/gpt-6')
 
   const customEnv = createEnv(env.root, { productName: 'Example Harness' })
-  expect(render(customEnv, compile(customEnv, agent(), hosted()))).toContain('You are an AI agent running in Example Harness.')
+  expect(render(customEnv, compile(customEnv, agent(), hosted()))).toContain('You are an AI agent running on Example Harness.')
+})
+
+test('the standalone terminal names itself, and a surface field changes nothing about it', () => {
+  const env = setup()
+  const cliEnv = createEnv(env.root, { productName: TERMINAL_PRODUCT_NAME })
+  expect(TERMINAL_PRODUCT_NAME).toBe('Xingular Agent CLI')
+  expect(render(cliEnv, compile(cliEnv, agent(), hosted()))).toContain('You are an AI agent running on Xingular Agent CLI.')
+  // The label is the product name a host supplies, never a branch on the caller's surface.
+  const asTerminal = compile(cliEnv, agent({ surface: 'cli' }), hosted())
+  const asHost = compile(cliEnv, agent(), hosted())
+  expect(render(cliEnv, asTerminal)).toBe(render(cliEnv, asHost))
+  // The longer name fits its section budget, and nothing in the pack is cut to make room.
+  expect(asTerminal.sections.every((entry) => !entry.cut)).toBe(true)
 })
 
 test('read-only file guidance names absolute and home paths plus the configured data root', () => {
@@ -222,6 +235,29 @@ test('a required skill that is not in the session is reported honestly and names
   expect(section.sources.map((source) => source.id)).toEqual(['changelog'])
 })
 
+test('a long required skill is cut with a notice that names it and where all of it is', () => {
+  const long = Array.from({ length: 2000 }, (_, index) => `Step ${index}: do the thing.`).join('\n\n')
+  const text = requiredSkillsText([
+    { name: 'short', body: 'Short steps.', path: '/skills/short/SKILL.md' },
+    { name: 'reverse-engineer-anything', body: long, baseDir: '/skills/rea', path: '/skills/rea/SKILL.md' }
+  ])!
+  expect(text.length).toBeLessThanOrEqual(REQUIRED_SKILLS_BUDGET)
+  expect(text).toContain('Short steps.')
+  expect(text).toContain('Skill file: /skills/rea/SKILL.md.')
+  expect(text).toContain('Step 0: do the thing.')
+  expect(text).not.toContain('Step 1999:')
+  expect(text).toContain('Part of this skill was omitted to fit. Load all of it with skill_load reverse-engineer-anything, or read /skills/rea/SKILL.md.')
+  expect(text).not.toContain('Some required skill text was omitted')
+})
+
+test('several long required skills each keep a share and each say where the rest is', () => {
+  const long = Array.from({ length: 2000 }, (_, index) => `Line ${index}.`).join('\n\n')
+  const text = requiredSkillsText([{ name: 'one', body: long, path: '/a/one/SKILL.md' }, { name: 'two', body: long, path: '/b/two/SKILL.md' }])!
+  expect(text.length).toBeLessThanOrEqual(REQUIRED_SKILLS_BUDGET)
+  expect(text).toContain('skill_load one, or read /a/one/SKILL.md.')
+  expect(text).toContain('skill_load two, or read /b/two/SKILL.md.')
+})
+
 test('required skills belong to the request even when an identical one was delivered before', () => {
   const env = setup()
   const materialised = scoped(env)
@@ -242,7 +278,7 @@ test('state stays out of the system prompt and only delivered changes are resent
   const env = setup()
   const materialised = scoped(env)
   const first = sessionLaunch(env, agent(), hosted(), null, materialised)
-  expect(first.system).toContain('You are an AI agent running in Xingular Agent.')
+  expect(first.system).toContain('You are an AI agent running on Xingular Agent.')
   expect(first.system).toContain('You draft release notes.')
   expect(first.system).not.toContain('You have no unresolved work.')
   expect(first.update!.content).toContain('You have no unresolved work.')
@@ -310,11 +346,10 @@ test('the reporting guidance closes the stable prefix and never rides in a conte
   expect(first.system.indexOf('## Reporting your work')).toBeGreaterThan(first.system.indexOf('## Tools'))
   expect(first.update!.content).not.toContain('Reporting your work')
   expect(first.pack.delivery!.systemSectionIds.at(-1)).toBe('reporting')
-  // ADR-0079 strengthens ADR-0076's phase-led reporting: reader context, honest checks, flexible
-  // content-named headings and concise subagent reports. The change-report title palette and bold
-  // three- or four-word bullet labels stay suggestions.
+  // Reporting stays in the stable prefix, with a structured default for multi-part file changes.
   expect(REPORTING_GUIDANCE.length).toBeGreaterThan(3_000)
-  expect(REPORTING_GUIDANCE.length).toBeLessThan(6_500)
+  // The next-move rule (ADR-0079 amendment) raises the ceiling by 200 characters.
+  expect(REPORTING_GUIDANCE.length).toBeLessThan(6_700)
   expect(REPORTING_BUDGET).toBe(12_000)
   expect(REPORTING_GUIDANCE.match(/#### Example/g)).toHaveLength(2)
   expect(REPORTING_GUIDANCE).toContain('The final answer must always be fully self-contained')
@@ -324,12 +359,16 @@ test('the reporting guidance closes the stable prefix and never rides in a conte
   expect(REPORTING_GUIDANCE).toContain('Summarize routine verification instead of listing every check')
   expect(REPORTING_GUIDANCE).toContain('Use tables for mappings or comparisons')
   expect(REPORTING_GUIDANCE).toContain('Scale detail to complexity')
-  expect(REPORTING_GUIDANCE).toContain('Write in connected prose')
+  expect(REPORTING_GUIDANCE).toContain('Use connected prose for explanations')
   expect(REPORTING_GUIDANCE).toContain('Assume the person may have stepped away and lost the thread')
   expect(REPORTING_GUIDANCE).toContain('Write so they can pick the work back up cold')
   expect(REPORTING_GUIDANCE).toContain('If you did not run a check, say so; never imply that it passed')
   expect(REPORTING_GUIDANCE).toContain('When a check passed, state that plainly')
   expect(REPORTING_GUIDANCE).toContain('When someone needs to act, state the specific next step and why')
+  expect(REPORTING_GUIDANCE).toContain('a command to run, a screen or button to check, a test to try, a review to give')
+  expect(first.system).toContain("in the reply's prose and without a heading of its own")
+  expect(first.system).toContain('offer only a move this work surfaced')
+  expect(REPORTING_GUIDANCE).toContain('With no such move, say the work is done and stop; do not add a filler ending')
   expect(REPORTING_GUIDANCE).toContain('For a substantive reply with distinct parts, often structure it with Markdown headings')
   expect(REPORTING_GUIDANCE).toContain('not a fixed set; choose the wording that names the content')
   expect(REPORTING_GUIDANCE).toContain('Follow the file-link and citation format supplied by the active session or host')
@@ -340,12 +379,10 @@ test('the reporting guidance closes the stable prefix and never rides in a conte
   expect(REPORTING_GUIDANCE).toContain('- **Remember the chosen tab**')
   expect(REPORTING_GUIDANCE).toContain('## Verification')
   expect(REPORTING_GUIDANCE).toContain('## Older settings')
-  expect(REPORTING_GUIDANCE).toContain('# The selected tab survives a reload')
-  expect(REPORTING_GUIDANCE).toContain('# Diagnosis')
-  expect(REPORTING_GUIDANCE).toContain('# Rollback')
-  expect(REPORTING_GUIDANCE).toContain('# Open questions')
-  expect(REPORTING_GUIDANCE).toContain('These are suggestions, not a required set')
-  expect(REPORTING_GUIDANCE).toContain('Neither the title nor the bullets are required')
+  expect(REPORTING_GUIDANCE).toContain('use Markdown headings and concise lists in the final answer by default')
+  expect(REPORTING_GUIDANCE).toContain('Use numbered lists when the reader needs to follow steps in order')
+  expect(REPORTING_GUIDANCE).toContain('For a small single-file change, a short paragraph plus verification is sufficient')
+  expect(REPORTING_GUIDANCE).toContain('Follow a specific format requested by the person or active mode')
   expect(REPORTING_GUIDANCE).toContain('When you are a subagent, give the caller a concise report')
   expect(REPORTING_GUIDANCE).toContain('Include snippets only when the exact text is load-bearing')
   expect(REPORTING_GUIDANCE).not.toContain('In progress updates')

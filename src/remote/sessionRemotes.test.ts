@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { memorySecretStore } from '../accounts/secrets'
 import { createHarness, type Harness } from '../harness'
 import type { RunEvent } from '../sessions/contracts'
+import { MAX_FOLLOW_UP_CONTEXT_CHARS } from '../sessions/live'
 import type { PiEvent, PiSessionLike, SessionFactory } from '../sessions/runner'
 import { methods } from '../server/methods'
 import type { RemoteAddress } from './addresses'
@@ -26,8 +27,8 @@ afterEach(async () => {
   for (const harness of open.splice(0)) await harness.close()
 })
 
-/** A reusable fake Pi session whose replies echo the prompt. */
-function factory(): SessionFactory {
+/** A reusable fake Pi session whose replies echo the prompt, and which keeps the hidden messages it was given. */
+function factory(hidden: Array<{ customType: string; content: string }> = []): SessionFactory {
   let count = 0
   return async () => {
     let listener: (event: PiEvent) => void = () => undefined
@@ -38,7 +39,7 @@ function factory(): SessionFactory {
         listener({ type: 'message_start', message: { role: 'assistant' } })
         listener({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: `reply to ${text}` }] } })
       },
-      sendCustomMessage: async () => undefined,
+      sendCustomMessage: async (message) => { hidden.push({ customType: message.customType, content: message.content }) },
       abort: async () => undefined,
       dispose: () => undefined,
       rebind: async () => undefined
@@ -48,9 +49,10 @@ function factory(): SessionFactory {
 }
 
 function setup() {
+  const hidden: Array<{ customType: string; content: string }> = []
   const harness = createHarness({
     dataRoot: mkdtempSync(join(tmpdir(), 'rs-data-')), stateDir: mkdtempSync(join(tmpdir(), 'rs-state-')), secrets: memorySecretStore(),
-    sessionFactory: factory(), remoteControl: { addresses: () => [LAN], bindHost: '127.0.0.1' }
+    sessionFactory: factory(hidden), remoteControl: { addresses: () => [LAN], bindHost: '127.0.0.1' }
   })
   open.push(harness)
   harness.accounts.create('Main', 'apiKey')
@@ -60,10 +62,41 @@ function setup() {
   const table = methods(harness)
   // The server awaits a handler, so a synchronous refusal reaches a caller as a rejection.
   const call = new Proxy({} as Record<string, (params: Record<string, unknown>) => Promise<unknown>>, { get: (_, name: string) => async (params: Record<string, unknown>) => table[name](params) })
-  return { harness, run, call }
+  return { harness, run, call, hidden }
 }
 
 describe('remote control of a live session', () => {
+  it('shares a live session through the host API and loopback endpoint', async () => {
+    const { harness, run, call, hidden } = setup()
+    await expect(call['sessions.share.grant']({ sessionId: 'agent-1' })).rejects.toMatchObject({ code: 'not_found' })
+    await run('r1')
+    await tick()
+    const grant = await call['sessions.share.grant']({ sessionId: 'agent-1' }) as { id: string; token: string; url: string }
+    const request = async (method: string, params: object = {}) => {
+      const response = await fetch(grant.url, { method: 'POST', headers: { 'x-session-grant': grant.id, authorization: `Bearer ${grant.token}` }, body: JSON.stringify({ method, params }) })
+      return { status: response.status, body: await response.json() as any }
+    }
+    const snapshot = await request('snapshot')
+    expect(snapshot.body.result.events.some((event: { text?: string }) => event.text === 'reply to hello r1')).toBe(true)
+    const sent = await request('send', { text: 'and more', context: 'The header uses the shared button.' })
+    expect(sent.status).toBe(200)
+    // The note is context for the run, never part of the message the person sent.
+    expect(hidden.some((message) => message.customType === 'xingular-preamble' && message.content.includes('The header uses the shared button.'))).toBe(true)
+    expect((await request('send', { text: 'and again', context: 'x'.repeat(MAX_FOLLOW_UP_CONTEXT_CHARS + 1) })).status).toBe(400)
+    let received = false
+    await until(() => {
+      const events = harness.remotes.livePort('agent-1')
+      try { received = events.history().some((event) => event.type === 'message.completed' && (event.payload as { text?: string }).text === 'reply to and more'); return received } finally { events.close?.() }
+    })
+    expect(received).toBe(true)
+    const updates = await request('events', { cursor: snapshot.body.result.cursor })
+    expect(updates.body.result.events.some((entry: { event: { text?: string } }) => entry.event.text === 'reply to and more')).toBe(true)
+    expect((await request('approve', { requestId: 'stale', decision: 'approved' })).status).toBe(400)
+    harness.sessions.closeLive('agent-1')
+    expect((await request('snapshot')).status).toBe(401)
+    expect(await call['sessions.share.stop']({ id: grant.id })).toEqual({ stopped: false })
+  })
+
   it('needs a live session, then pairs through the host methods', async () => {
     const { harness, run, call } = setup()
     await expect(call['sessions.remoteControl.start']({ sessionId: 'agent-1' })).rejects.toMatchObject({ code: 'not_found' })

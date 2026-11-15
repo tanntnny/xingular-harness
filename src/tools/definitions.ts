@@ -6,6 +6,7 @@ export type HarnessCall =
   | 'recall.search' | 'recall.read'
   | 'trajectory.search' | 'trajectory.read'
   | 'wiki.search' | 'wiki.read' | 'wiki.list' | 'wiki.write'
+  | 'case.save' | 'cases.list' | 'cases.read'
   | 'skill.load' | 'plugin.propose'
 
 /** A JSON Schema object, kept loose so TypeBox, MCP, and the CLI can all use it. */
@@ -153,8 +154,62 @@ export const PLUGIN_PROPOSAL_TOOLS: HarnessToolDefinition[] = [{
   }
 }]
 
+/** Saved session cases: a note about one conversation, and the frozen runs behind it. */
+export const CASE_SAVE = 'case_save'
+export const CASES_LIST = 'cases_list'
+export const CASES_READ = 'cases_read'
+
+export const CASE_TOOLS: HarnessToolDefinition[] = [
+  {
+    name: CASE_SAVE,
+    call: 'case.save',
+    label: 'Save a session case',
+    description: 'Save this conversation as a case with the person\'s note about what went wrong or what to remember. Use when the person asks to save this session, or when they describe a failure they want kept. The reply in progress is not included; save after it ends. This writes a local case and changes no product code.',
+    parameters: {
+      type: 'object',
+      properties: {
+        note: text('The person\'s note: what happened, what was expected, or what to remember'),
+        title: text('A short title; defaults to the note\'s first line'),
+        tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags, such as plan-mode or context' }
+      },
+      required: ['note']
+    }
+  },
+  {
+    name: CASES_LIST,
+    call: 'cases.list',
+    label: 'List session cases',
+    description: 'List saved session cases, newest first, with each case\'s note, runs, status and tags. Use before a sweep or when the person asks what has been saved.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: text('Only cases whose title, note or tags contain this text'),
+        tag: text('Only cases with this tag'),
+        project: text('Only cases from this project id'),
+        since: text('Only cases created on or after this YYYY-MM-DD date'),
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum cases; defaults to 200' }
+      }
+    }
+  },
+  {
+    name: CASES_READ,
+    call: 'cases.read',
+    label: 'Read a session case',
+    description: 'Read one saved case: the person\'s note, the run summaries, what the agent was told, and the frozen transcript. Read in pages with offset when the reply says the transcript continues.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: text('The case id, or an unambiguous prefix'),
+        offset: { type: 'integer', minimum: 0, description: 'Character offset into the transcript; defaults to 0' },
+        limit: { type: 'integer', minimum: 1, maximum: 120000, description: 'Characters to return; defaults to 40000' }
+      },
+      required: ['id']
+    }
+  }
+]
+
 /** Every harness tool. */
-export const HARNESS_TOOLS: HarnessToolDefinition[] = [...RECALL_TOOLS, ...TRAJECTORY_TOOLS, ...WIKI_READ_TOOLS, ...WIKI_WRITE_TOOLS, ...SKILL_TOOLS, ...PLUGIN_PROPOSAL_TOOLS]
+export const HARNESS_TOOLS: HarnessToolDefinition[] = [...RECALL_TOOLS, ...TRAJECTORY_TOOLS, ...WIKI_READ_TOOLS, ...WIKI_WRITE_TOOLS, ...SKILL_TOOLS, ...PLUGIN_PROPOSAL_TOOLS, ...CASE_TOOLS]
 
 /** The harness tools every session has; `wiki_write` is added only when the caller switches it on. */
 export const DEFAULT_TOOL_NAMES = HARNESS_TOOLS.filter((tool) => tool.name !== WIKI_WRITE).map((tool) => tool.name)

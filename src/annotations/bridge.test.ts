@@ -54,7 +54,7 @@ describe('the page bridge', () => {
     const capture = new AnnotationCapture({ stateDir, bridge })
     try {
       const attached = await capture.attach('s1', { kind: 'bridge', name: 'Desktop' })
-      expect(capture.describe('s1')).toEqual({ kind: 'bridge', app: { kind: 'bridge', name: 'Desktop' }, inspecting: false, bridge: { snippet: attached.bridge!.snippet } })
+      expect(capture.describe('s1')).toEqual({ kind: 'bridge', attached: true, app: { kind: 'bridge', name: 'Desktop' }, inspecting: false, bridge: { snippet: attached.bridge!.snippet } })
     } finally {
       await capture.close()
     }

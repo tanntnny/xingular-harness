@@ -76,16 +76,16 @@ describe('Usage terminal page', () => {
     await vi.waitFor(() => expect(plain(overlay.render(80))).toContain('1.2M in'))
     const rows = overlay.render(80).map(stripTerminalSequences)
     expect(rows).toHaveLength(24)
-    expect(rows[0]).toContain('Analysis')
-    expect(rows[0]).toContain('Limits')
-    expect(rows[1]).toBe('─'.repeat(80))
+    expect(rows[1]).toContain('Analysis')
+    expect(rows[1]).toContain('Limits')
+    expect(rows[0]).toBe('─'.repeat(80))
     overlay.handleInput('\t')
     await vi.waitFor(() => expect(plain(overlay.render(80))).toContain('5-hour window'))
     expect(page.activeTab()).toBe('limits')
     overlay.handleInput('\x1b[Z')
     expect(page.activeTab()).toBe('analysis')
     overlay.render(80)
-    overlay.handleMouse({ type: 'click', button: 'left', x: 15, y: 0, screenX: 15, screenY: 0, width: 80, height: 24, shift: false, alt: false, ctrl: false })
+    overlay.handleMouse({ type: 'click', button: 'left', x: 15, y: 1, screenX: 15, screenY: 1, width: 80, height: 24, shift: false, alt: false, ctrl: false })
     expect(page.activeTab()).toBe('limits')
     overlay.handleInput('\x1b')
     expect(close).toHaveBeenCalledOnce()
@@ -202,6 +202,35 @@ it('colors a nearly exhausted window red', async () => {
 })
 
 
+it('renders consecutive compact windows with quota left and reset times', async () => {
+  const report = structuredClone(limits)
+  const provider = report.accounts[0]!.providers[0]!
+  provider.limits.push(
+    { id: 'weekly', label: 'Weekly window', windowMinutes: 10_080, usedPercent: 91, resetsAt: '2099-03-10T15:00:00.000Z', status: 'allowed' },
+    { id: 'monthly', label: 'Monthly window', windowMinutes: 43_200, remainingPercent: 100, resetsAt: '2099-03-10T15:00:00.000Z', status: 'allowed' },
+    { id: 'other', label: 'Requests', remaining: 42, unit: 'requests' }
+  )
+  const page = new UsagePage({ theme: () => theme, call: async () => structuredClone(report), changed: () => {}, initialTab: 'accounts' })
+  page.activate()
+  await vi.waitFor(() => expect(plain(page.render(100, 30))).toContain('Monthly'))
+  const rendered = page.render(100, 30)
+  const rows = rendered.map(stripTerminalSequences)
+  const first = rows.findIndex(row => row.includes('5 hours'))
+  expect(rows[first]).toContain('38% left')
+  expect(rows[first]).toContain('resets in')
+  expect(rows[first + 1]).toContain('Weekly')
+  expect(rows[first + 1]).toContain('9% left')
+  expect(rows[first + 2]).toContain('Monthly')
+  expect(rows[first + 2]).toContain('100% left')
+  expect(rows[first + 3]).toContain('Requests')
+  expect(rows[first + 3]).toContain('42 left')
+  expect(rendered[first + 1]).toContain(theme.fg('error', '9% left'))
+  for (const width of [40, 24]) {
+    for (const line of page.render(width, 30)) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+  }
+  page.dispose()
+})
+
 it('refreshes all accounts on entry and r, retaining cached readings on error without a local ledger', async () => {
   const report = structuredClone(limits)
   report.accounts.push({ accountId: 'b', label: 'Personal', plan: null, health: 'ok', providers: [] })
@@ -219,9 +248,9 @@ it('refreshes all accounts on entry and r, retaining cached readings on error wi
   expect(call).toHaveBeenCalledWith('terminal.usage.allLimits', { refresh: true })
   expect(call).not.toHaveBeenCalledWith('terminal.usage.summary', expect.anything())
   const text = plain(page.render(100, 40))
-  expect(text).toContain('cached · headers')
-  expect(text).toContain('unavailable')
-  expect(text).toContain('ago')
+  expect(text).toContain('mistral: unavailable')
+  expect(text).not.toContain('cached · headers')
+  expect(text).not.toContain('No documented usage endpoint')
   expect(text).not.toContain('7d ·')
   fail = true
   page.handleInput('r')

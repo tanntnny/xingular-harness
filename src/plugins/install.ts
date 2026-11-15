@@ -10,6 +10,7 @@ import { ensureSharedDir } from '../accounts/env'
 import { invalid, notFound } from '../core/errors'
 import { now } from '../core/fs'
 import type { Harness } from '../harness'
+import { receiptPackageSource } from '../hub/receipts'
 import { loadPi } from '../pi/runtime'
 import { ensureAdopted, list, type PluginScope } from './api'
 import * as attachments from './attachments'
@@ -114,6 +115,28 @@ export async function removeConfiguredSource(harness: Harness, source: string): 
   await packages.removeAndPersist(source)
 }
 
+/** Forgets what the harness holds about a package that is gone: its attachment choices, settings and code trust. */
+export function forgetPackage(harness: Harness, plugin: Pick<Plugin, 'id' | 'code'>): void {
+  const choices = attachments.load(harness.env.root)
+  for (const scope of [choices.global, ...Object.values(choices.agents), ...Object.values(choices.projects)]) {
+    scope.on = scope.on.filter((id) => id !== plugin.id && !id.startsWith(`${plugin.id}/`))
+    scope.off = scope.off.filter((id) => id !== plugin.id && !id.startsWith(`${plugin.id}/`))
+  }
+  delete choices.settings[plugin.id]
+  attachments.save(harness.env.root, choices)
+  if (plugin.code) harness.plugins.trust.revoke(plugin.code.hash)
+  changed(harness)
+}
+
+/** Registers a folder as a package source without installing anything else. Used to undo a removal. */
+export async function registerConfiguredFolder(harness: Harness, source: string): Promise<void> {
+  if (!isAbsolute(source)) throw invalid('Give the whole path of the folder.')
+  const { settings } = await manager(harness)
+  const named = settings.getGlobalSettings().packages ?? []
+  if (!named.some((entry) => (typeof entry === 'string' ? entry : entry.source) === source)) settings.setPackages([...named, source])
+  await settings.flush()
+}
+
 /** Removes an installed package without consulting Hub. Hub calls this while it owns the receipt transaction. */
 export async function removeDirect(harness: Harness, params: PluginScope & { pluginId: string }): Promise<Plugin[]> {
   const plugin = installed(await list(harness, params), params.pluginId)
@@ -124,20 +147,12 @@ export async function removeDirect(harness: Harness, params: PluginScope & { plu
   } else {
     await removeConfiguredSource(harness, plugin.install.source)
   }
-  const choices = attachments.load(harness.env.root)
-  for (const scope of [choices.global, ...Object.values(choices.agents), ...Object.values(choices.projects)]) {
-    scope.on = scope.on.filter((id) => id !== plugin.id && !id.startsWith(`${plugin.id}/`))
-    scope.off = scope.off.filter((id) => id !== plugin.id && !id.startsWith(`${plugin.id}/`))
-  }
-  delete choices.settings[plugin.id]
-  attachments.save(harness.env.root, choices)
-  if (plugin.code) harness.plugins.trust.revoke(plugin.code.hash)
-  changed(harness)
+  forgetPackage(harness, plugin)
   return list(harness, params)
 }
 
 async function hubReceiptForPackage(harness: Harness, source: string) {
-  const receipts = (await harness.hub.list()).installed.filter((receipt) => receipt.entry.delivery.kind === 'pi-package' && receipt.entry.delivery.source === source)
+  const receipts = (await harness.hub.list()).installed.filter((receipt) => receiptPackageSource(harness.env.root, receipt) === source)
   if (receipts.length > 1) throw invalid('More than one Hub receipt owns this package. Review the Hub receipts before changing it.')
   return receipts[0]
 }
@@ -158,8 +173,7 @@ export async function update(harness: Harness, params: PluginScope & { pluginId?
   const plugins = await list(harness, params)
   const plugin = params.pluginId ? installed(plugins, params.pluginId) : null
   if (plugin?.install.kind === 'folder') throw invalid(`${plugin.title} is a folder on this machine. Change its files to update it.`)
-  const receipts = (await harness.hub.list()).installed.filter((receipt) => receipt.entry.delivery.kind === 'pi-package')
-  const hubOwned = new Set(receipts.flatMap(receipt => receipt.entry.delivery.kind === 'pi-package' ? [receipt.entry.delivery.source] : []))
+  const hubOwned = new Set((await harness.hub.list()).installed.flatMap(receipt => receiptPackageSource(harness.env.root, receipt) ?? []))
   if (plugin && hubOwned.has(plugin.install.source)) throw invalid(`${plugin.title} is managed by Hub. Uninstall its receipt before installing another exact catalog version.`)
   const sources = plugin
     ? [plugin.install.source]

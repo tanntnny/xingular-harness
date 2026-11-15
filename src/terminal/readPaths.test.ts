@@ -13,7 +13,7 @@ it('reads absolute and home-relative paths outside the session working directory
   const cwd = join(root, 'repo')
   const home = join(root, 'fake-home')
   const outside = join(root, 'outside', 'notes.md')
-  const harnessData = join(home, '.xingular-harness', 'data', 'notes.md')
+  const harnessData = join(home, '.xagent', 'data', 'notes.md')
   mkdirSync(cwd, { recursive: true })
   mkdirSync(join(outside, '..'), { recursive: true })
   mkdirSync(join(harnessData, '..'), { recursive: true })
@@ -24,7 +24,7 @@ it('reads absolute and home-relative paths outside the session working directory
   try {
     const read = createReadTool(cwd)
     const absolute = await read.execute('absolute', { path: outside })
-    const tilde = await read.execute('tilde', { path: '~/.xingular-harness/data/notes.md' })
+    const tilde = await read.execute('tilde', { path: '~/.xagent/data/notes.md' })
     expect(absolute.content.filter(block => block.type === 'text').map(block => block.text).join('\n')).toContain('outside the repository')
     expect(tilde.content.filter(block => block.type === 'text').map(block => block.text).join('\n')).toContain('under the synthetic Harness home')
   } finally {

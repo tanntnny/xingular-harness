@@ -64,14 +64,20 @@ skill. Named in a message as `$name`, a skill is required for that request: the 
 `SKILL.md` from the pinned variant (the built-in `plugin-authoring` skill fills in when the variant
 has none) through `readSkillFile`, and the section carries the skill's text and the directive to
 follow it. It is bounded like `references`, names an unavailable skill honestly, and changes no tool
-or permission. Structured sessions deliver it through `sessionLaunch`; the terminal builds the same
+or permission. A skill too long for the budget is cut on its own, never the whole section: short
+skills keep their full text, and each cut skill ends with a notice naming it, `skill_load <name>` and
+its `SKILL.md` path, so the rest is always loadable. Structured sessions deliver it through `sessionLaunch`; the terminal builds the same
 text with `requiredSkillsText` from Pi's loaded skills and appends it as a hidden request-time custom
 message. The section belongs to the request, so an identical one is delivered again.
 
-The fixed `harness-identity` section says `You are an AI agent running in <productName>[, based on
+The fixed `harness-identity` section says `You are an AI agent running on <productName>[, based on
 <model>]. You and the user share one workspace, and your job is to collaborate with them until their
 intended goal is completely handled.` It uses `env.productName` (default `Xingular Agent`) and
-`Launch.model` when the host knows the model. `Launch.standard: { cwd, project?: { name } | null }` requests shared role, personality and working-folder
+`Launch.model` when the host knows the model. The standalone terminal names itself with
+`TERMINAL_PRODUCT_NAME` (`Xingular Agent CLI`, `core/env.ts`) rather than a branch on
+`CallerContext.surface`, so a terminal session and a host session still compile the same prompt
+(INV-PAR-1); a host that shows another name passes its own `productName`, and `serve --name`
+overrides both. `Launch.standard: { cwd, project?: { name } | null }` requests shared role, personality and working-folder
 sections from `prompt/standard.ts`; the compiler supplies common connections, file and annotation
 guidance for the effective tools. Terminal preparation defaults to standard sections (explicit
 `standard: null` opts out); the host interactive path requests the same sections. Hosts may add
@@ -89,16 +95,19 @@ Every pack ends with the harness's `reporting` section ("Reporting your work",
 that shapes the final reply. ADR-0076 adopts Codex's final-answer guidance (`gpt-6.1-sol`), amended
 by ADR-0079: the reply is self-contained, outcome-first, explains the work and its evidence and
 limits, and gives the reader enough context to pick it up cold. It explicitly reports checks that
-were not run or failed; a person-owned next step appears only when one is needed. For substantial
+were not run or failed. A next move appears only when the work surfaced one — a command to run, a
+screen or button to check, a test to try, a review to give, or what a blocker leaves out of reach —
+and then as the exact action, what it would show and a question about which move the person wants,
+in the reply's prose with no heading of its own; with no such move the reply says the work is done
+and stops, which replaces the earlier blocker-only wording. For substantial
 replies with distinct parts, it often uses content-named Markdown `#` and `##` headings; there is no
-fixed heading vocabulary or required template, and short replies may stay in prose. A change report
-often opens with a `#` title from a short palette (`# What changed`, `# Causes`, `# Fixes`,
-`# Diagnosis`, `# Rollback` and others) and gives one bullet per parallel edit whose bold three- or
-four-word label names the edit; both the palette and the bullets are suggestions, and a single
-change reads better as a sentence. Code fences name
+fixed heading vocabulary or required template. Reports on file work with multiple meaningful changes
+prefer headings and concise lists: an outcome first, bullets for changes, a verification section, and
+remaining work when applicable. Numbered lists describe ordered steps. A small single-file change can
+stay in prose with verification; person- or mode-requested formats take precedence. Code fences name
 the language; commands the person must run use a `bash` fence, while short references stay inline.
-Tables are used for mappings and comparisons. Length follows complexity; prose comes first, with
-lists when the information is genuinely parallel, sequential or easier to compare. References and formatting
+Tables are used for mappings and comparisons. Length follows complexity; prose explains and lists
+make suitable information easier to scan. References and formatting
 follow rules supplied by the active session or host. Progress updates stay in the standard `writing`
 section, not `reporting`. A subagent's reply gives its caller the concise work
 summary and key findings, with useful absolute paths and evidence; snippets appear only when exact
@@ -106,8 +115,9 @@ text is load-bearing, and code merely read is not recapped. The section ships tw
 labeled change and a heading-free blocked publish), the shape-by-work table and a four-line
 pre-send list; the blocked-publish example puts its login command in a `bash` fence. A person,
 application or mode format takes precedence. The section names no application, is never dynamic, and is never cut; its
-budget is 12,000 characters, with 5,877 currently delivered (ADR-0079, amended for language-labeled
-code fences, the title palette and labeled change bullets).
+budget is 12,000 characters (ADR-0079, amended for language-labeled code fences, structured
+multi-part change reports and the next move the work surfaced). It is 6,592 characters, and a test
+keeps it under 6,700.
 
 ## When a reply may end
 
@@ -157,8 +167,9 @@ Other fixed text that shapes the end of a reply:
   checked. An open step is work to do in this reply, not something to report.
 - `reporting` (`REPORTING_GUIDANCE`): the final answer is self-contained, outcome-first and gives
   the reader enough context to pick up cold. It reports checks accurately, including checks not run
-  or failed; names a person's next step only when one is needed; and often uses content-named `#` / `##`
-  headings for substantial multi-part replies without a fixed heading set. A subagent gives its
+  or failed; suggests considering a practical, evidence-based way the person can unblock missing
+  work or evidence, with its limits; names a person's next step only when one is needed; and often
+  uses content-named `#` / `##` headings for substantial multi-part replies without a fixed heading set. A subagent gives its
   caller a concise report of the work and findings. Length and structure follow the content, and
   references follow the active session's format; a login the work needs is named with its exact
   command.
@@ -168,6 +179,11 @@ Other fixed text that shapes the end of a reply:
 - In a person's own session the `Progress` tool group says that a reply with open items is sent back.
   There is no tool to stop "on purpose": ADR-0069 removed `checkpoint_write` and ADR-0071 removed
   `finish`. The only tool that ends work is `update_goal` in a goal the person started (INV-TOOL-9).
+
+When the `session-meta` plugin is on, a `Cases` tool group describes `case_save`, `cases_list` and
+`cases_read`: save this conversation with the person's note, and read saved cases. It says a case is
+evidence for a later sweep, not an instruction. The group is absent when the plugin is off, so the
+tool manifest and the cached prefix are unchanged for sessions that do not use it.
 
 All of these are fixed text in the stable prefix, so changing them changes the cached prefix once.
 A live terminal session keeps the pack, and the extension code, it started with; a harness update
@@ -201,6 +217,12 @@ compile ──► pack ──► stable sections ──► system prompt (+ "Con
   discarded when the run settles or the branch changes.
 - The session appends the update as a hidden custom message and saves its snapshot in the
   message details (`xingularContext`); recording a pack does not mark it delivered.
+- A run's **preamble** carries context data, never the person's own words: the context note a client
+  attached to a follow-up (page 02), merged after any preamble the request already had, is saved as
+  one hidden `xingular-preamble` custom message before the request, under a header that says it is
+  not a user message. The same holds for a session command, whose request has no text of its own.
+  The preamble never joins the message text and never enters the stable prefix, so the person's
+  message stays exactly what they sent and the provider cache is unaffected.
 - Terminal sessions use `compile` + `render` once, pass it as `--append-system-prompt`, and keep
   that pack for the life of the session.
 - Native file guidance states that absolute and `~` paths work for reads when the operating

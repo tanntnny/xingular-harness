@@ -14,7 +14,7 @@ import { isWithinWorkspace, verifyWorkspaceRoot } from './workspace'
 const MARKER_PREFIX = '__XINGULAR_WORKSPACE_SANDBOX_STARTED_'
 const bashWriteScope = new AsyncLocalStorage<WorkspaceWriteScope>()
 
-/** `read-only` (plan mode) permits no workspace writes, no network and no outside processes. */
+/** `read-only` (plan mode) restricts local writes but permits network access. */
 export type WorkspaceWriteScope = 'workspace' | 'outside' | 'read-only'
 
 export function runWithWorkspaceWriteScope<T>(scope: WorkspaceWriteScope, action: () => T): T {
@@ -109,8 +109,7 @@ function sbplString(value: string): string {
   return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n')}"`
 }
 
-// Read-only commands need no mach services; denying them all keeps a command from acting through
-// system daemons (preferences, Apple Events, Launch Services), which the file rules do not cover.
+// Permit DNS resolution without granting access to arbitrary system daemons.
 function macReadOnlyProfile(tempRoot: string): string {
   return [
     '(version 1)',
@@ -123,6 +122,9 @@ function macReadOnlyProfile(tempRoot: string): string {
     '(allow process-fork)',
     '(allow process-exec)',
     '(allow signal (target same-sandbox))',
+    '(allow network*)',
+    '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
+    '(allow mach-lookup (global-name "com.apple.mDNSResponder"))',
     '(allow sysctl-read)'
   ].join('')
 }
@@ -198,7 +200,7 @@ function readOnlySandboxCommand(platform: NodeJS.Platform, tempRoot: string, cwd
       executable,
       marker,
       args: [
-        '--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net', '--unshare-ipc',
+        '--die-with-parent', '--new-session', '--unshare-pid', '--unshare-ipc',
         '--ro-bind', '/', '/',
         '--dev', '/dev',
         '--proc', '/proc',
@@ -309,10 +311,14 @@ function runProcess(
   })
 }
 
-function assertNoExternalHardlinks(workspaceRoot: string): void {
+/** Lets the harness answer its other callers (long polls, renders) between directories of a large workspace. */
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
+async function assertNoExternalHardlinks(workspaceRoot: string): Promise<void> {
   const inodes = new Map<string, { internalLinks: number; totalLinks: number; samplePath: string }>()
 
-  const visit = (directory: string): void => {
+  const visit = async (directory: string): Promise<void> => {
+    await yieldToEventLoop()
     let entries: Dirent[]
     try {
       entries = readdirSync(directory, { withFileTypes: true })
@@ -330,7 +336,7 @@ function assertNoExternalHardlinks(workspaceRoot: string): void {
       }
       if (stats.isSymbolicLink()) continue
       if (stats.isDirectory()) {
-        visit(path)
+        await visit(path)
         continue
       }
       if (!stats.isFile()) continue
@@ -342,7 +348,7 @@ function assertNoExternalHardlinks(workspaceRoot: string): void {
     }
   }
 
-  visit(workspaceRoot)
+  await visit(workspaceRoot)
   for (const inode of inodes.values()) {
     if (inode.totalLinks > inode.internalLinks) {
       throw new Error(`Workspace write-boundary sandbox cannot safely run Bash because ${inode.samplePath} has a hard-link alias outside the workspace; remove the alias or replace the file with a copy.`)
@@ -408,7 +414,7 @@ export function createWorkspaceBashOperations(
         return { exitCode: result.exitCode }
       }
 
-      assertNoExternalHardlinks(root)
+      await assertNoExternalHardlinks(root)
       const spec = workspaceSandboxCommand(platform, root, canonicalCwd, command)
       const result = await runProcess(spec, canonicalCwd, execOptions, spec.marker)
       return { exitCode: result.exitCode }

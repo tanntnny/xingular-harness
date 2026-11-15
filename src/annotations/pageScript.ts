@@ -504,7 +504,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
             rect.height = Math.min(original.bottom, clip.bottom) - rect.top
             if (rect.width <= 0 || rect.height <= 0) continue
             const box = document.createElement('div')
-            box.style.cssText = 'all:initial!important;position:absolute!important;pointer-events:none!important;box-sizing:border-box!important;left:' + rect.left + 'px!important;top:' + rect.top + 'px!important;width:' + rect.width + 'px!important;height:' + rect.height + 'px!important;border:2px solid Highlight!important;background:color-mix(in srgb, Highlight 12%, transparent)!important;'
+            box.style.cssText = 'all:initial!important;position:absolute!important;pointer-events:none!important;box-sizing:border-box!important;left:' + rect.left + 'px!important;top:' + rect.top + 'px!important;width:' + rect.width + 'px!important;height:' + rect.height + 'px!important;border:2px solid #a394ff!important;border-radius:6px!important;'
             overlay.append(box)
           }
           document.documentElement.append(overlay)
@@ -512,28 +512,90 @@ export const PAGE_SCRIPT = String.raw`(() => {
         const schedule = () => { if (!frame) frame = setTimeout(draw, 16) }
         const envelope = target => ({ url: location.href, title: bounded(document.title, 200), documentId, target })
 
-        // ---- Inspect mode (PROP-0018): hover outlines a component, a click opens a comment popover.
-        // Everything drawn lives in a closed shadow root, so page CSS and scripts cannot reach it;
-        // a page can still call this helper, so hosts treat each result as untrusted.
+        // ---- Inspect mode & Floating Bottom Toolbar (PROP-0018): hover outlines a component when
+        // Pick is active, a click opens a comment popover, and the bottom toolbar lets the person
+        // toggle Pick off to route normally, review queued notes, type a prompt to send the batch,
+        // and inspect Before/After changes with Apply, Discard, or Annotate more.
         let inspect = null
+        // The tray is one flat frosted-glass surface: neutral chrome, the Workspace blue accent for
+        // primary actions and the border-only outline with the impeccable live glide.
         const INSPECT_CSS = ':host{all:initial!important}' +
-          '.layer{position:fixed;inset:0;pointer-events:none;z-index:2147483647;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:light dark}' +
-          '.box{position:fixed;box-sizing:border-box;border:2px solid #3b82f6;background:rgba(59,130,246,.12);border-radius:2px;display:none}' +
-          '.box.frozen{border-color:#f97316;background:rgba(249,115,22,.12)}' +
-          '.chip{position:fixed;display:none;padding:2px 6px;border-radius:4px;background:#1e293b;color:#f8fafc;font-size:11px;white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis}' +
-          '.chip b{font-weight:600;color:#93c5fd}' +
-          '.chip.refused{background:#334155;color:#e2e8f0;font-style:italic}' +
-          '.pop{position:fixed;display:none;width:320px;box-sizing:border-box;padding:10px;border-radius:8px;pointer-events:auto;background:Canvas;color:CanvasText;border:1px solid rgba(127,127,127,.35);box-shadow:0 8px 28px rgba(0,0,0,.28)}' +
-          '.what{font-size:11px;opacity:.7;margin:0 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-          'textarea{all:unset;display:block;box-sizing:border-box;width:100%;min-height:68px;max-height:200px;padding:6px 8px;border-radius:6px;border:1px solid rgba(127,127,127,.45);font:inherit;font-size:13px;white-space:pre-wrap;overflow:auto;background:Field;color:FieldText}' +
-          'textarea:focus{outline:2px solid #3b82f6;outline-offset:-1px}' +
+          '.layer{--xann-accent:#b3b9f4;--xann-accent-hover:#c4c9f7;--xann-accent-foreground:#1d2252;--xann-primary:var(--xann-accent);--xann-primary-hover:var(--xann-accent-hover);--xann-ink:#f2f2f3;--xann-ink-dim:#a6a6ad;--xann-placeholder:#8a8a91;--xann-glass:rgba(20,20,22,.68);--xann-glass-strong:rgba(20,20,22,.86);--xann-hairline:rgba(255,255,255,.12);--xann-ease:cubic-bezier(.22,1,.36,1);--xann-radius:14px;--xann-radius-control:9px;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:light dark}' +
+          '.box{position:fixed;box-sizing:border-box;left:0;top:0;width:0;height:0;pointer-events:none;border:2px solid var(--xann-accent);border-radius:6px;opacity:0;transition:top 140ms var(--xann-ease),left 140ms var(--xann-ease),width 140ms var(--xann-ease),height 140ms var(--xann-ease),opacity 120ms ease,border-color 120ms ease}' +
+          '.box.on{opacity:1}' +
+          '.box.frozen{border-color:#d8dcff}' +
+          '@keyframes xann-rise{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}' +
+          '.chip{position:fixed;padding:3px 7px;border-radius:6px;background:var(--xann-glass-strong);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);color:var(--xann-ink);font-size:11px;white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis;border:1px solid var(--xann-hairline);opacity:0;transition:top 140ms var(--xann-ease),left 140ms var(--xann-ease),opacity 120ms ease}' +
+          '.chip.on{opacity:1}' +
+          '.chip b{font-weight:600;color:#e9e9ec}' +
+          '.chip.refused{color:#ffe6a8;border-color:rgba(255,214,102,.4)}' +
+          '.pins{position:fixed;inset:0;pointer-events:none}' +
+          '.pin{position:fixed;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#26262a;color:#fff;font-size:10px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.4);border:1.5px solid #fff}' +
+          '.pop{position:fixed;display:none;width:320px;box-sizing:border-box;padding:10px;border-radius:var(--xann-radius);pointer-events:auto;background:var(--xann-glass-strong);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);color:var(--xann-ink);border:1px solid var(--xann-hairline);box-shadow:0 18px 44px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.12);animation:xann-rise 130ms var(--xann-ease)}' +
+          '.what{font-size:11px;color:var(--xann-ink-dim);margin:0 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+          '.retarget{display:flex;gap:6px;margin:0 0 6px}' +
+          '.retarget button{flex:1;justify-content:center;padding:4px 8px;font-size:11px;color:var(--xann-ink-dim);background:rgba(255,255,255,.05);border-color:var(--xann-hairline)}' +
+          '.retarget button:hover:not([disabled]){color:var(--xann-ink);background:rgba(255,255,255,.13)}' +
+          '.retarget button svg{width:12px;height:12px}' +
+          'textarea{all:unset;display:block;box-sizing:border-box;width:100%;min-height:68px;max-height:200px;padding:6px 8px;border-radius:var(--xann-radius-control);border:1px solid var(--xann-hairline);font:inherit;font-size:13px;white-space:pre-wrap;overflow:auto;background:rgba(255,255,255,.07);color:var(--xann-ink);transition:border-color 120ms ease,background 120ms ease}' +
+          'textarea::placeholder{color:var(--xann-placeholder)}' +
+          'textarea:focus{outline:2px solid rgba(255,255,255,.45);outline-offset:-1px;background:rgba(255,255,255,.1)}' +
           '.row{display:flex;gap:6px;margin-top:8px;justify-content:flex-end;flex-wrap:wrap}' +
-          'button{all:unset;cursor:pointer;padding:4px 9px;border-radius:6px;font-size:12px;border:1px solid rgba(127,127,127,.45)}' +
-          'button:hover{background:rgba(127,127,127,.15)}button:focus-visible{outline:2px solid #3b82f6}' +
-          'button.primary{background:#2563eb;border-color:#2563eb;color:#fff}button.primary:hover{background:#1d4ed8}' +
+          'button{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 10px;border-radius:var(--xann-radius-control);font-size:12px;border:1px solid var(--xann-hairline);color:var(--xann-ink);display:inline-flex;align-items:center;gap:6px;transition:background 120ms ease,border-color 120ms ease,color 120ms ease}' +
+          'button svg{width:14px;height:14px;flex:0 0 auto}' +
+          'button:hover{background:rgba(255,255,255,.12)}button:focus-visible{outline:2px solid rgba(255,255,255,.6);outline-offset:2px}' +
+          'button.primary{background:var(--xann-primary);border-color:transparent;color:var(--xann-accent-foreground)}button.primary:hover{background:var(--xann-primary-hover)}' +
+          'button.danger{background:#b93a3a;border-color:rgba(244,160,160,.5);color:#fff}button.danger:hover{background:#c94747}' +
           'button[disabled]{opacity:.45;cursor:default}' +
-          '.hint{margin-top:6px;font-size:10px;opacity:.55;text-align:right}' +
-          '.toast{position:fixed;right:16px;bottom:16px;padding:6px 10px;border-radius:6px;background:#1e293b;color:#f8fafc;font-size:12px;display:none}'
+          '.hint{margin-top:6px;font-size:10px;color:var(--xann-ink-dim);text-align:right}' +
+          '.toast{position:fixed;right:16px;bottom:72px;padding:6px 10px;border-radius:var(--xann-radius-control);background:var(--xann-glass-strong);backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);color:var(--xann-ink);font-size:12px;display:none;border:1px solid var(--xann-hairline);box-shadow:0 10px 26px rgba(0,0,0,.34)}' +
+          '.bar{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);width:max-content;pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;row-gap:6px;padding:6px 8px;border-radius:var(--xann-radius);background:var(--xann-glass);backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);color:var(--xann-ink);box-shadow:0 18px 44px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.1);max-width:calc(100vw - 24px);box-sizing:border-box}' +
+          '.dot{width:8px;height:8px;border-radius:50%;background:#3ecf8e;flex-shrink:0}' +
+          '.dot.working{background:#f0b04b;box-shadow:0 0 0 3px rgba(240,176,75,.25)}' +
+          '.dot.review{background:#cfcfd6;box-shadow:0 0 0 3px rgba(207,207,214,.25)}' +
+          '.bar .group{display:inline-flex;align-items:center;gap:6px}' +
+          '.bar .group+.group{border-left:1px solid var(--xann-hairline);padding-left:8px;margin-left:2px}' +
+          '.bar button{background:rgba(255,255,255,.06);border-color:transparent;color:var(--xann-ink);padding:5px 10px;border-radius:var(--xann-radius-control);white-space:nowrap;font-weight:500}' +
+          '.bar button:hover{background:rgba(255,255,255,.13);border-color:var(--xann-hairline)}' +
+          '.bar button[aria-pressed="true"]{background:rgba(255,255,255,.22);border-color:transparent;color:#fff}' +
+          '.bar button[aria-pressed="false"]{color:var(--xann-ink-dim)}' +
+          '.bar button[aria-pressed="false"]:hover{color:var(--xann-ink)}' +
+          '.bar button.primary{background:var(--xann-primary);border-color:transparent;color:var(--xann-accent-foreground)}' +
+          '.bar button.primary:hover{background:var(--xann-primary-hover)}' +
+          '.bar button.danger{background:#b93a3a;border-color:rgba(244,160,160,.5);color:#fff}' +
+          '.bar button.danger:hover{background:#c94747}' +
+          '.bar button.icon-only,button.icon-only{width:28px;height:28px;padding:0;justify-content:center}' +
+          '.bar-prompt{all:unset;box-sizing:border-box;width:210px;padding:5px 10px;border-radius:var(--xann-radius-control);background:rgba(255,255,255,.07);border:1px solid var(--xann-hairline);color:var(--xann-ink);font-size:12px;transition:border-color 120ms ease,background 120ms ease}' +
+          '.bar-prompt::placeholder{color:var(--xann-placeholder)}' +
+          '.bar-prompt:focus{border-color:rgba(255,255,255,.4);background:rgba(255,255,255,.12);box-shadow:0 0 0 2px rgba(255,255,255,.1)}' +
+          '.steer-group,.review-group,.variants-group{display:inline-flex;align-items:center;gap:6px}' +
+          '.seg-group{display:inline-flex;padding:2px;border-radius:var(--xann-radius-control);background:rgba(255,255,255,.07);border:1px solid var(--xann-hairline)}' +
+          '.seg-group button{border:none;background:transparent;padding:3px 9px;font-size:11px;border-radius:7px}' +
+          '.seg-group button[aria-pressed="true"]{background:rgba(255,255,255,.22);color:#fff}' +
+          '.drawer{position:fixed;bottom:72px;left:50%;transform:translateX(-50%);pointer-events:auto;display:none;width:min(420px,calc(100vw - 24px));max-height:240px;overflow:auto;padding:10px;border-radius:var(--xann-radius);background:var(--xann-glass-strong);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);color:var(--xann-ink);border:1px solid var(--xann-hairline);box-shadow:0 18px 44px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.12);box-sizing:border-box;animation:xann-rise 130ms var(--xann-ease)}' +
+          '.drawer-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:11px;color:var(--xann-ink-dim)}' +
+          '.drawer-list{display:flex;flex-direction:column;gap:6px}' +
+          '.drawer-item{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:var(--xann-radius-control);background:rgba(255,255,255,.06);font-size:12px}' +
+          '.drawer-item-meta{font-size:11px;color:var(--xann-ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+          '.status-pill{font-size:11px;color:var(--xann-ink-dim);padding:0 4px;white-space:nowrap}' +
+          '@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.bar{background:rgba(16,15,24,.95)}.pop,.drawer,.chip,.toast{background:rgba(16,15,24,.97)}}' +
+          '@media (forced-colors:active){.bar,.pop,.drawer,.chip,.toast{background:Canvas!important;backdrop-filter:none!important;color:CanvasText!important;border-color:ButtonText!important}.box{border-color:Highlight!important;background:transparent!important}.bar button{color:ButtonText!important;border-color:ButtonText!important}}' +
+          '@media (prefers-reduced-motion:reduce){.box,.chip,.pop,.drawer{transition:none!important;animation:none!important}}'
+        // Small original glyphs: no icon library reaches an injected page, and page CSP does not block
+        // inline SVG markup. Strokes use currentColor so pressed and primary states recolor them.
+        const ICONS = {
+          pick: '<path d="M5 3.2l6.3 16.1 2.1-6.3 6.3-2.1z"/>',
+          queue: '<path d="M4 7h16M4 12h16M4 17h10"/>',
+          send: '<path d="M12 19V6M6 11.5l6-6 6 6"/>',
+          apply: '<path d="M5 12.5l4.3 4.3L19 6.5"/>',
+          discard: '<path d="M9 7L4 12l5 5M4 12h9.5a5.5 5.5 0 0 1 0 11H11"/>',
+          more: '<path d="M12 6v12M6 12h12"/>',
+          parent: '<path d="M12 20V5M5.5 11.5l6.5-6.5 6.5 6.5"/>',
+          child: '<path d="M12 4v15M5.5 12.5l6.5 6.5 6.5-6.5"/>',
+          close: '<path d="M7 7l10 10M17 7L7 17"/>',
+          options: '<path d="M4 5h6v6H4zM14 5h6v6h-6zM9 14h6v6H9z"/>'
+        }
+        const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>'
         const label = element => {
           const tag = element.tagName.toLowerCase()
           const id = element.id ? '#' + element.id : ''
@@ -549,25 +611,92 @@ export const PAGE_SCRIPT = String.raw`(() => {
           node.style.top = top + 'px'
           node.style.left = left + 'px'
         }
+        const readStoredPick = fallback => {
+          try {
+            const raw = sessionStorage.getItem('__xagent_pick_active')
+            if (raw === '0') return false
+            if (raw === '1') return true
+          } catch {}
+          return fallback
+        }
+        const writeStoredPick = value => {
+          try { sessionStorage.setItem('__xagent_pick_active', value ? '1' : '0') } catch {}
+        }
         const stopInspect = () => {
           if (!inspect) return
           inspect.listeners.forEach(remove => remove())
           inspect.host.remove()
           inspect = null
         }
-        const startInspect = captureId => {
+        const startInspect = (captureId, initialPick, initialSync) => {
           stopInspect()
+          const pickActive = typeof initialPick === 'boolean' ? initialPick : readStoredPick(true)
+          writeStoredPick(pickActive)
           const host = document.createElement('div')
           overlays.add(host)
           host.setAttribute('data-harness-annotation-overlay', '')
           host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;'
           const shadow = host.attachShadow({ mode: 'closed' })
-          shadow.innerHTML = '<style>' + INSPECT_CSS + '</style><div class="layer"><div class="box"></div><div class="chip"></div>' +
-            '<div class="pop" role="dialog" aria-label="Annotate"><p class="what"></p><textarea placeholder="What should change?" aria-label="Comment"></textarea>' +
+          shadow.innerHTML = '<style>' + INSPECT_CSS + '</style><div class="layer"><div class="pins"></div><div class="box"></div><div class="chip"></div>' +
+            '<div class="pop" role="dialog" aria-label="Annotate"><p class="what"></p>' +
+            '<div class="retarget" role="group" aria-label="Change the target component" style="display:none">' +
+            '<button data-retarget="parent" title="Annotate the component around this one (Alt+Up)">' + icon('parent') + 'Parent</button>' +
+            '<button data-retarget="child" title="Back to the component inside this one (Alt+Down)" disabled>' + icon('child') + 'Child</button>' +
+            '</div>' +
+            '<textarea placeholder="What should change?" aria-label="Comment"></textarea>' +
             '<div class="row"><button data-action="save">Annotate</button><button class="primary" data-action="send">Annotate &amp; send</button></div>' +
-            '<div class="hint">Esc cancel · ⌘↵ annotate &amp; send · the agent can read every annotation</div></div><div class="toast" role="status"></div></div>'
+            '<div class="hint">Esc cancel · ⌘↵ annotate &amp; send · ⌥↑ parent · the agent can read every annotation</div></div>' +
+            '<div class="drawer" role="region" aria-label="Queued annotations"><div class="drawer-head"><span class="drawer-title">Queued annotations</span><button data-bar-action="clear-queue">Clear</button></div><div class="drawer-list"></div></div>' +
+            '<div class="bar" role="toolbar" aria-label="Live annotator">' +
+            '<span class="dot" title="Annotator status"></span>' +
+            '<span class="group">' +
+            '<button data-bar-action="toggle-pick" aria-pressed="' + (pickActive ? 'true' : 'false') + '" title="Toggle element picker (disable to click and navigate normally)">' + icon('pick') + 'Pick</button>' +
+            '<button data-bar-action="toggle-queue" title="View queued annotations">' + icon('queue') + '<span class="queue-count">0</span> queued</button>' +
+            '</span>' +
+            '<span class="group steer-group">' +
+            '<input class="bar-prompt" type="text" placeholder="Add instructions &amp; send queued…" aria-label="Prompt instructions" />' +
+            '<button data-bar-action="toggle-alternatives" aria-pressed="false" title="Ask the agent for three alternatives instead of one fix">' + icon('options') + '3 options</button>' +
+            '<button class="primary" data-bar-action="send-batch">' + icon('send') + '<span class="label">Send</span></button>' +
+            '</span>' +
+            '<span class="group variants-group" style="display:none">' +
+            '<span class="status-pill">Pick one</span>' +
+            '<div class="seg-group" role="group" aria-label="Alternatives">' +
+            '<button data-bar-action="variant-1" aria-pressed="true">1</button>' +
+            '<button data-bar-action="variant-2" aria-pressed="false">2</button>' +
+            '<button data-bar-action="variant-3" aria-pressed="false">3</button>' +
+            '</div>' +
+            '<button class="primary" data-bar-action="variant-accept">' + icon('apply') + 'Use this</button>' +
+            '</span>' +
+            '<span class="group review-group" style="display:none">' +
+            '<span class="status-pill">Review fix</span>' +
+            '<div class="seg-group" role="group" aria-label="Inspect before or after">' +
+            '<button data-bar-action="view-before" aria-pressed="false">Before</button>' +
+            '<button data-bar-action="view-after" aria-pressed="true">After</button>' +
+            '</div>' +
+            '<button class="primary" data-bar-action="review-apply">' + icon('apply') + 'Apply</button>' +
+            '<button class="danger" data-bar-action="review-discard">' + icon('discard') + 'Discard</button>' +
+            '<button data-bar-action="review-more">' + icon('more') + 'Annotate more</button>' +
+            '</span>' +
+            '<span class="group">' +
+            '<button class="icon-only" data-bar-action="close" title="Close annotator toolbar" aria-label="Close">' + icon('close') + '</button>' +
+            '</span>' +
+            '</div>' +
+            '<div class="toast" role="status"></div></div>'
           const $ = selector => shadow.querySelector(selector)
-          const state = { captureId, host, shadow, listeners: [], hovered: null, refusal: null, pointer: null, frozen: null, frame: 0, results: [], box: $('.box'), chip: $('.chip'), pop: $('.pop'), what: $('.what'), input: $('textarea'), toast: $('.toast'), toastTimer: 0 }
+          const state = {
+            captureId, host, shadow, listeners: [], hovered: null, refusal: null, pointer: null, frozen: null, frame: 0,
+            pickActive, drawerOpen: false, localQueued: [], syncedQueued: null, agentBusy: false, review: null, alternatives: false, variants: null, variant: 1,
+            events: [],
+            pins: $('.pins'), box: $('.box'), chip: $('.chip'), pop: $('.pop'), what: $('.what'), input: $('textarea'),
+            retargetRow: $('.retarget'), parentBtn: $('[data-retarget="parent"]'), childBtn: $('[data-retarget="child"]'), path: [],
+            drawer: $('.drawer'), drawerList: $('.drawer-list'), bar: $('.bar'), dot: $('.dot'),
+            pickBtn: $('[data-bar-action="toggle-pick"]'), queueBtn: $('[data-bar-action="toggle-queue"]'), queueCount: $('.queue-count'),
+            steerGroup: $('.steer-group'), barPrompt: $('.bar-prompt'), sendBatchBtn: $('[data-bar-action="send-batch"]'), sendLabel: $('[data-bar-action="send-batch"] .label'),
+            altBtn: $('[data-bar-action="toggle-alternatives"]'), variantsGroup: $('.variants-group'),
+            variantBtns: [1, 2, 3].map(n => $('[data-bar-action="variant-' + n + '"]')),
+            reviewGroup: $('.review-group'), beforeBtn: $('[data-bar-action="view-before"]'), afterBtn: $('[data-bar-action="view-after"]'),
+            toast: $('.toast'), toastTimer: 0
+          }
           inspect = state
           const on = (node, type, handler, options = true) => {
             node.addEventListener(type, handler, options)
@@ -583,29 +712,142 @@ export const PAGE_SCRIPT = String.raw`(() => {
               on(root, 'scroll', () => repaint(), { capture: true, passive: true })
             }
           }
+          const currentQueue = () => state.syncedQueued ?? state.localQueued
+          // The agent wrote three alternatives into the source inside [data-annotate-variants]; showing one is only
+          // a change to the page in front of the person. Nothing is written until they accept.
+          const applyVariant = () => {
+            if (!state.variants) return
+            for (const wrapper of document.querySelectorAll('[data-annotate-variants]')) {
+              for (const child of wrapper.children) {
+                const n = child.getAttribute('data-annotate-variant')
+                if (!n) continue
+                const show = n === String(state.variant)
+                child.hidden = !show
+                child.style.display = show ? '' : 'none'
+              }
+            }
+          }
+          const renderToolbar = () => {
+            const list = currentQueue()
+            state.pickBtn.setAttribute('aria-pressed', state.pickActive ? 'true' : 'false')
+            state.queueCount.textContent = String(list.length)
+            const working = state.agentBusy || state.review?.status === 'working'
+            const reviewing = state.review?.status === 'review'
+            const choosing = Boolean(state.variants) && !reviewing
+            state.altBtn.setAttribute('aria-pressed', state.alternatives ? 'true' : 'false')
+            state.variantsGroup.style.display = choosing ? 'flex' : 'none'
+            if (choosing) {
+              state.variantBtns.forEach((button, index) => {
+                button.setAttribute('aria-pressed', state.variant === index + 1 ? 'true' : 'false')
+                button.disabled = index + 1 > state.variants.count
+              })
+              applyVariant()
+            }
+            state.dot.className = 'dot' + (working ? ' working' : reviewing ? ' review' : '')
+            state.sendLabel.textContent = working ? 'Queue' : 'Send'
+            state.steerGroup.style.display = reviewing || choosing ? 'none' : 'flex'
+            state.reviewGroup.style.display = reviewing ? 'flex' : 'none'
+            if (reviewing) {
+              const view = state.review.view === 'before' ? 'before' : 'after'
+              state.beforeBtn.setAttribute('aria-pressed', view === 'before' ? 'true' : 'false')
+              state.afterBtn.setAttribute('aria-pressed', view === 'after' ? 'true' : 'false')
+              state.beforeBtn.disabled = !state.review.canToggle
+              state.afterBtn.disabled = !state.review.canToggle
+            }
+            if (!list.length) state.drawerOpen = false
+            state.drawer.style.display = state.drawerOpen ? 'block' : 'none'
+            if (state.drawerOpen) {
+              state.drawerList.innerHTML = ''
+              list.forEach((item, index) => {
+                const row = document.createElement('div')
+                row.className = 'drawer-item'
+                const info = document.createElement('div')
+                info.style.minWidth = '0'
+                const title = document.createElement('div')
+                title.textContent = '#' + (index + 1) + ' ' + bounded(item.body, 80)
+                const meta = document.createElement('div')
+                meta.className = 'drawer-item-meta'
+                meta.textContent = item.label || ''
+                info.append(title, meta)
+                const del = document.createElement('button')
+                del.className = 'icon-only'
+                del.innerHTML = icon('close')
+                del.setAttribute('aria-label', 'Remove annotation')
+                if (item.id) del.setAttribute('data-remove-id', item.id)
+                del.setAttribute('data-remove-index', String(index))
+                row.append(info, del)
+                state.drawerList.append(row)
+              })
+            }
+          }
+          const renderPins = () => {
+            state.pins.innerHTML = ''
+            const list = currentQueue()
+            list.forEach((item, index) => {
+              if (!item.target || item.target.kind === 'page') return
+              if (item.url && item.url !== location.href) return
+              try {
+                const matched = resolve(item.target)
+                if (matched.state !== 'matched') return
+                const rect = matched.element ? matched.element.getBoundingClientRect() : matched.range ? matched.range.getBoundingClientRect() : matched.segments?.length ? unionRect(segmentRects(matched.segments)) : null
+                if (!rect || (rect.width <= 0 && rect.height <= 0)) return
+                const pin = document.createElement('div')
+                pin.className = 'pin'
+                pin.textContent = String(index + 1)
+                pin.style.left = Math.max(2, Math.min(innerWidth - 22, rect.left - 6)) + 'px'
+                pin.style.top = Math.max(2, Math.min(innerHeight - 22, rect.top - 8)) + 'px'
+                state.pins.append(pin)
+              } catch {}
+            })
+          }
+          const hideBox = () => state.box.classList.remove('on')
+          const hideChip = () => state.chip.classList.remove('on')
+          // Positions with the transition off until the node is on screen, so a fresh label does not
+          // glide in from wherever the last one was.
+          const showChip = work => {
+            const wasOn = state.chip.classList.contains('on')
+            if (!wasOn) state.chip.style.transition = 'none'
+            work()
+            state.chip.classList.add('on')
+            if (!wasOn) { void state.chip.offsetWidth; state.chip.style.transition = '' }
+          }
+          // The outline is one reused rectangle: it glides between components (impeccable's 140ms
+          // ease-out-quint), snaps into place the first time, then fades in.
+          const placeBox = rect => {
+            const firstShow = !state.box.classList.contains('on')
+            if (firstShow) state.box.style.transition = 'none'
+            Object.assign(state.box.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' })
+            if (firstShow) { void state.box.offsetWidth; state.box.style.transition = ''; state.box.classList.add('on') }
+          }
           const paint = () => {
             state.frame = 0
+            renderPins()
+            if (!state.pickActive) {
+              hideBox()
+              hideChip()
+              return
+            }
             const current = state.frozen ?? (state.hovered ? { element: state.hovered } : null)
             state.chip.classList.remove('refused')
             if (!current && state.refusal && state.pointer) {
               // Say why nothing is outlined instead of staying silent.
-              state.box.style.display = 'none'
+              hideBox()
               state.chip.textContent = state.refusal
               state.chip.classList.add('refused')
-              state.chip.style.display = 'block'
-              place(state.chip, { left: state.pointer.x + 12, top: state.pointer.y + 14, bottom: state.pointer.y + 14 }, Math.min(360, state.chip.offsetWidth || 240), 20, 0)
+              showChip(() => place(state.chip, { left: state.pointer.x + 12, top: state.pointer.y + 14, bottom: state.pointer.y + 14 }, Math.min(360, state.chip.offsetWidth || 240), 20, 0))
               return
             }
             const detached = current && (current.element ? !current.element.isConnected : current.segments ? !current.segments[0]?.startContainer.isConnected : false)
             if (!current || detached) {
-              state.box.style.display = state.chip.style.display = 'none'
+              hideBox()
+              hideChip()
               return
             }
             const rect = rectOf(current)
-            Object.assign(state.box.style, { display: 'block', left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' })
+            placeBox(rect)
             state.box.classList.toggle('frozen', Boolean(state.frozen))
             if (state.frozen) {
-              state.chip.style.display = 'none'
+              hideChip()
               place(state.pop, rect, 320, state.pop.offsetHeight || 170, 8)
             } else {
               const text = label(current.element)
@@ -613,54 +855,268 @@ export const PAGE_SCRIPT = String.raw`(() => {
               const tag = document.createElement('b')
               tag.textContent = text.tag
               state.chip.append(tag, document.createTextNode(text.rest))
-              state.chip.style.display = 'block'
-              place(state.chip, { left: rect.left, top: rect.top - 22, bottom: rect.top - 22 + 0 }, Math.min(360, state.chip.offsetWidth || 120), 20, 0)
-              if (rect.top < 26) place(state.chip, { left: rect.left, top: rect.bottom, bottom: rect.bottom }, Math.min(360, state.chip.offsetWidth || 120), 20, 2)
+              showChip(() => {
+                place(state.chip, { left: rect.left, top: rect.top - 22, bottom: rect.top - 22 + 0 }, Math.min(360, state.chip.offsetWidth || 120), 20, 0)
+                if (rect.top < 26) place(state.chip, { left: rect.left, top: rect.bottom, bottom: rect.bottom }, Math.min(360, state.chip.offsetWidth || 120), 20, 2)
+              })
             }
           }
           const repaint = () => { if (!state.frame) state.frame = requestAnimationFrame(paint) }
+          // One target at a time, shown the same way whether the person just clicked it or walked to an
+          // ancestor: the label and the chips are rewritten on every move.
+          const showTarget = picked => {
+            state.frozen = picked
+            const target = picked.target
+            state.what.textContent = target.kind === 'text' ? '“' + bounded(target.exact, 80) + '”' : '<' + target.tag + '> ' + (target.name || target.text || target.selector)
+            const element = target.kind === 'element' ? picked.element : null
+            state.retargetRow.style.display = element ? 'flex' : 'none'
+            if (element) {
+              state.parentBtn.disabled = !ancestorOf(element).element
+              state.childBtn.disabled = state.path.length < 2
+            }
+            paint()
+          }
+          // The nearest container worth annotating: slots and zero-size wrappers are stepped over,
+          // private or excluded containers are refused, and the walk stops at the page.
+          const ancestorOf = element => {
+            for (let node = composedParent(element); node; node = composedParent(node)) {
+              if (!(node instanceof Element) || node === document.body || node === document.documentElement) break
+              if (node.localName === 'slot') continue
+              if (getComputedStyle(node).display === 'contents' || !node.getClientRects().length) continue
+              if (node.matches(excluded)) return { stop: 'Form fields and private content can\u2019t be annotated.' }
+              if (!allowedComposed(node)) return { stop: 'That container can\u2019t be annotated.' }
+              return { element: node }
+            }
+            return { stop: 'Reached the top of the page.' }
+          }
+          const retarget = direction => {
+            if (!state.frozen || state.frozen.target.kind !== 'element') return
+            const current = state.path[state.path.length - 1]
+            if (!current) return
+            if (direction === 'parent') {
+              const found = ancestorOf(current)
+              if (!found.element) { showToast(found.stop); return }
+              state.path.push(found.element)
+              showTarget({ target: describe(found.element, true), element: found.element })
+              return
+            }
+            if (state.path.length < 2) return
+            state.path.pop()
+            const element = state.path[state.path.length - 1]
+            showTarget({ target: describe(element, true), element })
+          }
           const closePopover = () => {
             state.frozen = null
+            state.path = []
             state.pop.style.display = 'none'
             state.input.value = ''
             repaint()
           }
+          const setPick = active => {
+            state.pickActive = Boolean(active)
+            writeStoredPick(state.pickActive)
+            if (!state.pickActive) {
+              state.hovered = null
+              state.refusal = null
+              closePopover()
+            }
+            renderToolbar()
+            repaint()
+          }
+          state.setPick = setPick
+          const updateSync = sync => {
+            if (!sync || typeof sync !== 'object') return
+            if (typeof sync.pickActive === 'boolean') {
+              state.pickActive = sync.pickActive
+              writeStoredPick(state.pickActive)
+              if (!state.pickActive) { state.hovered = null; state.refusal = null; closePopover() }
+            }
+            if (Array.isArray(sync.queued)) {
+              state.syncedQueued = sync.queued
+              state.localQueued = sync.queued.slice()
+            }
+            if (typeof sync.agentBusy === 'boolean') state.agentBusy = sync.agentBusy
+            if ('review' in sync) state.review = sync.review ?? null
+            if ('variants' in sync) {
+              const next = sync.variants && typeof sync.variants === 'object' ? sync.variants : null
+              if (next?.batchId !== state.variants?.batchId) state.variant = 1
+              state.variants = next
+            }
+            renderToolbar()
+            repaint()
+          }
+          state.updateSync = updateSync
+          if (initialSync) updateSync(initialSync)
+          else renderToolbar()
+          const hasEventSpace = () => {
+            if (state.events.length < 50) return true
+            showToast('The annotator is waiting to deliver earlier actions. Try again shortly.')
+            return false
+          }
+          const pushCommand = cmd => { state.events.push({ command: cmd }) }
           const openPopover = picked => {
-            state.frozen = picked
             state.refusal = null
+            state.path = picked.element && picked.target.kind === 'element' ? [picked.element] : []
             watch(picked.element ?? picked.segments?.[0]?.startContainer ?? picked.range?.startContainer)
-            const target = picked.target
-            state.what.textContent = target.kind === 'text' ? '“' + bounded(target.exact, 80) + '”' : '<' + target.tag + '> ' + (target.name || target.text || target.selector)
             state.pop.style.display = 'block'
-            state.chip.style.display = 'none'
-            paint()
+            hideChip()
+            showTarget(picked)
             state.input.focus()
             setTimeout(() => { if (state.frozen) state.input.focus() }, 0)
           }
           const submit = action => {
-            if (!state.frozen) return
+            if (!state.frozen || !hasEventSpace()) return
             const body = state.input.value.trim()
             if (!body) { state.input.focus(); return }
-            state.results.push({ ...envelope(state.frozen.target), body: cp(body).slice(0, 10000).join(''), action })
-            if (state.results.length > 20) state.results.shift()
+            const target = state.frozen.target
+            const labelText = target.kind === 'text' ? '“' + bounded(target.exact, 40) + '”' : '<' + target.tag + '> ' + bounded(target.name || target.text || target.selector, 40)
+            if (action === 'save') {
+              const entry = { id: '', body: cp(body).slice(0, 10000).join(''), label: labelText, url: location.href, target }
+              state.localQueued.push(entry)
+              if (state.syncedQueued) state.syncedQueued.push(entry)
+            } else {
+              state.localQueued = []
+              if (state.syncedQueued) state.syncedQueued = []
+            }
+            state.events.push({ result: { ...envelope(target), body: cp(body).slice(0, 10000).join(''), action } })
             getSelection()?.removeAllRanges()
             closePopover()
+            renderToolbar()
           }
-          // The popover's own events stay inside it: the page sees nothing typed or clicked there.
-          for (const type of ['keydown', 'keyup', 'keypress', 'input', 'beforeinput', 'paste', 'copy', 'cut', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'wheel', 'focusin', 'focusout']) {
-            on(state.pop, type, event => event.stopPropagation(), false)
+          const submitBatch = () => {
+            if (!hasEventSpace()) return
+            const prompt = state.barPrompt.value.trim()
+            const list = currentQueue()
+            if (!list.length && !prompt) {
+              showToast('Pick an element to annotate or type instructions first.')
+              state.barPrompt.focus()
+              return
+            }
+            state.barPrompt.value = ''
+            state.drawerOpen = false
+            state.localQueued = []
+            if (state.syncedQueued) state.syncedQueued = []
+            pushCommand({ kind: 'sendBatch', prompt: cp(prompt).slice(0, 10000).join(''), url: location.href, title: bounded(document.title, 200), documentId, alternatives: state.alternatives })
+            state.alternatives = false
+            renderToolbar()
+            repaint()
+          }
+          // Events inside the popover, toolbar, and queue drawer stay inside them: the page sees nothing typed or clicked there.
+          for (const container of [state.pop, state.bar, state.drawer]) {
+            for (const type of ['keydown', 'keyup', 'keypress', 'input', 'beforeinput', 'paste', 'copy', 'cut', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'wheel', 'focusin', 'focusout']) {
+              on(container, type, event => event.stopPropagation(), false)
+            }
           }
           on(state.pop, 'click', event => {
             const button = event.composedPath().find(node => node instanceof HTMLElement && node.dataset?.action)
             if (button) submit(button.dataset.action === 'send' ? 'send' : 'save')
           }, false)
+          // Retargeting is not an action: these chips carry data-retarget, never data-action, so a click
+          // moves the target instead of sending the comment.
+          on(state.pop, 'click', event => {
+            const button = event.composedPath().find(node => node instanceof HTMLElement && node.dataset?.retarget)
+            if (!button || button.disabled) return
+            retarget(button.dataset.retarget === 'parent' ? 'parent' : 'child')
+          }, false)
+          on(state.pop, 'keydown', event => {
+            if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+            event.preventDefault()
+            retarget(event.key === 'ArrowUp' ? 'parent' : 'child')
+          }, false)
           on(state.input, 'keydown', event => {
             if (event.key === 'Escape') { event.preventDefault(); closePopover() }
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submit('send') }
+            if (event.key === 'Enter' && event.altKey) { event.preventDefault(); submit('save') }
           }, false)
-          const inPopover = event => event.composedPath().includes(host)
+          on(state.variantsGroup, 'keydown', event => {
+            if (!state.variants || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+            event.preventDefault()
+            const step = event.key === 'ArrowRight' ? 1 : -1
+            state.variant = Math.min(state.variants.count, Math.max(1, state.variant + step))
+            renderToolbar()
+            state.variantBtns[state.variant - 1].focus()
+          }, false)
+          on(state.barPrompt, 'keydown', event => {
+            if (event.key === 'Enter') { event.preventDefault(); submitBatch() }
+            if (event.key === 'Escape') { event.preventDefault(); state.barPrompt.blur() }
+          }, false)
+          on(state.bar, 'click', event => {
+            const button = event.composedPath().find(node => node instanceof HTMLElement && node.dataset?.barAction)
+            if (!button || button.disabled) return
+            const action = button.dataset.barAction
+            const local = action === 'toggle-queue' || action === 'send-batch' || action === 'toggle-alternatives' || /^variant-[123]$/.test(action)
+            if (!local && !hasEventSpace()) return
+            if (action === 'toggle-pick') {
+              setPick(!state.pickActive)
+              pushCommand({ kind: 'pick', active: state.pickActive })
+            } else if (action === 'toggle-queue') {
+              state.drawerOpen = !state.drawerOpen
+              renderToolbar()
+            } else if (action === 'toggle-alternatives') {
+              state.alternatives = !state.alternatives
+              renderToolbar()
+            } else if (action === 'variant-1' || action === 'variant-2' || action === 'variant-3') {
+              state.variant = Number(action.slice(-1))
+              renderToolbar()
+            } else if (action === 'variant-accept') {
+              if (!state.variants) return
+              pushCommand({ kind: 'variantAccept', variant: state.variant })
+              state.variants = null
+              renderToolbar()
+            } else if (action === 'send-batch') {
+              submitBatch()
+            } else if (action === 'view-before' || action === 'view-after') {
+              const view = action === 'view-before' ? 'before' : 'after'
+              if (state.review) state.review.view = view
+              pushCommand({ kind: 'reviewPreview', view })
+              renderToolbar()
+            } else if (action === 'review-apply') {
+              state.review = null
+              pushCommand({ kind: 'reviewApply' })
+              renderToolbar()
+            } else if (action === 'review-discard') {
+              state.review = null
+              pushCommand({ kind: 'reviewDiscard' })
+              renderToolbar()
+            } else if (action === 'review-more') {
+              state.review = null
+              setPick(true)
+              pushCommand({ kind: 'reviewAnnotateMore' })
+              renderToolbar()
+            } else if (action === 'close') {
+              pushCommand({ kind: 'detach' })
+              setPick(false)
+              state.bar.style.display = 'none'
+              state.drawer.style.display = 'none'
+            }
+          }, false)
+          on(state.drawer, 'click', event => {
+            const clearBtn = event.composedPath().find(node => node instanceof HTMLElement && node.dataset?.barAction === 'clear-queue')
+            if (clearBtn) {
+              if (!hasEventSpace()) return
+              state.localQueued = []
+              if (state.syncedQueued) state.syncedQueued = []
+              state.drawerOpen = false
+              pushCommand({ kind: 'clearQueue' })
+              renderToolbar()
+              repaint()
+              return
+            }
+            const removeBtn = event.composedPath().find(node => node instanceof HTMLElement && node.hasAttribute('data-remove-index'))
+            if (removeBtn) {
+              if (!hasEventSpace()) return
+              const removeId = removeBtn.getAttribute('data-remove-id')
+              const idx = Number(removeBtn.getAttribute('data-remove-index'))
+              const list = currentQueue()
+              if (idx >= 0 && idx < list.length) list.splice(idx, 1)
+              if (removeId) pushCommand({ kind: 'deleteNote', id: removeId })
+              renderToolbar()
+              repaint()
+            }
+          }, false)
+          const inOverlay = event => event.composedPath().includes(host)
           on(window, 'pointermove', event => {
-            if (state.frozen || inPopover(event)) return
+            if (!state.pickActive || state.frozen || inOverlay(event)) return
             const found = pick(event)
             state.pointer = { x: event.clientX, y: event.clientY }
             if (found.element) watch(found.element)
@@ -671,17 +1127,17 @@ export const PAGE_SCRIPT = String.raw`(() => {
             }
           }, { capture: true, passive: true })
           let down = null
-          // The page never sees presses on what is being inspected; the browser may still select text.
+          // When Pick is active, the page never sees presses on what is being inspected; when Pick is off, clicks pass through for normal page routing.
           for (const type of ['pointerdown', 'mousedown']) {
             on(window, type, event => {
-              if (!event.isTrusted || inPopover(event)) return
+              if (!state.pickActive || !event.isTrusted || inOverlay(event)) return
               event.stopImmediatePropagation()
               if (event.type === 'pointerdown' && event.button === 0) down = { x: event.clientX, y: event.clientY, element: pick(event).element }
             }, { capture: true, passive: false })
           }
           for (const type of ['pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'submit']) {
             on(window, type, event => {
-              if (inPopover(event)) return
+              if (!state.pickActive || inOverlay(event)) return
               event.preventDefault()
               event.stopImmediatePropagation()
               if (!event.isTrusted || event.button !== 0 || !down || state.frozen) return
@@ -706,11 +1162,21 @@ export const PAGE_SCRIPT = String.raw`(() => {
             }, { capture: true, passive: false })
           }
           on(window, 'keydown', event => {
-            if (event.key === 'Escape' && !inPopover(event)) {
+            if (inOverlay(event)) return
+            if (event.altKey && (event.code === 'KeyA' || event.key === 'a' || event.key === 'A')) {
+              event.preventDefault()
+              if (!hasEventSpace()) return
+              setPick(!state.pickActive)
+              pushCommand({ kind: 'pick', active: state.pickActive })
+              return
+            }
+            if (event.key === 'Escape' && state.pickActive) {
               if (state.frozen) closePopover()
               else { state.hovered = null; repaint() }
             }
           }, true)
+          on(window, 'popstate', repaint)
+          on(window, 'hashchange', repaint)
           on(window, 'scroll', repaint, { capture: true, passive: true })
           on(window, 'resize', repaint)
           document.documentElement.append(host)
@@ -734,7 +1200,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
                 clear()
                 pending = null
                 picked = null
-                startInspect(operation.captureId)
+                startInspect(operation.captureId, operation.pickActive, operation.sync)
                 return null
               }
               stopInspect()
@@ -786,9 +1252,27 @@ export const PAGE_SCRIPT = String.raw`(() => {
               return captured
             }
             case 'next': {
-              // Inspect mode: whether it is still on, and the next comment the person submitted.
+              // Inspect mode: whether it is still on, the next comment submitted, and any toolbar command.
               const active = Boolean(inspect && inspect.captureId === operation.captureId)
-              return { url: location.href, title: bounded(document.title, 200), documentId, active, result: active ? inspect.results.shift() ?? null : null }
+              if (active && operation.sync) inspect.updateSync(operation.sync)
+              const event = active ? inspect.events.shift() : null
+              return {
+                url: location.href,
+                title: bounded(document.title, 200),
+                documentId,
+                active,
+                pickActive: active ? inspect.pickActive : false,
+                result: event?.result ?? null,
+                command: event?.command ?? null
+              }
+            }
+            case 'sync': {
+              if (inspect && operation.sync) inspect.updateSync(operation.sync)
+              return { active: Boolean(inspect), pickActive: inspect ? inspect.pickActive : false }
+            }
+            case 'setPick': {
+              if (inspect) inspect.setPick(Boolean(operation.pickActive))
+              return { active: Boolean(inspect), pickActive: inspect ? inspect.pickActive : false }
             }
             case 'toast':
               if (!validString(operation.text, 400)) throw new Error('Invalid toast')
@@ -852,11 +1336,50 @@ export const PAGE_SCRIPT = String.raw`(() => {
   }
 })()`
 
+export interface ToolbarQueuedItem {
+  id: string
+  body: string
+  label: string
+  url: string
+  target: unknown
+}
+
+export interface ToolbarReviewState {
+  status: 'working' | 'review'
+  view: 'before' | 'after'
+  canToggle: boolean
+  changedFiles: number
+  noteCount: number
+}
+
+export interface ToolbarSyncState {
+  pickActive?: boolean
+  queued?: ToolbarQueuedItem[]
+  agentBusy?: boolean
+  review?: ToolbarReviewState | null
+  /** Three alternatives are in the source and the person is choosing one (Annotate live). */
+  variants?: { batchId: string; count: number } | null
+}
+
+export type ToolbarCommand =
+  | { kind: 'pick'; active: boolean }
+  | { kind: 'sendBatch'; prompt: string; url: string; title: string; documentId: string; alternatives?: boolean }
+  | { kind: 'variantAccept'; variant: number }
+  | { kind: 'deleteNote'; id: string }
+  | { kind: 'clearQueue' }
+  | { kind: 'reviewPreview'; view: 'before' | 'after' }
+  | { kind: 'reviewApply' }
+  | { kind: 'reviewDiscard' }
+  | { kind: 'reviewAnnotateMore' }
+  | { kind: 'detach' }
+
 export type PageOperation =
   | { operation: 'identity' }
-  | { operation: 'begin'; kind: 'text' | 'element' | 'inspect'; captureId: string }
+  | { operation: 'begin'; kind: 'text' | 'element' | 'inspect'; captureId: string; pickActive?: boolean; sync?: ToolbarSyncState }
   | { operation: 'capture'; captureId: string }
-  | { operation: 'next'; captureId: string }
+  | { operation: 'next'; captureId: string; sync?: ToolbarSyncState }
+  | { operation: 'sync'; sync: ToolbarSyncState }
+  | { operation: 'setPick'; pickActive: boolean }
   | { operation: 'toast'; text: string }
   | { operation: 'cancel'; captureId?: string }
   | { operation: 'resolve' | 'reveal'; target: unknown }

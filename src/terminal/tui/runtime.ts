@@ -9,7 +9,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import terminalExtension, { type TerminalPlanRunState } from '../piExtension'
 import { withTransientRetry } from '../../pi/retryPolicy'
-import { GoalController } from '../../sessions/goal'
+import { GoalController, GOAL_CUSTOM_TYPE } from '../../sessions/goal'
 import { terminalCredentialStore } from '../credentialStore'
 import { normalModeTools, normalToolsForBranch, planModeTools, PLAN_TOOLS_ENTRY, QUESTION_TOOL_NAMES } from './planMode'
 import { claimTerminalControl, controlCall } from '../control'
@@ -20,11 +20,11 @@ import { loadPi } from '../../pi/runtime'
 import { wrapPromptLoader } from '../../commands/promptLoader'
 import { applyExtensionOwners } from '../../commands/extensionOwners'
 import { installPluginCommandRouter } from '../../commands/runtimeRouter'
+import { sendGoalNote } from './goalCommand'
 import { pluginCommandPrefix } from '../../plugins/commandPrefix'
 import type { Found } from '../../plugins/discover'
 import type { SessionAccount } from '../accountsMenu'
 import type { QuestionAnswer } from '../../sessions/registry'
-import type { TerminalQuestion } from './questions'
 import { sessionUiContext } from './sessionUi'
 import { ModelSelection, type ChoiceModel, type SelectionStore } from './modelSelection'
 import type { AccountSelection } from '../../accounts/selection'
@@ -84,6 +84,8 @@ type TreeOptions = Parameters<AgentSession['navigateTree']>[1]
 export interface TerminalSnapshot {
   readonly sessionId: string
   readonly sessionFile?: string
+  /** The id in the saved native history, when the conversation has one. */
+  readonly nativeSessionId?: string
   readonly name?: string
   readonly cwd: string
   readonly account: Readonly<SessionAccount> | null
@@ -99,11 +101,25 @@ export interface TerminalSnapshot {
   readonly queue: Readonly<{ steering: readonly string[]; followUp: readonly string[] }>
 }
 
-export interface TerminalDecision extends TerminalQuestion { type: 'approval' | 'question'; target?: string; action?: string; rememberable?: boolean }
+export interface TerminalQuestion {
+  requestId: string
+  question?: string
+  summary?: string
+  uiSketch?: true
+  options: { label: string; description?: string; recommended?: boolean; sketch?: string }[]
+  multiSelect?: boolean
+  allowText?: boolean
+  batchId?: string
+  batchIndex?: number
+  batchCount?: number
+}
+
+export interface TerminalDecision extends TerminalQuestion { type: 'approval' | 'question'; target?: string; action?: string; rememberable?: boolean; rememberOutside?: boolean }
 
 export interface TerminalPermissionState {
   readonly full: boolean
   readonly globalTools: readonly string[]
+  readonly outsideWorkspace?: boolean
 }
 
 /** An image the user attached to a prompt, as Pi sends it to the model. */
@@ -140,6 +156,13 @@ export interface TerminalRuntime {
   interrupt(): Promise<void>
   /** This session's /goal (ADR-0072). */
   readonly goal: GoalController
+  /**
+   * Starts work on a goal (ADR-0072, ADR-0089): the objective is the person's own message and the
+   * goal's prompt is hidden, so the transcript shows what they asked for and not the harness's text.
+   */
+  startGoal(objective: string): Promise<void>
+  /** Sends a goal change into the running reply as a hidden message, never as the person's text. */
+  goalSteer(content: string): Promise<void>
   dispose(): Promise<void>
 }
 
@@ -502,6 +525,15 @@ export async function createTerminalRuntime(args: string[], host: TerminalRuntim
       host.changed()
     }),
     goal,
+    // In-process, the harness's own goal text is a hidden message and the objective is the prompt,
+    // exactly as the Harness server starts a goal (ADR-0089).
+    async startGoal(objective: string) {
+      const state = goal.get()
+      if (!state) throw new Error('Set a goal with /goal <objective> first.')
+      await sendGoalNote(native.session, state)
+      await native.session.prompt(objective, { expandPromptTemplates: false })
+    },
+    goalSteer: content => native.session.sendCustomMessage({ customType: GOAL_CUSTOM_TYPE, content, display: false, details: {} }, { deliverAs: 'steer' }),
     async interrupt() {
       // The person stopping a running goal pauses it, as in Codex; /goal resume continues.
       if (goal.active() && !native.session.isIdle) goal.pause()

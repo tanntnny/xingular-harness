@@ -8,6 +8,7 @@ declare module '@earendil-works/pi-tui' {
     'app.thinking.increase': true
     'app.thinking.decrease': true
     'app.message.steer': true
+    'app.sideQuestion.expand': true
   }
 }
 
@@ -20,7 +21,7 @@ const actions: Record<string, string | string[]> = {
   'app.thinking.increase': 'shift+up', 'app.thinking.decrease': 'shift+down',
   'app.model.cycleForward': 'ctrl+p', 'app.model.cycleBackward': 'alt+p',
   'app.model.select': 'ctrl+l', 'app.tools.expand': 'ctrl+o', 'app.thinking.toggle': 'ctrl+t',
-  'app.editor.external': 'ctrl+g', 'app.message.copy': 'ctrl+x',
+  'app.editor.external': 'ctrl+g', 'app.message.copy': 'ctrl+x', 'app.sideQuestion.expand': ['alt+m', 'ctrl+]'],
   'app.message.steer': ['super+enter', 'ctrl+enter', 'alt+enter'], 'app.message.dequeue': 'alt+up',
   'app.clipboard.pasteImage': process.platform === 'darwin' ? ['ctrl+v', 'alt+v'] : 'ctrl+v',
   'app.session.toggleNamedFilter': 'ctrl+n', 'app.session.togglePath': 'ctrl+p',

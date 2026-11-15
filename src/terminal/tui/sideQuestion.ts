@@ -11,6 +11,10 @@ import { getWorkingSpinnerFrames, SPINNER_INTERVAL_MS, spinnerFrameAt } from './
 
 const QUESTION_ROWS = 2
 const ANSWER_ROWS = 8
+// The dock rows that are not the answer: rule, two question rows, two blanks and the footer.
+const DOCK_CHROME_ROWS = 6
+// Rows left for the composer, working line, footer and transcript padding when the dock is full page.
+const COMPOSER_RESERVE_ROWS = 9
 const MAX_CLIENT_CONTEXT_CHARS = 300_000
 const POLL_INTERVAL_MS = 160
 export type SideState = 'thinking' | 'answered' | 'failed'
@@ -69,6 +73,10 @@ export interface SideQuestionOptions {
   interrupt(runId: string): Promise<unknown>
   copyText(text: string): Promise<void>
   theme(): Theme
+  /** The terminal height. The expanded dock fills it, less the composer. */
+  rows(): number
+  /** The label of the key that toggles the full-page dock, shown in the footer. Omitted: no hint. */
+  expandKey?(): string | undefined
   /** Puts the dock above the composer, or takes it away. */
   mount(dock: Component | undefined): void
   changed(): void
@@ -89,6 +97,8 @@ export class SideQuestion {
   private startedAt = 0
   private afterSequence = -1
   private answerOffset = 0
+  /** The dock fills the page instead of showing a short answer window. */
+  private expanded = false
   /** The answer is taller than the dock, so PageUp/PageDown browse it instead of the transcript. */
   private overflowing = false
   private readonly answerMarkdown = new MarkdownBlock()
@@ -102,6 +112,20 @@ export class SideQuestion {
   get state(): SideState | undefined { return this.current }
   get answer(): string { return this.answerText }
   get scrollable(): boolean { return this.overflowing }
+  get isExpanded(): boolean { return this.expanded }
+
+  /** The answer rows: a short window, or the terminal height less the dock and the composer. */
+  private answerRows(): number {
+    if (!this.expanded) return ANSWER_ROWS
+    return Math.max(ANSWER_ROWS, Math.floor(this.options.rows()) - DOCK_CHROME_ROWS - COMPOSER_RESERVE_ROWS)
+  }
+
+  /** Switches between the short dock and the full-page dock. Does nothing while no dock is shown. */
+  toggleExpanded(): void {
+    if (!this.current) return
+    this.expanded = !this.expanded
+    this.options.changed()
+  }
 
   /** Asks one question, replacing any earlier one. Empty text dismisses. */
   async ask(question: string): Promise<void> {
@@ -115,6 +139,7 @@ export class SideQuestion {
     this.error = undefined
     this.answerOffset = 0
     this.overflowing = false
+    this.expanded = false
     this.afterSequence = -1
     this.current = 'thinking'
     this.options.mount(this.dock)
@@ -137,7 +162,7 @@ export class SideQuestion {
 
   /** Scrolls the answer while it is longer than the dock. */
   scroll(direction: 'up' | 'down'): void {
-    const step = Math.max(1, ANSWER_ROWS - 2)
+    const step = Math.max(1, this.answerRows() - 2)
     this.answerOffset = Math.max(0, this.answerOffset + (direction === 'up' ? -step : step))
     this.options.changed()
   }
@@ -153,6 +178,7 @@ export class SideQuestion {
     await this.release()
     this.current = undefined
     this.overflowing = false
+    this.expanded = false
     this.options.mount(undefined)
     this.options.changed()
   }
@@ -219,19 +245,24 @@ export class SideQuestion {
       ? wrapTextWithAnsi(safeText(this.error ?? 'The side question failed.'), inner).map(line => theme.fg('error', line))
       : []
     const wrapped = [...answer, ...(answer.length && failure.length ? [''] : []), ...failure]
-    this.overflowing = wrapped.length > ANSWER_ROWS
-    const maxOffset = Math.max(0, wrapped.length - ANSWER_ROWS)
+    const window = this.answerRows()
+    this.overflowing = wrapped.length > window
+    const maxOffset = Math.max(0, wrapped.length - window)
     this.answerOffset = Math.min(this.answerOffset, maxOffset)
-    const shown = wrapped.slice(this.answerOffset, this.answerOffset + ANSWER_ROWS)
+    const shown = wrapped.slice(this.answerOffset, this.answerOffset + window)
+    // A full-page dock keeps its height while the answer streams in, so the composer does not jump.
+    const filler = this.expanded ? Array.from({ length: window - shown.length }, () => '') : []
     const before = this.answerOffset
     const after = Math.max(0, wrapped.length - before - shown.length)
     const textHint = before || after ? `PgUp/PgDn/wheel browse · ${before ? `${before} above` : ''}${before && after ? ' · ' : ''}${after ? `${after} below` : ''} · ` : ''
+    const expandKey = this.options.expandKey?.()
+    const expandHint = expandKey ? `${expandKey} ${this.expanded ? 'collapse' : 'full page'} · ` : ''
     return [
       neutralRule(width, theme),
       ...question.map(line => padded(line, width)),
-      ...(shown.length ? ['', ...shown.map(line => padded(line, width))] : []),
+      ...(shown.length || filler.length ? ['', ...shown.map(line => padded(line, width)), ...filler] : []),
       '',
-      footerRow(`${textHint}Ctrl+X copy · /btw or Esc dismiss`, width, theme)
+      footerRow(`${textHint}${expandHint}Ctrl+X copy · /btw or Esc dismiss`, width, theme)
     ].map(line => truncateToWidth(line, width, ''))
   }
 }

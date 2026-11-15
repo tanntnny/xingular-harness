@@ -29,11 +29,13 @@ import { findLegacyProfile, legacyProfileMessage, namesItsFolders } from './term
 import { runProfileCli } from './terminal/profileCli'
 import { runStandaloneTerminal, standaloneArguments } from './terminal/standalone'
 import { runWorktreeCli } from './worktrees/cli'
+import { runUpdateCli } from './update/cli'
 
 const USAGE = `Usage: xagent [--data <dir>] [--state <dir>]
-       xagent <terminal | serve | daemon | attach | wiki | mcp | plugins | hub | refine | web | browser | desktop | worktree | profile> [arguments]
+       xagent <terminal | serve | daemon | attach | update | wiki | mcp | plugins | hub | refine | web | browser | desktop | worktree | profile> [arguments]
 
   --version          Print the package version
+  update [--check]   Check npm for a newer version and offer to install it
   (no command)       Start the interactive Harness terminal
   terminal           Start the interactive Harness terminal
   serve --state <dir> [--data <dir>] [--name <product>] [--builtins <dir>]
@@ -62,6 +64,7 @@ Standalone terminal options:
   --worktree [name], -w [name]
                      Start in a new managed worktree of this repository, or in
                      the named one
+  --preset <name>    Domain preset: chat, workbench, or code (default: code)
   --variant <scope>  Run on this variant scope's head (default: interactive profile scope)
   --remote-control, --rc
                      Turn on /remote-control at start, to continue from a phone or iPad
@@ -162,6 +165,11 @@ async function main(): Promise<number> {
     const { paths, profile } = resolveStandaloneOptions(configAt >= 0 ? [...given.slice(0, configAt), ...given.slice(configAt + 2)] : given)
     const daemon = await import('./terminal/daemon')
     return command === 'daemon' ? daemon.runDaemonCommand(positional, paths, profile, hostConfig) : daemon.runAttach(paths, profile, positional, process.cwd())
+  }
+  if (command === 'update') {
+    const { resolveStandaloneOptions } = await import('./terminal/standalone')
+    const { paths } = resolveStandaloneOptions(rest.filter(argument => argument !== '--check'))
+    return runUpdateCli(rest, { ask: terminalAsk(), stateDir: paths.stateDir })
   }
   if (command === 'wiki') return runWikiCli(rest)
   if (command === 'mcp') return runAppsCli(rest)

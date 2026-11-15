@@ -1,15 +1,18 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
 import { RGBA, TextAttributes, type OptimizedBuffer, type BoxRenderable, type KeyBinding, type MouseEvent, type ScrollBoxRenderable, type TextareaRenderable } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/solid'
+import { GLYPH } from '../tui/glyphs'
 
 import { questionDockAnswerWidth, questionDockBodyHeight, questionDockColumns, questionDockPreviewRevealDelta, questionDockSketchFrameWidth, sketchBorder, sketchViewportHeight } from './questionDockLayout'
 import { layoutSketchPanel } from './sketchPanel'
 
 import type { OpenTuiApplication } from './app'
-import { opentuiTheme } from './theme'
+import { blendHexColor, opentuiTheme } from './theme'
 import type { QuestionDockView } from './questionDockState'
 
 const theme = opentuiTheme
+const selectedChoiceColor = blendHexColor(theme.success, theme.text, 0.4)
+const focusedChoiceColor = theme.questionFocus
 
 const answerKeyBindings: KeyBinding[] = [
   { name: 'return', action: 'submit' },
@@ -97,15 +100,19 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
     return Math.min(4, Math.max(1, rows))
   }
   const chromeHeight = () => 3 + tabRows() + answerRows() + (contentWidth() < 60 ? 1 : 2) + (props.view.error ? 2 : 0)
+  const availableBodyHeight = () => Math.max(1, maxDockHeight() - chromeHeight())
+  const visibleBodyHeight = () => Math.min(bodyHeight(), availableBodyHeight())
   const scheduleBodyMeasure = () => {
     if (bodyMeasureTimer) clearTimeout(bodyMeasureTimer)
     const activeIndex = props.view.activeIndex
+    const questionId = props.view.questionId
     bodyMeasureTimer = setTimeout(() => {
       bodyMeasureTimer = undefined
-      if (!body || props.view.activeIndex !== activeIndex) return
-      const availableHeight = Math.max(1, maxDockHeight() - chromeHeight())
-      setBodyHeight(questionDockBodyHeight(body.content.y, body.getChildren(), availableHeight))
-    }, 0)
+      if (!body || props.view.activeIndex !== activeIndex || props.view.questionId !== questionId) return
+      const children = body.getChildren()
+      if (children.length === 0) return
+      setBodyHeight(questionDockBodyHeight(body.content.y, children, availableBodyHeight()))
+    }, 16)
   }
   const measure = () => {
     if (!dock) return
@@ -114,26 +121,22 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
   }
   createEffect(() => {
     const view = props.view
+    view.questionId
     view.question
-    view.tabs.forEach(tab => tab.label)
     view.options.forEach(option => {
       option.label
       option.description
-      option.recommended
-      option.note
       option.noteOpen
     })
     view.sketchPreview?.sketch
-    view.text
-    view.allowText
-    view.error
-    view.submitting
-    dimensions().width
-    dimensions().height
     scheduleBodyMeasure()
   })
-  createEffect(on(() => props.view.activeIndex, () => {
-    // The new question must not inherit the previous tab's viewport as its content height.
+  createEffect(on(() => `${dimensions().width}x${dimensions().height}`, () => {
+    setBodyHeight(1)
+    body?.scrollTo({ x: 0, y: 0 })
+    scheduleBodyMeasure()
+  }, { defer: true }))
+  createEffect(on(() => props.view.questionId, () => {
     setBodyHeight(1)
     body?.scrollTo({ x: 0, y: 0 })
     scheduleBodyMeasure()
@@ -165,7 +168,7 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
     }
   }
 
-  createEffect(on([() => props.view.optionIndex, () => props.view.activeIndex, () => props.view.focus], ([index, question, focus]) => {
+  createEffect(on([() => props.view.optionIndex, () => props.view.activeIndex, () => props.view.focus, () => props.view.questionId], ([index, question, focus]) => {
     // Wait for Yoga to lay out wrapped rows before bringing the focused cell into view.
     const timer = setTimeout(() => {
       if (focus === 'options' || focus === 'note') body?.scrollChildIntoView(`question-${question}-option-${index}`)
@@ -234,7 +237,7 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
       <scrollbox
         ref={value => { body = value; scheduleBodyMeasure() }}
         onSizeChange={scheduleBodyMeasure}
-        height={bodyHeight()}
+        height={visibleBodyHeight()}
         minHeight={1}
         flexGrow={0}
         flexShrink={1}
@@ -243,28 +246,29 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
         verticalScrollbarOptions={{ visible: false }}
         contentOptions={{ flexDirection: 'column', flexShrink: 0 }}
       >
-      <box marginTop={1} flexShrink={0}>
+      <box marginTop={1} flexShrink={0} onSizeChange={scheduleBodyMeasure}>
         <text fg={theme.text} wrapMode='word'>{props.view.question}</text>
       </box>
-      <box flexDirection='column' marginTop={1} flexShrink={0}>
+      <box flexDirection='column' marginTop={1} flexShrink={0} onSizeChange={scheduleBodyMeasure}>
         <For each={props.view.options}>
           {(option, index) => (
             <box id={`question-${props.view.activeIndex}-option-${index()}`} flexDirection='column' flexShrink={0}>
               <box
                 flexDirection='row'
                 width='100%'
-                paddingX={1}
-                backgroundColor={option.selected ? theme.questionSelectedBg : option.focused ? theme.selectionBg : undefined}
+                paddingRight={1}
                 flexShrink={0}
-                onMouseOver={() => props.app.focusQuestionOption(index())}
                 onMouseUp={event => {
                   if (event.button !== 0) return
                   event.stopPropagation()
                   props.app.activateQuestionOption(index())
                 }}
               >
+                <text width={1} flexShrink={0} fg={option.selected ? selectedChoiceColor : focusedChoiceColor} wrapMode='none'>
+                  {option.selected || option.focused ? GLYPH.pointer : ' '}
+                </text>
                 <text
-                  fg={option.selected ? theme.success : option.focused ? theme.selectionText : theme.muted}
+                  fg={option.selected ? selectedChoiceColor : option.focused ? focusedChoiceColor : theme.muted}
                   attributes={option.focused || option.selected ? TextAttributes.BOLD : 0}
                   width={columns().marker}
                   minWidth={columns().marker}
@@ -277,7 +281,7 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
                 </text>
                 <box flexDirection='row' minWidth={0} flexShrink={0}>
                   <box width={columns().label} minWidth={columns().label} flexDirection='column' flexShrink={0}>
-                    <text width='100%' fg={option.focused ? theme.selectionText : theme.text} wrapMode='word'>
+                    <text width='100%' fg={option.selected ? selectedChoiceColor : option.focused ? focusedChoiceColor : theme.text} wrapMode='word'>
                       <span style={{ bold: option.focused || option.selected }}>{option.label}</span>
                       <Show when={option.recommended}>
                         <span style={{ fg: theme.warning }}>{columns().label < 14 ? ' (Rec.)' : ' (Recommended)'}</span>
@@ -286,7 +290,7 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
                   </box>
                   <box width={columns().gap} flexShrink={0} />
                   <box width={columns().description} minWidth={columns().description} flexDirection='column' flexShrink={0}>
-                    <text width='100%' fg={option.focused ? theme.selectionMuted : theme.muted} wrapMode='word'>{option.description || ' '}</text>
+                    <text width='100%' fg={option.selected ? selectedChoiceColor : option.focused ? focusedChoiceColor : theme.muted} wrapMode='word'>{option.description || ' '}</text>
                   </box>
                 </box>
               </box>
@@ -355,9 +359,7 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
         </Show>
         <box
           paddingX={1}
-          backgroundColor={primaryAction() ? theme.questionActionBg : props.view.focus === 'action' ? theme.selectionBg : undefined}
           flexShrink={0}
-          onMouseOver={() => props.app.focusQuestionAction()}
           onMouseUp={event => {
             if (event.button !== 0) return
             event.stopPropagation()
@@ -365,11 +367,11 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
           }}
         >
           <text
-            fg={primaryAction() ? theme.questionActionText : props.view.focus === 'action' ? theme.selectionText : theme.text}
+            fg={primaryAction() ? selectedChoiceColor : props.view.focus === 'action' ? focusedChoiceColor : theme.text}
             attributes={primaryAction() || props.view.focus === 'action' ? TextAttributes.BOLD : 0}
             wrapMode='none'
           >
-            {props.view.submitting ? 'Submitting…' : props.view.actionLabel}
+            {props.view.focus === 'action' ? `${GLYPH.pointer} ` : ''}{props.view.submitting ? 'Submitting…' : props.view.actionLabel}
           </text>
         </box>
       </box>

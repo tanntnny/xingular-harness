@@ -43,7 +43,7 @@ describe('the remote-control page', () => {
     await vi.waitFor(() => expect(text(remote.render(100, 60))).toContain('Remote control is on · Wi-Fi'))
     const shown = text(remote.render(100, 60))
     expect(shown).toContain(URL)
-    expect(shown).toContain('● iPhone · Safari')
+    expect(shown).toContain('✓ iPhone · Safari')
     expect(shown).toContain('█')
     expect(remote.hint()).toContain('t use Tailscale')
     expect(remote.handleInput(' ')).toBe(true)

@@ -111,7 +111,7 @@ describe('plugin control from a terminal session', () => {
     const { key } = await socketCall<{ key: string }>(connection, 'control.claim')
     const call = <T>(method: string, params?: Record<string, unknown>) => socketCall<T>(connection, method, params ?? {}, 5_000, key)
     const rows = menuRows(await call<Plugin[]>('plugins.list'), 'p1')
-    expect(rows.map((row) => row.label)).toEqual(['● review-kit · code not trusted', '● Browser', '○ Budget guard · runs code', '○ Desktop control', '○ Lessons · runs code', '○ Output trim · runs code', '○ Reverse engineer anything', '● TUI inspection', '● Variant management', '● Web', '● Web annotations'])
+    expect(rows.map((row) => row.label)).toEqual(['✓ review-kit · code not trusted', '○ Annotate live', '✓ Artifacts', '✓ Browser', '○ Budget guard · runs code', '○ Desktop control', '○ Lessons · runs code', '✓ Office Suite', '✓ OpenUI Generative UI', '○ Output trim · runs code', '○ Reverse engineer anything', '○ Session meta', '✓ TUI inspection', '✓ Variant management', '✓ Web', '○ tldraw'])
     expect(rowActions(rows[0], 'p1')).toEqual(['Switch off for this project', 'Switch off everywhere', 'Trust its code', 'Back'])
     const guard = rows.find((row) => row.label.startsWith('○ Budget guard'))!
     expect(rowActions(guard, null)).toEqual(['Switch on everywhere', 'Back'])
@@ -119,7 +119,7 @@ describe('plugin control from a terminal session', () => {
     expect(rowActions(guard, 'p1')).toEqual(['Switch on for this project', 'Switch on everywhere', 'Back'])
 
     // Declining the trust question leaves the code untrusted; then they trust it and leave.
-    const { ui, shown, said } = person(['● review-kit · code not trusted', 'Trust its code', false, '● review-kit · code not trusted', 'Trust its code', true, 'Done'])
+    const { ui, shown, said } = person(['✓ review-kit · code not trusted', 'Trust its code', false, '✓ review-kit · code not trusted', 'Trust its code', true, 'Done'])
     await runPluginsMenu(ui, call, 'p1')
     expect(shown.find((line) => line.startsWith('Trust this code?'))).toContain('extensions/guard.ts')
     expect(shown.find((line) => line.startsWith('Trust this code?'))).toContain('can do anything this app can')
@@ -163,7 +163,7 @@ describe('the plugins command', () => {
     expect(await run(['show', 'package:review-kit'])).toBe(0)
     expect(last()).toContain('State: on')
     expect(last()).toContain('Code (trusted)')
-    expect(last()).toContain('● skill audit (package:review-kit/skill/audit)')
+    expect(last()).toContain('✓ skill audit (package:review-kit/skill/audit)')
 
     expect(await run(['detach', 'variant'])).toBe(1)
     expect(last()).toContain('Variant cannot be switched off.')

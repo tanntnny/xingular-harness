@@ -78,4 +78,16 @@ describe('the working phase', () => {
     const tools = new Map([['w', { name: 'wait_subagents', at: Date.parse('2026-11-01T16:15:18.750Z') }]])
     expect(workingPhase(input({ tools, subagents }))).toBe('Waiting on 1 subagent · last activity 20s ago (Read)')
   })
+
+  it('reports a parked monitor without duplicating the token rate', () => {
+    const monitor = {
+      monitorId: 'm1', runId: 'r1', title: 'Dev server', command: 'npm run dev', status: 'running' as const,
+      reason: null, exitCode: null, message: null, startedAt: '', deadline: '', timeoutSeconds: 600,
+      match: 'Local:', parked: true, lastLine: null
+    }
+    expect(workingPhase(input({ monitors: [monitor] }))).toBe('Paused on monitor: Dev server · waiting for match: Local:')
+
+    const exitMonitor = { ...monitor, match: null }
+    expect(workingPhase(input({ monitors: [exitMonitor] }))).toBe('Paused on monitor: Dev server · waiting for exit')
+  })
 })

@@ -10,6 +10,18 @@ import type { ToolProvider, ToolResult, ToolSpec } from '../tools/types'
 import { browserBackendTools } from '../browser/backend'
 import { BROWSER_TOOLS, type BrowserToolName } from '../browser/contracts'
 import type { RpcPeer } from './rpc'
+import type { PersonalShellBackend } from '../personalShell/contracts'
+
+/** Person-owned PTYs remain in the host; no shell calls are registered as tools. */
+export function remotePersonalShell(peer: RpcPeer): PersonalShellBackend {
+  return {
+    create: input => peer.callHost('personalShell.create', input),
+    attach: (id, cursor) => peer.callHost('personalShell.attach', { id, cursor }),
+    write: async (id, data) => { await peer.callHost('personalShell.write', { id, data }) },
+    resize: async (id, size) => { await peer.callHost('personalShell.resize', { id, ...size }) },
+    close: async id => { await peer.callHost('personalShell.close', { id }) }
+  }
+}
 
 /** `secrets.get`, `secrets.set`, `secrets.delete` on the host. */
 export function remoteSecrets(peer: RpcPeer): SecretStore {

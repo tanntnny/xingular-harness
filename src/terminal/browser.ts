@@ -2,11 +2,11 @@ import type { HubOverview } from '../hub/schema'
 import type { Connection } from '../mcp/types'
 import type { Plugin } from '../plugins/types'
 
-export const BROWSER_SECTIONS = ['overview', 'foundation', 'variant', 'skills', 'plugins', 'connections', 'tools', 'library'] as const
+export const BROWSER_SECTIONS = ['overview', 'foundation', 'variant', 'prompt', 'plugins', 'skills', 'connections', 'tools'] as const
 export type BrowserSection = typeof BROWSER_SECTIONS[number]
 export type BrowserSource = 'installed' | 'discover'
 export type BrowserChannel = 'all' | 'community' | 'official'
-export const BROWSER_COMMANDS = new Set(['harness', 'skills', 'plugins', 'connections', 'mcp', 'tools', 'marketplace', 'hub', 'components'])
+export const BROWSER_COMMANDS = new Set(['harness', 'skills', 'plugins', 'mcp', 'tools', 'marketplace', 'hub', 'prompt'])
 
 export interface BrowserItem {
   id: string
@@ -48,6 +48,17 @@ export interface BrowserRuntime {
 /** Saved configuration never establishes what the current runtime has loaded. */
 export function browserItems(snapshot: BrowserSnapshot, runtime: BrowserRuntime): BrowserItem[] {
   const items = snapshot.items.map(item => ({ ...item }))
+  const templateOwners = new Map<string, number>()
+  for (const plugin of snapshot.plugins) for (const template of plugin.connectorTemplates) templateOwners.set(template.id, (templateOwners.get(template.id) ?? 0) + 1)
+  for (const plugin of snapshot.plugins) for (const template of plugin.connectorTemplates) {
+    const catalogId = `plugin:${plugin.id}/${template.id}`
+    const saved = snapshot.connections.some(connection => connection.catalogId === catalogId
+      || templateOwners.get(template.id) === 1 && connection.catalogId === template.id)
+    if (saved) continue
+    items.push({ id: `plugin-mcp:${plugin.id}/${template.id}`, section: 'connections', name: template.name,
+      description: `${template.description} From ${plugin.title}. This is an inert setup recipe; review it before saving.`,
+      owner: plugin.title, origin: 'Plugin MCP recipe', status: 'Not added', pluginId: plugin.id })
+  }
   for (const skill of runtime.skills) {
     const existing = items.find(item => item.section === 'skills' && item.path === skill.filePath)
     if (existing) Object.assign(existing, { available: true, skillName: skill.name, status: 'Available now' })
@@ -73,8 +84,8 @@ export function browserItems(snapshot: BrowserSnapshot, runtime: BrowserRuntime)
 }
 
 export function catalogSection(entry: NonNullable<BrowserSnapshot['hub']>['entries'][number]): BrowserSection {
-  if (entry.delivery.kind === 'registry') return entry.delivery.registryKind === 'skills' ? 'skills' : 'library'
+  if (entry.delivery.kind === 'registry') return entry.delivery.registryKind === 'skills' ? 'skills' : 'prompt'
   if (entry.category === 'connector') return 'connections'
   if (entry.delivery.kind === 'pi-package') return 'plugins'
-  return 'library'
+  return 'prompt'
 }

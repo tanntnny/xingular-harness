@@ -1,3 +1,4 @@
+import { outsideSearchBox } from './search'
 import { type KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent'
 import { Input, KeybindingsManager as TuiKeybindingsManager, TuiMainScreen, TUI_KEYBINDINGS, stripTerminalSequences, visibleWidth, type AutocompleteProvider, type Component, type Terminal } from '@earendil-works/pi-tui'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -258,7 +259,7 @@ describe('the complete terminal extension UI host', () => {
     options.push('Distinct 中文 model')
     const selected = host.select('Models', options)
     const panel = tui.getFocusedComponent()!
-    expect(plain(panel).join('\n')).toContain('Type to search')
+    expect(plain(panel).join('\n')).toContain('Search…')
     key(tui, 'Distinct')
     expect(plain(panel).join('\n')).toContain('Distinct 中文 model')
     expect(plain(panel).join('\n')).not.toContain('Provider model')
@@ -288,9 +289,9 @@ describe('the complete terminal extension UI host', () => {
     const confirmation = host.confirm('Allow this action?', message)
     const panel = tui.getFocusedComponent()!
     const selected = panel.render(80).find(row => stripTerminalSequences(row).includes('❯ Yes'))
-    expect(selected).toContain(theme.getBgAnsi('selectedBg'))
-    expect(selected).not.toContain(theme.getFgAnsi('accent'))
-    expect(visibleWidth(selected ?? '')).toBe(78)
+    expect(selected).not.toContain(theme.getBgAnsi('selectedBg'))
+    expect(selected).toContain(theme.getFgAnsi('accent'))
+    expect(visibleWidth(selected ?? '')).toBeLessThanOrEqual(78)
     const observed: string[] = []
     for (let page = 0; page < 20; page++) {
       const rows = plain(panel, 40)
@@ -320,7 +321,7 @@ describe('the complete terminal extension UI host', () => {
     expect(await selected).toBe('Write an answer')
   })
 
-  it('docks a dialog as a block under an amber rule, with no box around it', async () => {
+  it('docks a dialog as a block under an accent rule, with no box around it', async () => {
     const { host, tui } = setup()
     const choice = host.select('Choose one', ['Alpha', 'Beta'])
     const panel = tui.getFocusedComponent() as DialogPanel
@@ -328,10 +329,10 @@ describe('the complete terminal extension UI host', () => {
     const rows = plain(panel)
     expect(rows[0]).toBe('─'.repeat(80))
     expect(rows[1]).toContain('Choose one')
-    expect(rows.some(row => row.includes('Type to search'))).toBe(true)
+    expect(rows.some(row => row.includes('Search…'))).toBe(true)
     expect(rows.join('\n')).toContain('❯ Alpha')
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
-    expect(panel.render(80)[0]).toContain(theme.getFgAnsi('warning'))
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
+    expect(panel.render(80)[0]).toContain(theme.getFgAnsi('accent'))
     key(tui, '\r')
     expect(await choice).toBe('Alpha')
   })
@@ -345,10 +346,10 @@ describe('the complete terminal extension UI host', () => {
     expect(panel.variant).toBe('page')
     const rows = plain(panel)
     expect(rows).toHaveLength(24)
-    expect(rows[0]).toContain('Accounts')
-    expect(rows[1]).toBe('─'.repeat(80))
-    expect(rows.at(-2)).toBe('─'.repeat(80))
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
+    expect(rows[1]).toContain('Accounts')
+    expect(rows[0]).toBe('─'.repeat(80))
+    expect(rows.at(-2)).not.toMatch(/^─+$/)
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
     key(tui, '\x1b[B')
     key(tui, '\r')
     expect(await choice).toBe('Done')

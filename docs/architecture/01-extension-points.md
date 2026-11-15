@@ -2,7 +2,7 @@
 
 ## Purpose
 
-An application adds what it knows to the harness through exactly seven surfaces. They are the
+An application adds what it knows to the harness through eight surfaces. They are the
 whole interface in the application-to-harness direction; anything else an application needs is
 added as a new generic surface, by proposal.
 
@@ -20,6 +20,7 @@ server-protocol equivalent for a host that is not a Node program (page 10).
 | 5 | `Directory` | `core/env.ts` (`agentName`, `sessionAgent`) | `HarnessOptions.directory` | `directory.set` (`--host-directory`) |
 | 6 | Plugin descriptions | `PluginDescriptor` in `plugins/types.ts` | `HarnessOptions.plugins`, `harness.describe()` | `plugins.describe` |
 | 7 | `RefineHost` | `refine/host.ts` (`prepareWorkspace`, `session`, `deliverable?`) | `HarnessOptions.refineHost` (default: temp copy of the source, Pi file and shell tools) | — (Node only today) |
+| 8 | `PersonalShellBackend` | `personalShell/contracts.ts` | `HarnessOptions.personalShell` | host calls `personalShell.*` with `--host-personal-shell` (stdio), or registers `personalShell: true` on the daemon socket |
 
 The caller is not an extension point but the frame every call carries: `CallerContext`
 (`core/caller.ts`) holds opaque `agentId`, `projectId`, `sessionId`, `runId`, `agentName`,
@@ -46,10 +47,11 @@ harness forwards to the policy and never reads.
 7. **`RefineHost`.** `prepareWorkspace` returns an isolated folder (never one a person works in)
    and an optional `cleanup`; `session` returns a `RolloutSession` (caller, tools, launch, model,
    account); `deliverable` maps file names to readable text.
+8. **`PersonalShellBackend`.** A host owns interactive PTYs, their lifetime and output buffers. Person-facing methods create, attach, write, resize and close them; they are never model tools. See ADR-0090.
 
 ## Invariants
 
-- **INV-EXT-1** There are seven extension points. Adding, removing or changing the shape of one is
+- **INV-EXT-1** There are eight extension points. Adding, removing or changing the shape of one is
   an architecture change; update this page and affected contracts in the same change.
 - **INV-EXT-2** Every extension point is optional. The harness runs with none of them supplied.
 - **INV-EXT-3** An extension point carries data or decisions the application owns. It never

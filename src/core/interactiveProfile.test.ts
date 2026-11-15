@@ -46,8 +46,8 @@ test('an absent profile falls back to caller legacy roots and backend without cr
 
   expect(readInteractiveProfile({ home })).toBeNull()
   expect(resolveInteractiveProfile({ home, legacyDefaults: legacy })).toEqual({ version: 1, ...legacy })
-  expect(interactiveProfilePath(home)).toBe(join(home, '.xingular-harness', 'profile.json'))
-  expect(existsSync(join(home, '.xingular-harness'))).toBe(false)
+  expect(interactiveProfilePath(home)).toBe(join(home, '.xagent', 'profile.json'))
+  expect(existsSync(join(home, '.xagent'))).toBe(false)
   expect(existsSync(legacy.dataRoot)).toBe(false)
   expect(existsSync(legacy.stateDir)).toBe(false)
 })

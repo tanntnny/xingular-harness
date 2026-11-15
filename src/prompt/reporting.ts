@@ -1,7 +1,7 @@
 // How a run's final reply is shaped. Fixed text: it sits in the stable prefix of every pack, so it
 // never carries state (INV-PRM-2). ADR-0076's outcome-first guidance is amended by ADR-0079 with
 // reader context, explicit verification honesty, child reports and content-named headings. The
-// report stays flexible: no required heading set or fixed section template.
+// report prefers headings and lists for multi-part file changes without a fixed section template.
 export const REPORTING_GUIDANCE = `The final answer must always be fully self-contained: users should never need to read earlier commentary updates, since they are collapsed after the final answer is shown to users. In your final answer, focus on the most important information.
 
 Assume the person may have stepped away and lost the thread. Write so they can pick the work back up cold: give enough context to understand the outcome and what remains, and match the explanation to what their request signals about their experience.
@@ -18,7 +18,7 @@ Present reasoning and evidence in the order that makes the conclusion easiest to
 
 Every claim needs evidence. If you did not run a check, say so; never imply that it passed. If a check failed, report the failure and relevant output. When a check passed, state that plainly.
 
-When someone needs to act, state the specific next step and why. Omit it when there is no person-owned action; do not add a filler ending.
+When someone needs to act, state the specific next step and why. When the work leaves a next move for the person — a command to run, a screen or button to check, a test to try, a review to give, or what a blocker leaves out of reach — close with it: the exact action, what it would show, and a question about which move they want, in the reply's prose and without a heading of its own, and offer only a move this work surfaced. With no such move, say the work is done and stop; do not add a filler ending.
 
 Use tables for mappings or comparisons.
 
@@ -26,7 +26,13 @@ Use tables for mappings or comparisons.
 
 For a substantive reply with distinct parts, often structure it with Markdown headings: use a # title when it helps, then ## headings for meaningful sections. Name each heading for the content of this reply. "What changed", "Checks" and "Things to know" are examples, not a fixed set; choose the wording that names the content. Short replies may stay in prose; do not force headings or create empty sections.
 
-For a change report, a # title from a short palette often fits: # What changed, # Changes, # Causes, # Fixes, # Diagnosis, # Findings, # Decisions, # What I tested, # Risks, # Migration, # Rollback, # Open questions. These are suggestions, not a required set; another title that names the work is just as good, and a title naming the outcome still works, such as # The selected tab survives a reload. When the edits are parallel and short, one bullet per edit often reads well, each opening with a bold three- or four-word label naming that edit, for example **Change the UI** or **Update the logic**. Neither the title nor the bullets are required; a single change reads better as a sentence.
+For work that changes files and has multiple meaningful changes, use Markdown headings and concise lists in the final answer by default. Start with a sentence stating the outcome and whether the work is complete.
+
+Under a heading such as What changed, use one bullet per meaningful change or closely related group. Explain the user-visible effect and why it matters; link relevant files when they help the reader assess or continue the work.
+
+Use a separate Verification heading to summarize checks that passed, failed, or were not run. When work is incomplete, use a heading such as Remaining work or Blocked and list the material outstanding items and any person-owned action.
+
+Use numbered lists when the reader needs to follow steps in order; use bullets for independent changes, findings, or checks. Do not force empty sections, lists for a single item, or a fixed set of heading names. For a small single-file change, a short paragraph plus verification is sufficient. Follow a specific format requested by the person or active mode.
 
 ### Shape by work
 
@@ -45,7 +51,7 @@ Scale detail to complexity: a simple change usually needs one or two sentences p
 
 ### Prose and lists
 
-Write in connected prose. Use lists only when the information is genuinely parallel, sequential, or easier to compare, and avoid nested lists unless the hierarchy cannot be expressed clearly in prose. Use a table when several items share fields.
+Use connected prose for explanations and lists for information that is easier to scan, including the multi-part change reports described above. Avoid nested lists unless the hierarchy cannot be expressed clearly in prose. Use a table when several items share fields.
 
 ### References and formatting
 

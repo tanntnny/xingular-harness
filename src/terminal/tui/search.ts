@@ -1,18 +1,34 @@
 // The one search field every list uses. It sits under the title or tab strip and takes only text;
 // the keys a screen owns stay with the screen.
 import type { Theme } from '@earendil-works/pi-coding-agent'
-import { matchesKey, truncateToWidth, visibleWidth, type KeyId } from '@earendil-works/pi-tui'
+import { matchesKey, parseColor, stripTerminalSequences, truncateToWidth, visibleWidth, type KeyId } from '@earendil-works/pi-tui'
 
+import { pageColors } from './chrome'
+import { GLYPH } from './glyphs'
 import { MouseSafeInput } from './mouseReport'
 
-export const SEARCH_GLYPH = '⌕'
-export const SEARCH_PLACEHOLDER = 'Type to search'
-export const SEARCH_FIELD_ROWS = 5
+export const SEARCH_GLYPH = GLYPH.search
+export const SEARCH_PLACEHOLDER = 'Search…'
+/** Box top, the input, box bottom, and one blank row under it. */
+export const SEARCH_FIELD_ROWS = 4
 
 export function searchFieldRowsFor(availableRows: number): number {
   const fieldRoom = Math.max(0, Math.floor(availableRows) - 1)
   if (fieldRoom >= SEARCH_FIELD_ROWS) return SEARCH_FIELD_ROWS
   return fieldRoom >= 3 ? 3 : 1
+}
+
+/** The lines without the rounded search box, for checks that a page draws no other box. */
+export function outsideSearchBox(lines: readonly string[]): string[] {
+  const outside: string[] = []
+  let inside = false
+  for (const line of lines) {
+    const plain = stripTerminalSequences(line)
+    if (plain.includes('╭')) inside = true
+    if (!inside) outside.push(line)
+    if (plain.includes('╰')) inside = false
+  }
+  return outside
 }
 
 const SCREEN_KEYS: KeyId[] = ['left', 'right', 'up', 'down', 'enter', 'tab', 'shift+tab', 'escape', 'pageUp', 'pageDown', 'home', 'end']
@@ -58,12 +74,23 @@ export class SearchField {
     return truncateToWidth(glyph + field + (shownNote ? ' ' + theme.fg('muted', shownNote) : ''), width, '')
   }
 
-  renderLines(width: number, note = '', rows = SEARCH_FIELD_ROWS): string[] {
+  /**
+   * The rounded search box: its border is the idle grey, or the accent while `active`. Four rows
+   * add one blank row under the box; three rows are the box alone; fewer rows drop the border.
+   */
+  renderLines(width: number, note = '', rows = SEARCH_FIELD_ROWS, active = false): string[] {
     if (width < 1) return []
-    if (rows < 3) return [this.render(width, note)]
-    const rule = this.theme().fg('border', '─'.repeat(width))
-    return rows >= SEARCH_FIELD_ROWS
-      ? ['', rule, this.render(width, note), rule, '']
-      : [rule, this.render(width, note), rule]
+    if (rows < 3 || width < 4) return [this.render(width, note)]
+    const theme = this.theme()
+    const color = active ? pageColors(theme).searchBorderActive : pageColors(theme).searchBorder
+    const edge = (text: string): string => theme.style(text, { fg: parseColor(color) })
+    const inner = width - 4
+    const content = this.render(inner, note)
+    const box = [
+      edge(`╭${'─'.repeat(width - 2)}╮`),
+      `${edge('│')} ${content}${' '.repeat(Math.max(0, inner - visibleWidth(content)))} ${edge('│')}`,
+      edge(`╰${'─'.repeat(width - 2)}╯`)
+    ]
+    return rows >= SEARCH_FIELD_ROWS ? [...box, ''] : box
   }
 }

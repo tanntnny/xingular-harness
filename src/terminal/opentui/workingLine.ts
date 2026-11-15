@@ -9,6 +9,8 @@ const SHIMMER_RADIUS = 2
 export interface WorkingLineState {
   sessionName?: string
   active: boolean
+  paused?: boolean
+  monitorBadge?: string | null
   frame: string
   label: string
   elapsedMs: number | null
@@ -50,7 +52,8 @@ export function workingLineParts(state: WorkingLineState, width?: number): Worki
   const name = singleLine(state.sessionName ?? '')
   if (name) suffix += ` – ${name}`
   if (width === undefined) return { prefix, label, suffix }
-  let remaining = Math.max(0, Math.floor(width))
+  const badgeWidth = state.monitorBadge ? visibleWidth(state.monitorBadge) + 3 : 0
+  let remaining = Math.max(0, Math.floor(width) - badgeWidth)
   const fit = (text: string): string => {
     const fitted = stripTerminalSequences(truncateToWidth(text, remaining, '…', false))
     remaining = Math.max(0, remaining - visibleWidth(fitted))
@@ -60,7 +63,7 @@ export function workingLineParts(state: WorkingLineState, width?: number): Worki
 }
 
 export function workingVerbShimmerProfile(state: WorkingLineState): number[] {
-  if (!state.active) return []
+  if (!state.active || state.paused) return []
 
   const length = Array.from(workingLineParts(state).label).length
   if (length === 0) return []

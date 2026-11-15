@@ -12,7 +12,7 @@ import { untrusted } from '../world/untrusted'
 import type { WorldContext } from '../world/world'
 import { neverAllowed, parseApps, resolveApp, type DesktopApp } from './apps'
 import type { DesktopBinaryResult } from './binary'
-import { approveApp, readDesktopConfig } from './config'
+import { approveApp, readDesktopConfig, setAlwaysAllow } from './config'
 import { DESKTOP_TOOLS } from './contracts'
 import { runDesktop, type Envelope, type RunOptions } from './runner'
 
@@ -24,6 +24,7 @@ const SUBMITS = /^(return|enter|cmd\+return|cmd\+enter|ctrl\+return|ctrl\+enter)
 const SECURE_ROLE = /secure|password/i
 export const ALLOW_ONCE = 'Allow once'
 export const ALWAYS_ALLOW = 'Always allow'
+export const ALWAYS_ALLOW_ALL = 'Always allow all apps'
 export const DENY = 'Deny'
 
 interface Element {
@@ -148,13 +149,15 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
   const allow = async (bundleId: string, name: string): Promise<string | null> => {
     const never = neverAllowed(bundleId)
     if (never) return `${name} cannot be used by desktop control: ${never}. Do this another way or tell the person.`
-    if (session.allowedOnce.has(bundleId) || readDesktopConfig(env.stateDir).approvedApps.some((app) => app.bundleId === bundleId)) return null
+    const config = readDesktopConfig(env.stateDir)
+    if (config.alwaysAllow || session.allowedOnce.has(bundleId) || config.approvedApps.some((app) => app.bundleId === bundleId)) return null
     const answer = await context.run!.requestAnswer({
       summary: `Use ${name}`,
       question: `The agent wants to read and operate ${name} (${bundleId}) on this computer. It can see what is in its windows and click and type there. Sending, buying, deleting and account changes still ask you each time.`,
       options: [
         { label: ALLOW_ONCE, description: 'Only for this reply.', recommended: true },
         { label: ALWAYS_ALLOW, description: `Remember ${name} on this device. Remove it any time in the desktop settings.` },
+        { label: ALWAYS_ALLOW_ALL, description: 'Allow this and any future apps on this device without asking.' },
         { label: DENY, description: 'Do not let the agent use this app.' }
       ],
       multiSelect: false,
@@ -162,7 +165,8 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
     })
     const choice = answer.selected[0] ?? DENY
     if (choice === ALWAYS_ALLOW) approveApp(env.stateDir, { bundleId, name })
-    if (choice === ALLOW_ONCE || choice === ALWAYS_ALLOW) {
+    if (choice === ALWAYS_ALLOW_ALL) setAlwaysAllow(env.stateDir, true)
+    if (choice === ALLOW_ONCE || choice === ALWAYS_ALLOW || choice === ALWAYS_ALLOW_ALL) {
       session.allowedOnce.add(bundleId)
       return null
     }

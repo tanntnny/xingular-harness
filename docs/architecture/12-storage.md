@@ -16,7 +16,10 @@ index.
   refine/<id>/         summary.json, task.json, variants/, rollouts/, sessions/, context/, selection/, reflection/, improver/, or matrix.json + suite.json for evaluation matrices   (05)
                        rollouts/<label>/workspace/ only when started with retainWorkspaces
   library/<scope>/<area>/   INDEX.md, variants/<task>/{variant/, EXPERIENCE.md}   (05)
-  annotations/<id>.json   page notes   (13, PROP-0017)
+  annotations/<id>.json   legacy page notes; deleted once on first use of Annotate live (13, ADR-0106)
+  cases/<id>/          case.json and transcript.md: a person's note, a frozen digest and the run ids   (08)
+  artifact-store/<id>/ artifact.json, revisions/<revision>.json, blobs/<sha256>, comments.json: the shared artifact store,
+                       owned by artifacts/store.ts; imported-openui.json records the one-time card import   (07, ADR-0111)
   wiki/                home.md, library/ (library/lessons/ from the lessons plugin), projects/<slug>/   (08)
   reflection/improver/lesson-<run id>/   a reflection's native history and reply   (08)
   wiki-history/        earlier versions of notes   (08)
@@ -25,22 +28,24 @@ index.
   plugins/<name>/      packages kept with the data   (06)
   plugin-proposals/<id>.json   pending and decided proposal text, hash and status; owned by plugins/proposals.ts   (06)
   trash/plugins/       removed packages   (06)
-  hub/                 installed documents and provenance   (09)
+  trash/cases/         removed cases, kept for manual recovery   (08)
+  trash/artifacts/     removed artifacts, kept for manual recovery   (ADR-0111)
+  hub/                 installed documents, provenance, marketplaces.json (added sources), marketplace-defaults.json (hidden built-ins) and snapshots/<name>/ (one folder per snapshot receipt)   (06, 09)
   runs/<id>/           run.json (including optional legacy-compatible workspaceRoot and workspaceSnapshot), events.jsonl, owner.json, subagents.json, context.json, caller.json, capabilities.json, mcp-context.json   (02)
   # `checkpoint` and `heartbeat` are run events in the same events.jsonl; every live reply emits one
   # heartbeat per 30 seconds (about 60 KB an hour) and no side file (PROP-0041, ADR-0054).
   config/              plugin-attachments.json and settings the harness reads   (06)
   agents/<name>.md     a person's global agent profiles; agents/profiles.ts owns it   (02, PROP-0029)
-  index.sqlite         derived index (FTS5, recall, usage ledger)   (08, PROP-0042)
+  index.sqlite         derived index (FTS5, recall, usage ledger, runs by session and native history, cases)   (08, PROP-0042)
   projects.json        read only: the application owns it
 
 <state dir>/
   accounts/            registry, per-account Pi agent folders, _shared/pi/, audit log   (09)
   secrets.json         default SecretStore, owner-only   (09)
-  approvals.json       standing approvals   (07)
+  approvals.json       standing approvals, dynamic group grants and optional outside-workspace grant   (07)
   plugin-trust.json, variant-plugin-trust.json, plugin-registered.json, plugin-hooks.json   (03, 06)
   connections.json     connected apps, no secrets   (09)
-  hub/catalog.json     catalog cache   (09)
+  hub/catalog.json, hub/marketplaces/<id>.json   catalog caches; a marketplace cache also records the commit it was read at   (06, 09)
   run/                 terminal commands, and one session socket per Harness process,
                        harness-<pid>-<random>.sock; files of ended processes are pruned   (11)
   worktrees.json       managed worktree registry   (02, PROP-0016)
@@ -48,7 +53,9 @@ index.
   worktree-setup-trust.json  trusted setup-script hashes, owner-only   (PROP-0016)
   browser.json        device-local BrowserConfig: backend, CDP, private-address policy and domains   (13)
   browser/             isolated profiles, downloads, and owner-only extension-bridge.json pairing state   (13, ADR-0082)
+  annotate-live/       sessions/<session>/journal.jsonl (the append-only live annotation journal, owner-only) and migration.json   (13, ADR-0106)
   notes-bridge.json    the page bridge's port and token, kept so an app's script tag stays valid   (13, PROP-0018)
+  work-slice-settings.json  shared default compaction events per reply, across accounts and projects   (02, 10, ADR-0093)
   harness.log          standalone terminal and long-lived harness diagnostics
   harness.sock         the long-lived harness's protocol socket, owner-only, while it runs   (10, ADR-0083)
   harness.lock         { pid, startedAt, socket, version, config?, dataRoot, accountState, build? } of the one long-lived harness for this folder   (10, ADR-0083..0085)
@@ -59,13 +66,19 @@ index.
 with the session (INV-RC-2).
 
 The interactive profile is a credential-free, versioned selection file at
-`~/.xingular-harness/profile.json`, owned by `src/core/interactiveProfile.ts`. It selects the
+`~/.xagent/profile.json`, owned by `src/core/interactiveProfile.ts`. It selects the
 interactive defaults: data root, state directory, default variant scope, and a credential-backend
-descriptor. With no selected profile, the defaults are `~/.xingular-harness/data`,
-`~/.xingular-harness/state`, scope `default`, and the state directory's owner-only file secret
+descriptor. With no selected profile, the defaults are `~/.xagent/data`,
+`~/.xagent/state`, scope `default`, and the state directory's owner-only file secret
 store. A host may provide a stable host-backed secret adapter instead; the profile stores only its
 identifier, never credentials. If that adapter is unavailable, startup fails rather than falling
 back to a different store.
+
+The folder was `~/.xingular-harness` in earlier versions. It is never searched as a fallback. A launch
+that finds it with no `~/.xagent` asks the person to move it (`src/terminal/profileMigration.ts`): the
+move is a rename only, refused while another Harness holds a live lock or socket there, with the
+paths in `profile.json` re-rooted and the folder put back if that fails. Declining stops the launch;
+`xagent profile migrate [--yes]` is the scripted form, and `daemon` and `attach` stop with a pointer to it.
 
 Explicit roots or variant scopes take precedence over the selected profile; the selected profile
 precedes caller-supplied legacy defaults. Explicit adoption creates the profile file without
@@ -91,8 +104,9 @@ retained in the data root or state directory.
 
 ## Invariants
 
-- **INV-STO-1** Device-local state (credentials, approvals, trust, connections, sockets) is never
-  written to the data root, and knowledge or history is never written to the state directory.
+- **INV-STO-1** Device-local state (credentials, approvals, trust, connections, sockets and shared
+  reply settings) is never written to the data root, and knowledge or history is never written to the
+  state directory.
 - **INV-STO-2** Files are the source of truth. `index.sqlite` can be deleted and rebuilt
   (`INV-MEM-5`); its migrations are append-only (`INV-MEM-6`).
 - **INV-STO-3** Each folder has one owning module, named on its page. Another module reads it

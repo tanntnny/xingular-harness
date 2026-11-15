@@ -1,3 +1,4 @@
+import { outsideSearchBox } from './search'
 import type { SessionEntry, SessionTreeNode, Theme } from '@earendil-works/pi-coding-agent'
 import { stripTerminalSequences, visibleWidth, type TUI } from '@earendil-works/pi-tui'
 import { describe, expect, it, vi } from 'vitest'
@@ -42,13 +43,13 @@ describe('the tree picker', () => {
   it('uses the shared search row and filter strip, highlights the selected row across the list, and fits narrow terminals', () => {
     const { picker } = setup()
     const rows = plain(picker)
-    expect(rows.some(row => row.includes('Type to search'))).toBe(true)
+    expect(rows.some(row => row.includes('Search…'))).toBe(true)
     expect(rows.some(row => row.includes('Default'))).toBe(true)
     const selected = rows.findIndex(row => row.includes('❯'))
     expect(selected).toBeGreaterThanOrEqual(0)
-    expect(picker.render(80)[selected]).toContain(theme.getBgAnsi('selectedBg'))
-    expect(picker.render(80)[selected]).not.toContain(theme.getFgAnsi('accent'))
-    expect(rows.join('\n')).not.toMatch(/[╭╮╰╯]/)
+    expect(picker.render(80)[selected]).not.toContain(theme.getBgAnsi('selectedBg'))
+    expect(picker.render(80)[selected]).toContain(theme.getFgAnsi('accent'))
+    expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯]/)
     for (let width = 0; width <= 120; width++) {
       const lines = picker.render(width)
       expect(lines.length).toBeLessThanOrEqual(24)
@@ -61,12 +62,11 @@ describe('the tree picker', () => {
     const { picker } = setup(24, { tui: { terminal: { columns: 80, rows: 24 }, centeredDialogs: true } as unknown as TUI })
     const rows = plain(picker, 64)
     expect(rows.length).toBeLessThan(19)
-    expect(rows.slice(0, 2)).toEqual(Array(2).fill(''))
-    expect(rows[2]).toMatch(/^ {4}Session tree +Esc$/)
-    expect(rows[3]).toBe('')
-    expect(rows.slice(-2)).toEqual(Array(2).fill(''))
-    expect(rows.join('\n')).not.toContain('↑/↓ move')
-    expect(rows.filter(row => /─{10}/.test(row))).toHaveLength(2)
+    expect(rows[0]).toMatch(/^─+$/)
+    expect(rows[1]).toMatch(/^ {2}Session tree/)
+    expect(rows[2]).toBe('')
+    expect(rows.at(-1)).toContain('↑/↓ move')
+    expect(rows.filter(row => /─{10}/.test(row))).toHaveLength(3)
     picker.dispose()
   })
 

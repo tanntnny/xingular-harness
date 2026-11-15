@@ -51,6 +51,9 @@ try {
   await isReady
   const status = await request('harness.status')
   check('serves a data root with no application present', status.productName === 'Proof Host' && status.dataRoot === join(scratch, 'data'))
+  const workSliceDefault = await request('workSlice.settings.get')
+  const workSliceDisabled = await request('workSlice.settings.update', { maxCompactions: 0 })
+  check('shares a state-directory compaction default and accepts zero', workSliceDefault.maxCompactions === 4 && workSliceDisabled.maxCompactions === 0 && (await request('workSlice.settings.get')).maxCompactions === 0)
   const hub = await request('hub.list')
   const document = hub.entries.find((entry) => entry.delivery.kind === 'document')
   await request('hub.install', { id: document.id, version: document.version })
@@ -95,15 +98,11 @@ try {
   const listed = await request('worktrees.list', { repo })
   const carried = existsSync(join(made.worktree.path, 'work.txt'))
   const removed = await request('worktrees.remove', { id: made.worktree.id, force: true })
-  const pageNote = await request('annotations.create', { source: { url: 'https://example.com/proof', title: 'Proof' }, target: { kind: 'text', exact: 'proof text', prefix: '', suffix: '', start: 0, end: 10 }, body: 'Remember the proof.' })
-  const sharedNote = await request('annotations.share', { id: pageNote.id, principal: { sessionId: 'proof-agent' } })
   const helper = await request('annotations.pageScript')
-  // A host's session gets its unsent notes as one message, starts the run itself, and reports it.
-  const acted = await request('annotations.createAndAct', { note: { source: { url: 'http://localhost:5173/', title: 'Dev' }, target: { kind: 'page' }, body: 'Fix the header.' }, action: 'send', sessionId: 'proof-host', trusted: true })
-  const composed = await request('annotations.compose', { sessionId: 'proof-host' })
-  const delivered = await request('annotations.delivered', { ids: composed.ids, sessionId: 'proof-host', runId: 'proof-host-run' })
-  check('sends a page note to a host session and records the run it was sent in', acted.send?.state === 'host' && composed.text.includes('Fix the header.') && delivered.notes[0]?.delivery?.state === 'sent', `${composed.ids.length} note`)
-  check('keeps a private page note, shares it with one session, and serves the page helper', pageNote.grants.length === 0 && sharedNote.grants[0]?.principal.sessionId === 'proof-agent' && helper.script.includes('__ARGS__'), `version ${sharedNote.version}`)
+  // Annotate live (ADR-0106): the host loads the page helper; a session with no live annotation reports that plainly, and the retired note methods are gone.
+  const noLive = await request('annotations.live.status', { sessionId: 'proof-host' }).then(() => null, (error) => String(error?.message ?? error))
+  const retired = await request('annotations.create', {}).then(() => null, (error) => String(error?.message ?? error))
+  check('serves the page helper, reports no live annotation session plainly, and no longer serves the retired note methods', helper.script.includes('__ARGS__') && /no live annotation session/i.test(noLive ?? '') && /unknown method/i.test(retired ?? ''), 'page helper served')
   check('makes, lists and removes a managed worktree, keeping unsaved work as a snapshot', listed.length === 1 && carried && Boolean(removed.snapshot) && !existsSync(made.worktree.path), `${made.worktree.name}; snapshot ${removed.snapshot ? 'kept' : 'missing'}`)
 
   await request('sessions.run', { run: { id: 'proof-run', sessionId: 'proof-agent' }, accountId: accounts[0].id, cwd: scratch, sessionDir: join(scratch, 'data', 'sessions', 'proof-agent'), text: 'Say hello.', caller, tools: { allow: ['read'] } })
@@ -154,7 +153,7 @@ try {
   check('runs a plugin hook after a note is saved, only while it is switched on and its code is trusted', quiet && installed.extends.join() === 'wiki' && toldSoFar().join() === 'v1:First,v2:Second', toldSoFar().join(', ') || 'nothing heard')
 
   const demo = spawnSync(process.execPath, [cli, 'refine', 'demo', '--k', '2', '--out', join(scratch, 'demo')], { encoding: 'utf8' })
-  check('refines a harness end to end: Propose–Probe–Compose, blind selection, and a library entry', demo.status === 0 && (demo.stdout.match(/R=8\/8 executions, P=6\/6 improver sessions/g) ?? []).length === 2 && demo.stdout.includes('library: ledger-1, ledger-2'), demo.stdout.split('\n')[0] || demo.stderr)
+  check('refines a variant end to end and leaves the experience library empty before adoption', demo.status === 0 && (demo.stdout.match(/R=8\/8 executions, P=6\/6 improver sessions/g) ?? []).length === 2 && demo.stdout.includes('library: (empty)'), demo.stdout.split('\n')[0] || demo.stderr)
 
   const matrixRoot = join(scratch, 'matrix')
   const matrix = spawnSync(process.execPath, [cli, 'refine', 'matrix', '--demo', '--data', matrixRoot, '--out', join(matrixRoot, 'summary.json')], { encoding: 'utf8' })

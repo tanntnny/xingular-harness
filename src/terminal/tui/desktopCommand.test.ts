@@ -3,10 +3,11 @@ import { describe, expect, it } from 'vitest'
 import type { DesktopStatus } from '../../desktop/part'
 import { manageDesktop } from './desktopCommand'
 
-const status = (approved: string[], accessibility: 'granted' | 'denied' = 'granted'): DesktopStatus => ({
+const status = (approved: string[], accessibility: 'granted' | 'denied' = 'granted', alwaysAllow = false): DesktopStatus => ({
   available: true, version: '1.2.0', reason: null,
   permissions: { at: 't', accessibility, screenRecording: 'denied' },
-  approvedApps: approved.map((bundleId) => ({ bundleId, name: bundleId.split('.').at(-1)!, approvedAt: '' }))
+  approvedApps: approved.map((bundleId) => ({ bundleId, name: bundleId.split('.').at(-1)!, approvedAt: '' })),
+  alwaysAllow
 })
 
 function host(picks: (string | undefined)[], typed: (string | undefined)[], initial: DesktopStatus) {
@@ -16,15 +17,18 @@ function host(picks: (string | undefined)[], typed: (string | undefined)[], init
   const picked = [...picks]
   const input = [...typed]
   let approved = initial.approvedApps
+  let always = initial.alwaysAllow
   return {
     calls, notes, menus,
     host: {
+      withStatus: async <T,>(_label: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> => work(new AbortController().signal),
       control: async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
         calls.push({ method, params })
-        if (method === 'terminal.desktop.status') return { ...initial, approvedApps: approved } as T
+        if (method === 'terminal.desktop.status') return { ...initial, approvedApps: approved, alwaysAllow: always } as T
         if (method === 'terminal.desktop.approve') approved = [...approved, { bundleId: String(params!.bundleId), name: String(params!.bundleId), approvedAt: '' }]
         if (method === 'terminal.desktop.revoke') approved = approved.filter((app) => app.bundleId !== params!.bundleId)
-        return { approvedApps: approved } as T
+        if (method === 'terminal.desktop.setAlwaysAllow') always = Boolean(params!.enabled)
+        return { approvedApps: approved, alwaysAllow: always } as T
       },
       ui: {
         notify: (message: string) => void notes.push(message),
@@ -51,6 +55,16 @@ describe('/desktop:', () => {
     expect(h.calls.map((call) => call.method)).toEqual(['terminal.desktop.status', 'terminal.desktop.revoke'])
     expect(h.calls[1].params).toEqual({ bundleId: 'com.apple.TextEdit' })
     expect(h.menus[1]).not.toContain('Revoke TextEdit (com.apple.TextEdit)')
+  })
+
+  it('toggles always allow across all apps', async () => {
+    const h = host(['Turn on always allow (currently Off)', 'Turn off always allow (currently On)', 'Done'], [], status([]))
+    await manageDesktop(h.host)
+    expect(h.calls.map((call) => call.method)).toEqual(['terminal.desktop.status', 'terminal.desktop.setAlwaysAllow', 'terminal.desktop.setAlwaysAllow'])
+    expect(h.calls[1].params).toEqual({ enabled: true })
+    expect(h.calls[2].params).toEqual({ enabled: false })
+    expect(h.notes).toContain('Always allow is now enabled.')
+    expect(h.notes).toContain('Always allow is now disabled.')
   })
 
   it('approves an app by bundle id, and reports a refusal instead of failing', async () => {

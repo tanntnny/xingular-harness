@@ -20,17 +20,16 @@ function deps(overrides: Partial<GoalCommandDeps> = {}) {
   return { ...value, calls }
 }
 
-describe('/goal in the terminal (ADR-0072)', () => {
-  it('shows no goal, then sets one and starts work at once with who set it and the audit prompt', async () => {
+describe('/goal in the terminal (ADR-0072, ADR-0089)', () => {
+  it('shows no goal, then sets one and starts work on the objective alone', async () => {
     const host = deps()
     expect(await runGoalCommand('', host)).toContain('No goal is currently set.')
     const message = await runGoalCommand('--rounds 12 port the API', host)
     expect(message).toBe('Goal active\nObjective: port the API')
     expect(host.controller.get()).toMatchObject({ objective: 'port the API', status: 'active', limits: { rounds: 12, hours: 8 } })
     expect(host.start).toHaveBeenCalledTimes(1)
-    const started = vi.mocked(host.start).mock.calls[0][0]
-    expect(started).toContain('User set the goal: "port the API"')
-    expect(started).toContain('Continue working toward the active thread goal.')
+    // The objective is the person's message; the harness adds its own goal prompt as a hidden note.
+    expect(vi.mocked(host.start).mock.calls[0]).toEqual(['port the API'])
     expect(await runGoalCommand('', host)).toContain('Status: active')
   })
 
@@ -72,7 +71,8 @@ describe('/goal in the terminal (ADR-0072)', () => {
     expect(host.calls).toEqual(['note:User set goal status: "paused".'])
     expect(await runGoalCommand('resume', host)).toBe('Goal active')
     expect(host.controller.get()?.status).toBe('active')
-    expect(host.calls.at(-1)).toContain('User set goal status: "active".')
+    // A resume while idle starts a new run on the objective and keeps the goal prompt hidden.
+    expect(host.calls.at(-1)).toBe('start:port the API')
     expect(await runGoalCommand('clear', host)).toBe('Goal cleared')
     expect(host.controller.get()).toBeNull()
     expect(host.calls.at(-1)).toBe('note:User cleared the goal.')

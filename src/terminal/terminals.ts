@@ -1,4 +1,6 @@
 import { runDetails } from '../context/runDetails'
+import { caseMethods } from '../cases/serverMethods'
+import { filesMethods } from '../files/methods'
 // A host owns the PTY and process supervision; Harness owns the terminal application inside it.
 // This service prepares the isolated account, compiled context, trusted resource selection and
 // socket bridge. The default launch runs our frontend with Pi's persistent SDK runtime.
@@ -8,9 +10,15 @@ import { fileURLToPath } from 'node:url'
 
 import { Type } from 'typebox'
 
+import type { Monitors } from '../monitor/monitors'
+import type { ArtifactStore } from '../artifacts/store'
+import { ARTIFACT_TOOL_NAMES, artifactTools } from '../artifacts/tools'
+import { artifactMethods } from '../artifacts/serverMethods'
 import type { CapabilitySet } from '../capabilities/types'
 import { freezeRun } from '../capabilities/runSnapshot'
 import { WorkSliceSettingsStore } from '../sessions/workSliceSettings'
+import { endSession, pauseSession } from '../sessions/sessionControl'
+import { sessionStatuses } from '../sessions/sessionStatus'
 import type { Subagents } from '../sessions/subagentService'
 import type { SideQuestions, SideQuestionContext } from '../sessions/sideQuestions'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS, type SubagentOptions } from '../sessions/subagents'
@@ -31,6 +39,7 @@ import { prependSearchPath, searchPath } from '../core/path'
 import type { BrokerSession, ConnectedApps } from '../mcp/service'
 import type { CallerContext } from '../core/caller'
 import { LiveTerminal, registeredCommands } from './liveTerminal'
+import { followUpContext } from '../sessions/live'
 import { loadResources } from '../sessions/runner'
 import { loadPi } from '../pi/runtime'
 
@@ -77,16 +86,16 @@ import { SESSION_NAME } from '../tools/sessionName'
 import { contributionId } from '../plugins/identity'
 import type { World } from '../world/world'
 import { neverAllowed } from '../desktop/apps'
-import { approveApp, isBundleId, revokeApp } from '../desktop/config'
+import { approveApp, isBundleId, revokeApp, setAlwaysAllow } from '../desktop/config'
 import { desktopStatus } from '../desktop/part'
+import { PACKAGE_VERSION } from '../core/version'
+import { checkForUpdate, findPackageRoot } from '../update/check'
 import type { Worktrees } from '../worktrees/service'
 import { setupScript } from '../worktrees/setup'
-import type { AnnotationCapture, CaptureTargetSpec } from '../annotations/capture'
-import type { NoteDeliveries } from '../annotations/delivery'
+import type { AnnotationCapture } from '../annotations/capture'
+import type { LiveAnnotate } from '../annotations/live/service'
 import type { Usage } from '../usage/service'
 import type { UsageLimits } from '../usage/limits/service'
-import { inspectStep } from '../annotations/inspect'
-import * as pageNotes from '../annotations/store'
 import { APPS_COMMAND, WIKI_COMMAND } from './cli'
 import { SOCKET_ENV, TOKEN_ENV } from './client'
 import { TerminalController, type PolicyReply } from './controller'
@@ -101,6 +110,10 @@ import type { RemoteInterfaceChoice } from '../remote/addresses'
 import { snapshotWorkingTree } from '../worktrees/snapshot'
 import { refineCall, variantCall, type VariantControlContext } from './variantControl'
 import type { Refinements } from '../refine/service'
+import { DEFAULT_TUI_PRESET, isPresetId, parseSelectablePresetId, PRESET_IDS, PRESETS, type PresetId } from '../presets/presets'
+import { officeTools, OFFICE_TOOL_NAMES } from '../office/tools'
+import { RENDER_UI, renderUiTool } from '../tools/openui'
+import { seedVariant } from '../variant/seed'
 
 /** Identity of the exact resource decision that this terminal was prepared with. */
 function resourceIdentity(loading: Loading | null): string {
@@ -155,7 +168,7 @@ export interface TerminalPrepareInput {
   /** Give the session the connected-apps broker. Defaults to yes. */
   connections?: boolean
   /** Fields copied onto each run this session records. */
-  run?: Partial<Pick<RunRecord, 'mode' | 'worktreeId'>>
+  run?: Partial<Pick<RunRecord, 'mode' | 'preset' | 'worktreeId'>>
   /** Reattach to this session id's detached client terminal, whose reply kept running (ADR-0083). */
   attach?: boolean
 }
@@ -171,7 +184,7 @@ export interface DetachedTerminal {
   detachedAt: string
 }
 
-/** What a session asked to restart as: another account, or another folder (a worktree or the main checkout). */
+/** What a session asked to restart as: another account, another preset, or another folder (a worktree or the main checkout). */
 export interface TerminalRelaunch {
   accountId: string
   nativeSessionId: string | null
@@ -181,6 +194,8 @@ export interface TerminalRelaunch {
   worktreeId?: string | null
   /** Resume the conversation on this version of the session's variant scope (PROP-0052). */
   variantVersion?: string
+  /** Restart on this domain preset (`chat`, `office`, `code`). */
+  preset?: PresetId
 }
 
 export interface TerminalLaunch {
@@ -204,6 +219,9 @@ interface Live {
 
 export interface TerminalsOptions {
   doctor?: import('../doctor/service').Doctor
+  monitors?: Monitors
+  /** The shared artifact store behind the `artifact_*` tools. */
+  artifacts?: ArtifactStore
   /** Which plugin code in variants a person trusted. */
   trust?: VariantTrust | null
   subagents?: Subagents
@@ -229,16 +247,17 @@ export interface TerminalsOptions {
   world?: World
   /** Managed worktrees: a session naming one works in it and holds it while it lives. */
   worktrees?: Worktrees
-  /** The visible browser a person captures page notes in. */
+  /** The visible browser a person annotates pages in. */
   noteCapture?: AnnotationCapture
-  /** Page notes on their way to a session (PROP-0018). */
-  pageNotes?: NoteDeliveries
+  /** Annotate live: ended with the session that owns it. */
+  liveAnnotate?: LiveAnnotate
   /** Usage analytics over the derived ledger (`/usage:analysis`). */
   usage?: Usage
   /** Provider plan windows, balances and rate limits (`/usage:limit`). */
   usageLimits?: UsageLimits
   /** The harness's remote-control pairings: a terminal's `/remote-control` is one of them (page 15). */
   remotes: RemoteSessions
+  sessionSharing?: import('../server/sessionSharing').SessionSharing
   /** Refinements, for `/refine` (PROP-0052). */
   refine?: Refinements
   /** The harness's sessions: a terminal frontend that is a client of the harness runs its turns here (ADR-0083). */
@@ -442,8 +461,14 @@ export class Terminals {
   private async ownTools(live: Live, listing: boolean): Promise<ToolSpec[]> {
     const sessionId = live.caller.sessionId!
     const caller = { ...live.caller, runId: live.controller.activeRun?.runId ?? null }
-    const all = harnessTools(this.options.env, caller, { variantDir: this.variantDirs.get(sessionId) ?? null, builtinContributions: this.builtinContributions.get(sessionId) ?? [], skillPaths: this.discoveredSkills.get(sessionId) ?? [] })
-      .filter((tool) => DEFAULT_TOOL_NAMES.includes(tool.name))
+    const all = [
+      ...harnessTools(this.options.env, caller, { variantDir: this.variantDirs.get(sessionId) ?? null, builtinContributions: this.builtinContributions.get(sessionId) ?? [], skillPaths: this.discoveredSkills.get(sessionId) ?? [] })
+        .filter((tool) => DEFAULT_TOOL_NAMES.includes(tool.name)),
+      ...(this.options.artifacts ? artifactTools({ store: this.options.artifacts, caller, run: live.controller.activeRun, runId: caller.runId }) : []),
+      ...(['chat', 'workbench', 'office'].includes(live.input.run?.preset ?? '')
+        ? [...officeTools({ dataRoot: this.options.env.root, caller, run: live.controller.activeRun, runId: caller.runId }), renderUiTool(live.controller.activeRun)]
+        : [])
+    ]
     if (!listing) return all.filter((tool) => this.ownNames.get(sessionId)?.has(tool.name) ?? false)
     const on = await this.worldOn(live)
     const owner = (tool: string): string | null => HARNESS_PLUGINS.find((plugin) => plugin.tools?.some((entry) => entry.name === tool))?.id ?? null
@@ -471,7 +496,7 @@ export class Terminals {
     const list = this.options.pluginControl?.list
     const plugins = list ? await list({ cwd: input.cwd, accountId: account.id, projectId: input.projectId ?? null }) : null
     const on = plugins ? new Set(plugins.flatMap((plugin) => plugin.contributions.filter((item) => item.state === 'on').map((item) => item.id))) : null
-    return DEFAULT_TOOL_NAMES.filter((name) => {
+    return [...DEFAULT_TOOL_NAMES, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...(['chat', 'workbench', 'office'].includes(input.run?.preset ?? '') ? [...OFFICE_TOOL_NAMES, RENDER_UI] : [])].filter((name) => {
       const plugin = HARNESS_PLUGINS.find((entry) => entry.tools?.some((tool) => tool.name === name))
       return !on || !plugin || on.has(contributionId(plugin.id, 'tool', name))
     })
@@ -559,6 +584,9 @@ export class Terminals {
       case 'hub.marketplaces.remove':
         if (!this.options.hub) throw invalid('Marketplaces are unavailable in this host.')
         return this.options.hub.removeMarketplace(text('id'))
+      case 'hub.marketplaces.restoreDefaults':
+        if (!this.options.hub) throw invalid('Marketplaces are unavailable in this host.')
+        return this.options.hub.restoreDefaultMarketplaces()
       case 'plugins.proposals.list':
         if (!api.proposals) throw invalid('Proposal review is unavailable in this host.')
         return api.proposals.list()
@@ -783,6 +811,27 @@ export class Terminals {
     return { attribution: attribution(this.options.env, runId), text }
   }
 
+  /** `/session` and `/resume`: where each saved history stands, and pausing or ending a session from that list. */
+  private async sessionsCall(call: string, params: Record<string, unknown>): Promise<unknown> {
+    const service = this.options.sessionService
+    if (!service) throw invalid('Sessions are unavailable in this host.')
+    const deps = { runs: this.options.runs, sessions: service, terminals: this }
+    const id = (): string => {
+      if (typeof params.sessionId !== 'string' || !params.sessionId) throw invalid('A session id is required.')
+      return params.sessionId
+    }
+    switch (call) {
+      case 'terminal.sessions.status': {
+        const ids = params.nativeSessionIds
+        if (!Array.isArray(ids) || !ids.every((item): item is string => typeof item === 'string')) throw invalid('nativeSessionIds must be an array of strings.')
+        return { sessions: sessionStatuses({ root: this.options.env.root, nativeSessionIds: ids, live: service.liveSessions(), sessionDir: typeof params.sessionDir === 'string' ? params.sessionDir : null }) }
+      }
+      case 'terminal.sessions.pause': return pauseSession(deps, id())
+      case 'terminal.sessions.end': return endSession(deps, id())
+      default: throw invalid(`Unknown sessions operation ${call}.`)
+    }
+  }
+
   /** `/usage:analysis` and `/usage:limit`: usage for this session's own account, project or session. */
   private async usageCall(live: Live, call: string, params: Record<string, unknown>): Promise<unknown> {
     const usage = this.options.usage
@@ -818,95 +867,6 @@ export class Terminals {
       return {}
     }
     throw invalid('Unknown usage operation.')
-  }
-
-  /** `/annotate:notes` and `/annotate:`: Web annotations and their visible capture browser. */
-  private async annotationsCall(live: Live, call: string, params: Record<string, unknown>): Promise<unknown> {
-    const root = this.options.env.root
-    const sessionId = live.input.sessionId
-    const capture = this.options.noteCapture
-    const id = (): string => {
-      if (typeof params.id !== 'string' || !params.id) throw invalid('A note id is required.')
-      return params.id
-    }
-    const version = (): number => {
-      if (typeof params.expectedVersion !== 'number') throw invalid('The note version you last read is required.')
-      return params.expectedVersion
-    }
-    const needCapture = (): AnnotationCapture => {
-      if (!capture) throw invalid('This host has no capture browser.')
-      return capture
-    }
-    const needNotes = (): NoteDeliveries => {
-      if (!this.options.pageNotes) throw invalid('This host cannot send page notes.')
-      return this.options.pageNotes
-    }
-    const action = call.slice('terminal.annotations.'.length)
-    switch (action) {
-      case 'list': {
-        const result = pageNotes.list(root, {
-          query: typeof params.query === 'string' ? params.query : null,
-          url: typeof params.url === 'string' ? params.url : null,
-          status: params.status === 'open' || params.status === 'resolved' ? params.status : null,
-          limit: 200
-        })
-        return { ...result, sessionId }
-      }
-      case 'read': return pageNotes.read(root, id())
-      case 'create': {
-        const note = pageNotes.create(root, { source: params.source as pageNotes.NoteSource, target: params.target as pageNotes.NoteTarget, body: params.body as string, tags: params.tags as string[] })
-        return params.share === true ? needNotes().share(note.id, undefined, sessionId) : note
-      }
-      case 'update': return pageNotes.update(root, id(), version(), (params.patch ?? {}) as pageNotes.NotePatch)
-      case 'delete': pageNotes.remove(root, id(), version()); return {}
-      // A terminal shares with, and withdraws from, its own session only.
-      case 'share': return needNotes().share(id(), undefined, sessionId)
-      case 'unshare': return pageNotes.unshare(root, id(), { sessionId })
-      case 'open': return needCapture().open(sessionId, typeof params.url === 'string' && params.url ? params.url : null)
-      case 'identity': return needCapture().identity(sessionId)
-      case 'begin':
-        if (params.kind !== 'text' && params.kind !== 'element') throw invalid('kind is text or element.')
-        return needCapture().begin(sessionId, params.kind)
-      case 'capture':
-        if (typeof params.captureId !== 'string') throw invalid('A capture id is required.')
-        return needCapture().capture(sessionId, params.captureId)
-      case 'cancel': await needCapture().cancel(sessionId, typeof params.captureId === 'string' ? params.captureId : undefined); return {}
-      case 'reveal': {
-        const note = pageNotes.read(root, id())
-        return needCapture().reveal(sessionId, note.source.url, note.target)
-      }
-      // ---- The inspector and sending (PROP-0018, PROP-0042); a terminal shares with and sends to its own session.
-      case 'target': return { ...needCapture().describe(sessionId), windows: await needCapture().windows(sessionId).catch(() => []) }
-      case 'attach': {
-        const kind = params.kind
-        if (kind !== 'web' && kind !== 'cdp' && kind !== 'bridge') throw invalid('kind is web, cdp or bridge.')
-        const spec: CaptureTargetSpec = kind === 'cdp'
-          ? { kind, endpoint: typeof params.endpoint === 'string' ? params.endpoint : '', name: typeof params.name === 'string' ? params.name : null }
-          : kind === 'bridge' ? { kind, name: typeof params.name === 'string' ? params.name : null } : { kind }
-        return needCapture().attach(sessionId, spec)
-      }
-      case 'windows': return needCapture().windows(sessionId)
-      case 'selectWindow':
-        if (typeof params.window !== 'string') throw invalid('A window id is required.')
-        await needCapture().selectWindow(sessionId, params.window)
-        return {}
-      case 'inspect': return needCapture().inspect(sessionId)
-      case 'stopInspect': await needCapture().stopInspect(sessionId); return {}
-      case 'next': return inspectStep(needCapture(), needNotes(), sessionId, sessionId, 'terminal')
-      case 'confirm': return needNotes().confirm(id(), version())
-      case 'confirmAll': return { notes: needNotes().confirmAll(sessionId) }
-      case 'clear': return { notes: needNotes().clear(sessionId) }
-      case 'send': return needNotes().send(sessionId, {
-        ids: Array.isArray(params.ids) ? params.ids.filter((entry): entry is string => typeof entry === 'string') : null,
-        prompt: typeof params.prompt === 'string' ? params.prompt : null
-      })
-      case 'discover': return { apps: await needCapture().discover() }
-      case 'launch':
-        if (typeof params.path !== 'string' || !params.path.trim()) throw invalid('Give the path of the app to start.')
-        return needCapture().launchApp(sessionId, params.path, Array.isArray(params.args) ? params.args.filter((entry): entry is string => typeof entry === 'string') : [])
-      default:
-        throw new HarnessError('unknown_method', `Unknown call ${call}.`)
-    }
   }
 
   /** The account a session asked to switch to. Taken once, after its Pi process has ended and before `dispose`. */
@@ -1005,7 +965,8 @@ export class Terminals {
     const call = { run: record, caller: { ...live.caller, runId: run.runId }, tool, args: inspection.input }
     const { policy } = this.options
     if (policy.scope) {
-      const scope = combineWorkspaceScope(await policy.scope(call), inspection)
+      const hostScope = await policy.scope(call)
+      const scope = combineWorkspaceScope(hostScope, inspection)
       if (!scope.allowed && (scope.automatic || !scope.requiresApproval)) return { allowed: false, reason: scope.reason ?? 'Outside what this session may do.', workspaceRoot }
       try {
         await policy.authorize?.(call)
@@ -1019,10 +980,11 @@ export class Terminals {
         reason: scope.reason ?? null,
         workspaceRoot,
         rememberable: scope.allowed && !scope.humanOnly,
-        ...(scope.humanOnly ? { standing: scope.allowGlobalApproval ? 'switch' as const : 'none' as const } : {})
+        rememberOutside: inspection.outside && hostScope.allowed && scope.allowGlobalApproval === true,
+        ...(scope.humanOnly ? { standing: scope.allowGlobalApproval ? (inspection.outside ? (hostScope.allowed ? 'workspace' as const : 'none' as const) : 'switch' as const) : 'none' as const } : {})
       }
     }
-    if (inspection.outside) return { allowed: false, requiresApproval: true, rememberable: false, standing: 'switch', reason: inspection.reason, workspaceRoot }
+    if (inspection.outside) return { allowed: false, requiresApproval: true, rememberable: false, rememberOutside: true, standing: 'workspace', reason: inspection.reason, workspaceRoot }
     if (name === SESSION_NAME || name === TODO_WRITE || (GOAL_TOOLS as readonly string[]).includes(name) || name === SPAWN_SUBAGENT || name === WAIT_SUBAGENTS || READ_ONLY_TOOLS.has(name) || this.worldReadOnly.has(name) || this.options.apps.toolNames.includes(name as never) || ['bash', 'edit', 'write'].includes(name)) {
       return { allowed: true, workspaceRoot }
     }
@@ -1050,7 +1012,8 @@ export class Terminals {
       action: `${reason} Workspace: ${workspaceRoot}. This exact command will run once with broader filesystem access.\n\nCommand:\n${formatBashCommandForApproval(command)}`,
       operation: { tool, args: operationArgs },
       rememberable: false,
-      standing: 'none'
+      rememberOutside: scope.allowed && (!scope.humanOnly || scope.allowGlobalApproval === true),
+      standing: scope.allowed && (!scope.humanOnly || scope.allowGlobalApproval === true) ? 'workspace' : 'none'
     })
     if (decision !== 'approved') return false
     const currentRecord = loadRun(this.options.env.root, run.runId)
@@ -1081,6 +1044,27 @@ export class Terminals {
     } catch {
       return false
     }
+  }
+
+  private getTerminalRunId(live: Live): string | null {
+    const client = this.clients.get(live.input.sessionId)
+    // A client terminal runs its replies on a live session: its active or latest run is the client's.
+    return live.controller.activeRun?.runId ?? client?.lastRun ?? live.controller.lastRun ?? null
+  }
+
+  private async monitorsCall(live: Live, call: string, params: Record<string, any>): Promise<unknown> {
+    const service = this.options.monitors
+    const runId = this.getTerminalRunId(live)
+    if (call === 'terminal.monitors.list') {
+      if (!service || !runId) return { monitors: [] }
+      return { monitors: service.list(runId) }
+    }
+    if (call === 'terminal.monitors.stop') {
+      if (!service || !runId) throw invalid('This terminal has no active parent run.')
+      const monitorId = typeof params.monitorId === 'string' ? params.monitorId : ''
+      return service.stop(runId, monitorId)
+    }
+    throw invalid(`Unknown monitor call: ${call}`)
   }
 
   private async subagentsCall(live: Live, call: string, params: Record<string, any>): Promise<unknown> {
@@ -1372,6 +1356,7 @@ export class Terminals {
           workspaceEscape: (run, tool, args, reason) => this.workspaceEscape(live, run, tool, args, reason),
           workspaceBoundaryBypass: (run, tool, args) => this.workspaceBoundaryBypass(live, run, tool, args),
           allowToolGlobally: target => { this.options.approvals.allowTool('pi', target) },
+          allowOutside: () => { this.options.approvals.setOutsideWorkspace(true) },
           native: (nativeSessionId) => bus.emit({ type: 'terminal.native', sessionId, nativeSessionId }),
           telemetry: (event) => bus.emit({ type: 'terminal.telemetry', sessionId, event }),
           interrupt: (runId, stop) => this.options.runs.interrupt(runId, stop),
@@ -1410,12 +1395,18 @@ export class Terminals {
             const config = await world.configureBrowser(change)
             return { backend: config.backend, allowPrivate: config.allowPrivate }
           }
+          if (call === 'terminal.update.status') return checkForUpdate({ version: PACKAGE_VERSION, stateDir: this.options.stateDir, packageRoot: findPackageRoot(), fresh: params.fresh === true })
           if (call === 'terminal.desktop.status') return desktopStatus({ stateDir: this.options.stateDir })
           if (call === 'terminal.desktop.approve') {
             if (!isBundleId(params.bundleId)) throw invalid('An app is named by its bundle id.')
             const never = neverAllowed(params.bundleId)
             if (never) throw invalid(`That app cannot be approved: ${never}.`)
             return { approvedApps: approveApp(this.options.stateDir, { bundleId: params.bundleId, name: typeof params.name === 'string' && params.name.trim() ? params.name.trim() : params.bundleId }).approvedApps }
+          }
+          if (call === 'terminal.desktop.setAlwaysAllow') {
+            if (typeof params.enabled !== 'boolean') throw invalid('enabled must be a boolean.')
+            const config = setAlwaysAllow(this.options.stateDir, params.enabled)
+            return { approvedApps: config.approvedApps, alwaysAllow: config.alwaysAllow }
           }
           if (call === 'terminal.desktop.revoke') {
             if (!isBundleId(params.bundleId)) throw invalid('An app is named by its bundle id.')
@@ -1497,9 +1488,9 @@ export class Terminals {
           if (call.startsWith('terminal.live.')) return this.liveTerminal(live).call(call, params)
           if (call.startsWith('terminal.agents.')) return this.agentsCall(live, call, params)
           if (call.startsWith('terminal.subagents.')) return this.subagentsCall(live, call, params)
+          if (call.startsWith('terminal.monitors.')) return this.monitorsCall(live, call, params)
           if (call.startsWith('terminal.sideQuestions.')) return this.sideQuestionCall(live, call, params)
           if (call.startsWith('terminal.worktrees.')) return this.worktreesCall(live, call, params)
-          if (call.startsWith('terminal.annotations.')) return this.annotationsCall(live, call, params)
           if (call === 'terminal.logs.info') return harnessLogInfo(this.options.stateDir)
           if (call === 'terminal.logs.read') {
             const { snapshotSize, offset } = params
@@ -1517,14 +1508,44 @@ export class Terminals {
               throw invalid('Variant management is disabled or unavailable; enable its plugin before making changes.')
             }
           }
+          if (call === 'terminal.preset.state') {
+            const currentPreset: PresetId = live.input.run?.preset ?? (isPresetId(live.input.variant?.scope) ? live.input.variant.scope : DEFAULT_TUI_PRESET)
+            return { preset: currentPreset, presets: PRESET_IDS.map((id) => PRESETS[id]) }
+          }
+          if (call === 'terminal.preset.switch') {
+            const target = parseSelectablePresetId(params.preset)
+            if (!variantStore.head(root, target)) {
+              variantStore.seed(root, target, seedVariant(root, { agentId: target }), `Initial ${target} preset variant`)
+            }
+            const currentPreset: PresetId = live.input.run?.preset ?? (isPresetId(live.input.variant?.scope) ? live.input.variant.scope : DEFAULT_TUI_PRESET)
+            if (currentPreset === target && live.input.variant?.scope === target) return { preset: target, switching: false }
+            this.relaunches.set(sessionId, { accountId: live.account.id, nativeSessionId: this.historyFileOf(live), preset: target })
+            return { preset: target, switching: true }
+          }
           if (call.startsWith('terminal.variant.')) return variantCall(this.variantContext(live), call, params)
           if (call.startsWith('terminal.refine.')) return refineCall(this.variantContext(live), call, params)
           if (call.startsWith('terminal.components.')) return this.componentsCall(live, call, params)
           if (call.startsWith('terminal.trajectory.')) return this.trajectoryCall(live, call, params)
+          if (call.startsWith('terminal.files.')) {
+            const method = filesMethods(() => this.options.env.root)[call.slice('terminal.'.length)]
+            if (!method) throw invalid(`Unknown files method ${call}.`)
+            return method(params)
+          }
+          if (call.startsWith('terminal.cases.')) {
+            const method = caseMethods(() => this.options.env.root)[call.slice('terminal.'.length)]
+            if (!method) throw invalid(`Unknown case method ${call}.`)
+            return method(params)
+          }
+          if (call.startsWith('terminal.artifacts.')) {
+            const store = this.options.artifacts
+            const method = store ? artifactMethods(() => store)[call.slice('terminal.'.length)] : undefined
+            if (!method) throw invalid(`Unknown artifact method ${call}.`)
+            return method(params)
+          }
           if (call === 'terminal.todo') return latestTerminalTodo(this.options.env.root, live.input.sessionId, this.nativeOf(live))
           if (call === 'terminal.permissions.get') {
             const policy = this.options.approvals.read()
-            return { full: this.options.approvals.isAuto('pi'), globalTools: policy.globalTools.pi ?? [] }
+            return { full: this.options.approvals.isAuto('pi'), globalTools: policy.globalTools.pi ?? [], ...(policy.outsideWorkspace ? { outsideWorkspace: true } : {}) }
           }
           if (call === 'terminal.permissions.setFull') {
             if (typeof params.enabled !== 'boolean') throw invalid('A boolean permission state is required.')
@@ -1532,13 +1553,27 @@ export class Terminals {
           }
           if (call === 'terminal.permissions.setTool') {
             if (typeof params.tool !== 'string' || !params.tool.trim() || typeof params.allowed !== 'boolean') throw invalid('A tool name and boolean permission state are required.')
+            if (params.tool === 'permission:outside-workspace') {
+              this.options.approvals.setOutsideWorkspace(params.allowed)
+              return { globalTools: this.options.approvals.read().globalTools.pi ?? [] }
+            }
             const policy = params.allowed
               ? this.options.approvals.allowTool('pi', params.tool)
               : this.options.approvals.revokeTool('pi', params.tool)
             return { globalTools: policy.globalTools.pi ?? [] }
           }
+          if (call.startsWith('terminal.sessions.')) return this.sessionsCall(call, params)
           if (call.startsWith('terminal.usage.')) return this.usageCall(live, call, params)
           if (call === 'terminal.context') return this.contextCall(live, params)
+          if (call === 'terminal.sessionShare.grant') {
+            if (!this.options.sessionSharing) throw new HarnessError('host_unavailable', 'Local session sharing is unavailable.')
+            return this.options.sessionSharing.grant(live.input.sessionId)
+          }
+          if (call === 'terminal.sessionShare.stop') {
+            if (!this.options.sessionSharing) throw new HarnessError('host_unavailable', 'Local session sharing is unavailable.')
+            if (typeof params.id !== 'string') throw invalid('A grant id is required.')
+            return this.options.sessionSharing.stopForSession(params.id, live.input.sessionId)
+          }
           if (call.startsWith('terminal.remoteControl.')) return this.remoteCall(live, call, params)
           if (call !== 'terminal.resources') return this.controlFor(live)(call, params)
           const current = await this.options.plugins?.loading({ cwd: input.cwd, agentDir: configDir(accounts.dir, preparedAccount), install: false, caller: { projectId: input.projectId ?? null } }) ?? null
@@ -1611,19 +1646,31 @@ export class Terminals {
     }
   }
 
-  /** Hands the terminal an instruction as a new run. Resolves once the native session has taken it. */
-  async send(input: { sessionId: string; runId?: string | null; text: string }): Promise<{ runId: string }> {
+  /**
+   * Hands the terminal an instruction as a new run. Resolves once the native session has taken it.
+   * A context note travels with it as hidden context for that run, never as the person's message.
+   */
+  async send(input: { sessionId: string; runId?: string | null; text: string; context?: string | null }): Promise<{ runId: string }> {
     const { env } = this.options
     const { root } = env
     if (!input.text?.trim()) throw invalid('Message is empty.')
+    const context = followUpContext(input.context)
     const live = this.live(input.sessionId)
-    if (this.options.runs.activeForSession(input.sessionId) || live.controller.state().active) throw new HarnessError('session_busy', 'This session is still working.')
+    const client = this.clients.get(input.sessionId)
+    if (this.options.runs.activeForSession(input.sessionId) || live.controller.state().active || client?.activeRun) throw new HarnessError('session_busy', 'This session is still working.')
+    // A client terminal runs no Pi of its own, so no native handshake will ever arrive (ADR-0083, INV-TUI-8):
+    // the reply is a run of the live session, which records itself.
+    if (client) {
+      const result = context ? await client.send(input.text, context) : await client.send(input.text)
+      if (!('runId' in result)) throw new HarnessError('session_busy', 'This session is still working.')
+      return { runId: result.runId }
+    }
     const runId = input.runId || newId()
     if (findRun(root, runId)) throw invalid('This run already exists.')
     saveRun(root, this.runRecord(live, runId, input.text))
     copyToRun(root, live.input.sessionFolder, runId)
     try {
-      await live.controller.send(runId, input.text)
+      await live.controller.send(runId, input.text, context)
     } catch (error) {
       updateRun(root, runId, (run) => {
         if (!isActiveStatus(run.status)) return
@@ -1646,6 +1693,10 @@ export class Terminals {
 
   has(sessionId: string): boolean {
     return this.sessions.has(sessionId)
+  }
+
+  cwd(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.input.cwd ?? null
   }
 
   /** Terminal sessions prepared and not yet disposed: the windows (and detached replies) this harness serves. */
@@ -1678,9 +1729,13 @@ export class Terminals {
     return {
       sessionId,
       title: () => basename(live.input.cwd) || this.options.env.productName,
-      send: (text) => {
+      send: (text, context) => {
         const client = this.clients.get(sessionId)
-        return client ? client.send(text).then((result) => ({ runId: 'runId' in result ? result.runId : client.lastRun ?? '' })) : this.send({ sessionId, text })
+        if (client) {
+          const sent = context ? client.send(text, context) : client.send(text)
+          return sent.then((result) => ({ runId: 'runId' in result ? result.runId : client.lastRun ?? '' }))
+        }
+        return context ? this.send({ sessionId, text, context }) : this.send({ sessionId, text })
       },
       control: (call, params) => this.controlFor(live)(call, params) as Promise<unknown>,
       history: () => {
@@ -1757,6 +1812,7 @@ export class Terminals {
     const { input } = live
     const client = new LiveTerminal({
       sessionId: input.sessionId,
+      preset: input.run?.preset,
       root: this.options.env.root,
       accountId: live.account.id,
       cwd: input.cwd,
@@ -1769,6 +1825,7 @@ export class Terminals {
       readOnly: !!input.readOnly,
       ...(input.subagents === null ? { subagents: null } : {}),
       allowTool: (target) => { this.options.approvals.allowTool('pi', target) },
+      allowOutside: () => { this.options.approvals.setOutsideWorkspace(true) },
       tools: async () => [...(input.launch?.tools ?? []), ...await this.worldToolNames(input, live.account)],
       commands: async () => {
         // The trusted extensions a turn would load, loaded only to read what they register.
@@ -1846,6 +1903,7 @@ export class Terminals {
     const worktreeId = this.worktreeLeases.get(sessionId)
     this.worktreeLeases.delete(sessionId)
     if (worktreeId) await this.options.worktrees?.release(worktreeId, sessionId).catch(() => undefined)
+    void this.options.liveAnnotate?.releaseSession(sessionId).catch(() => undefined)
     void this.options.noteCapture?.release(sessionId).catch(() => undefined)
     void this.options.world?.release(sessionId).catch(() => undefined)
     live.controller.dispose()

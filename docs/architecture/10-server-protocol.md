@@ -17,6 +17,18 @@ to the host for the extension points the host supplies.
 | `remoteSecrets`, remote policy, directory, tools | `server/remote.ts` | Extension points supplied by the host over the protocol. |
 | CLI `serve` | `src/cli.ts` | `serve --state <dir> --data <dir> --name <product> [--builtins <dir>] [--host-secrets] [--host-policy] [--host-tools] [--host-directory]`. |
 
+## Approval controls
+
+`approvals.get` includes the optional `outsideWorkspace` grant. `approvals.setOutsideWorkspace { on }` changes that shared grant. `approvals.setToolGroup { key, group, on }` changes a dynamic group grant in an approval profile. An `approval.requested` event may carry `rememberOutside: true` when its boundary permission may be saved; the host must present it as a distinct, cross-project choice.
+
+## Personal shell
+
+`personalShell.status` reports `{ available, reason }`. `personalShell.create { cwd, cols, rows }` returns `{ id }`. `personalShell.attach { id, cursor? }` returns `{ id, data, cursor, truncated, exited, exitCode }`: `data` is base64 PTY bytes since the cursor, and `truncated` reports lost retained output. A null cursor begins at the host's earliest retained output. `personalShell.write { id, data }` sends text; `resize { id, cols, rows }` changes dimensions; `close { id }` closes the host process. Dimensions are integers 1–1000. An absent backend returns `host_unavailable`. A host supplies the same methods as reverse calls with `serve --host-personal-shell`, or on the daemon socket after `host.register { name, personalShell: true }`. The daemon routes only to the registered originating connection, substitutes an opaque daemon identifier for the host identifier, and refuses other connections even if they know it. Close forgets the identifier after host success; disconnect, replacement or withdrawal forgets all identifiers for that connection. Replacement or withdrawal requests a best-effort close on the former connection; a dropped connection cannot be called. A reconnect, even under the same name, cannot resume shells: the host must clean up its PTYs on disconnect. A create interrupted by disconnect or timeout has an unknown host outcome, so the host must also clean up pending creations. Socket access is restricted to the OS user; host names are not authenticated identities, and another process with access to that socket can replace a registration. Shell traffic is person-owned, not a model tool or run event. The host is responsible for PTY lifetime, buffering and access isolation (ADR-0090).
+
+## Project files (ADR-0114)
+
+`files.projects` lists the registered projects as `{ id, name, rootPath }`. Every other `files.*` method takes a `projectId`; the folder is that project's canonical root, never a path from the client. `files.list { projectId, path? }` returns entries (folders first, `.git` hidden, symlinks listed but not followed). `files.read { projectId, path }` returns `{ kind: 'text' | 'binary' | 'too-large', path, size, text? }`, with text capped at 2 MiB. `files.write { projectId, path, text }` creates or replaces a text file whose folder exists. `files.create { projectId, path, kind: 'file' | 'directory' }` never replaces a name. `files.rename { projectId, from, to }` stays inside the project. `files.delete { projectId, path }` removes a link as a link. `files.search { projectId, query }` returns names up to 200 results. The terminal reaches these as `terminal.files.*`. They are person actions: no model tool calls them and no run gate applies.
+
 ## Contracts
 
 ```text
@@ -31,9 +43,27 @@ harness → host   { v: 1, id, call, params }          host → harness   { v: 1
   the optional bounded ASCII sketch metadata described there; the server relays it without changing
   answer payloads or the protocol framing (PROP-0024).
 - `harness.methods` lists every method. Groups in the table: `accounts`, `harnesses`, `runs`,
-  `connections`, `plugins`, `wiki`, `refine`, `capabilities`, `hub`, `terminal`, `approvals`,
-  `harness`, `subagents`, `agents`, `sessions`, `sideQuestions`, `library`, `recall`, `context`,
-  `worktrees`, `annotations`, `commands`, `usage`, `browser`.
+  `connections`, `plugins`, `wiki`, `cases`, `refine`, `capabilities`, `hub`, `terminal`, `approvals`,
+  `harness`, `subagents`, `monitors`, `agents`, `sessions`, `sideQuestions`, `library`, `recall`, `context`,
+  `worktrees`, `annotations`, `commands`, `usage`, `browser`, `workSlice`.
+- `artifacts.*` reads and writes the shared artifact store (ADR-0111): `artifacts.types`,
+  `artifacts.list { type?, query?, sessionId?, limit? }`, `artifacts.get { id }`,
+  `artifacts.read { id, revision?, paths? }` (text files as `text`, binary assets as base64 `data`),
+  `artifacts.digest { id }` (the artifact as plain text), `artifacts.create { type, title, files? }`,
+  `artifacts.update { id, files?, remove?, replace?, expectedRevision?, message? }` (a different head
+  is the error `conflict`), `artifacts.rename`, `artifacts.duplicate`, `artifacts.remove` (to
+  `trash/artifacts/`), `artifacts.revisions`, `artifacts.restore { id, revision }`,
+  `artifacts.export { id, format, destination? }` (base64 `data`, or a written `path` when a
+  destination is given), and `artifacts.comments.list|add|resolve`. Every change emits the notice
+  `artifacts.changed { id }`. `artifacts.slides.discovery` returns structured layouts, themes and format guidance; `artifacts.slides.previewConversion { id, revision? }` returns a lossy legacy conversion proposal and warnings without writing. The terminal reaches the same methods as `terminal.artifacts.*`.
+- `cases.save { note, title?, tags?, runId? | sessionId? | nativeSessionId? }` freezes the settled
+  runs of one conversation into a case; `cases.list { query?, tag?, project?, since?, limit? }`,
+  `cases.read { id, offset?, limit? }` and `cases.remove { id }` read and remove it. Removal moves
+  the case folder to `trash/cases/`; run records are untouched (page 08).
+- `monitors.list { runId }` returns the run's background commands (id, title, command, status, reason,
+  exit code, deadline, whether a wait is parked on it, last line); `monitors.stop { runId, monitorId }` stops one
+  and returns how it ended. A person can see and stop a monitor but not start one: only the model does
+  (ADR-0097). The notice `monitors.changed { runId }` says to read the list again.
 - Host calls (only with the matching `--host-*` flag): `secrets.get|set|delete`,
   `policy.scope|authorize|approval|connections`, `tools.call`. The host registers tools with
   `tools.register` and names with `directory.set`, and describes its parts with
@@ -45,6 +75,8 @@ harness → host   { v: 1, id, call, params }          host → harness   { v: 1
   replays a typed turn from its snapshot. `refine.candidateDiff { id, label }` returns `{ label, files }`
   and `refine.candidateOutput { id, label }` a filename → text map. `refine.adopt` takes an optional
   `tag` (PROP-0052).
+- `variants.components {}` lists reusable library items; `variants.readComponent { id }` reads an enumerated document up to 256 KiB. `variants.createComponent { kind, name }` creates an inert starter item through the bounded import path. `variants.importComponents { kind, items }` imports bounded inert bundles, and `variants.addComponent { scope, id, variant? }` returns a validated candidate without saving it. `variants.installComponent { scope, id }` adds an item to the latest saved variant and returns its fingerprint and whether it was already present. Only skills and rules can be added to a variant; prompts stay in the library. Open conversations keep their pinned versions.
+- `library.list { scope }` returns adopted and archived legacy entries. `library.read { scope, area, task, archive? }` reads an adopted experience and variant or, with `archive: true`, the preserved legacy experience and variant. `library.recover { scope, area, task }` validates and saves an archived variant as a new version; it preserves the archive and requires Variant management to be enabled. Only adopted entries can be forgotten through `library.forget`.
 - `variants.tag { scope, name, version }` and `variants.untag { scope, name }` return the scope's tags;
   `variants.tags { scope }` reads them; `variants.resolve { scope, ref }` returns `{ fingerprint, version }`
   for a fingerprint, prefix, tag or `head`; `variants.revert { scope, from, components }` saves a new
@@ -68,14 +100,28 @@ harness → host   { v: 1, id, call, params }          host → harness   { v: 1
 - `runs.continuation { runId, sessionDir? }` returns a `Continuation` (its `checkpoint` is the last
   work-slice handoff), and `sessions.run` accepts `continueFrom` (page 02, PROP-0007) and `workSlice`
   (PROP-0041). `harness.status` reports `recovery.interruptedRunIds`.
-- `workSlice { enabled?, maxToolCalls?, maxMinutes?, maxNewTokens?, maxSlices?, continue? }` on
-  `sessions.run` bounds that reply; absent sets no limit (ADR-0081): no call, time or new-token cap, so nothing ends
-  or continues at a budget. A limit a caller sets continues up to 8 slices. A token cap, when set, counts new input, cache writes and output, never the
-  cached prefix (PROP-0044). `enabled: false` turns the guard off for that run;
-  `XINGULAR_WORK_SLICE=off` in the launching process turns it off for every run in it, and nothing is
-  persisted. The policy is
-  carried into the continuation. A value outside its range is refused with `invalid_request` before
-  the run record is written.
+- `update.status { fresh? }` returns `{ state: 'available' | 'current' | 'unknown' | 'disabled',
+  current, channel, latest?, checkedAt?, reason?, installCommand }`: whether npm has a newer version
+  on this package's channel (`unstable` for `-unstable` versions, else `latest`). A check from the
+  last day is reused unless `fresh`. It is read-only; there is no install method (ADR-0099).
+- `workSlice { enabled?, maxToolCalls?, maxMinutes?, maxNewTokens?, maxCompactions?, maxSlices?, continue? }` on
+  `sessions.run` configures that reply. The work-slice budgets default to no limit (ADR-0081): no call,
+  time or new-token cap, so nothing ends or continues at a budget. A budget-ended reply can continue
+  up to `maxSlices` (8 by default); compaction-thrash is a handoff and is not auto-continued.
+  Automatic budget continuations keep the resolved policy and compaction count. Separately, the
+  default guard ends the reply on the next tool call after four context-compaction events; failed
+  attempts count. A token cap, when set, counts new input, cache writes and output, never the cached
+  prefix (PROP-0044).
+  `maxCompactions: 0` disables only the compaction threshold; `enabled: false` turns the whole guard
+  off for that run. `workSlice.settings.get {}` reads `{ maxCompactions }`; `workSlice.settings.update
+  { maxCompactions }` stores this device-level default in `work-slice-settings.json` under the state
+  directory, shared by all accounts and projects using it. The terminal and App expose it in Settings
+  → Context. An explicit `workSlice` object on `sessions.run` takes precedence over launch
+  configuration; its omitted fields use the saved default. Without an explicit object,
+  `XINGULAR_WORK_SLICE=maxCompactions=N` overrides the saved value. `XINGULAR_WORK_SLICE=off` in the
+  launching process turns the whole guard off for every run in it. Setting changes apply to later
+  replies; the resolved policy and compaction count carry into automatic budget continuations. A value outside its range is refused with `invalid_request`
+  before the run record is written.
 - The run-event stream adds `checkpoint` (the bounded handoff) and `heartbeat` (steps, elapsed time,
   last tool, compactions, slice, call budget). Hosts must accept both; an unknown event type is still
   relayed in order (INV-RUN-3).
@@ -87,22 +133,67 @@ harness → host   { v: 1, id, call, params }          host → harness   { v: 1
   `work-slice` and `goal`).
 - `sessions.run` accepts `goal { objective, rounds?, hours? }` (ADR-0072, INV-RUN-16) for a person's
   own top-level run; it is refused with `invalid_request` for a plan, command, unattended or child
-  run, or an empty or over-long (4,000 character) objective. The objective is the request, and the
-  run continues in place while the goal is active. Goal rounds, claim checks and stops arrive as
+  run, or an empty or over-long (4,000 character) objective. The objective is the request text, and
+  the goal's own prompt — who set it and Codex's continuation rules — is a hidden `xingular-goal`
+  note, so no surface shows the harness's text as the person's message (ADR-0089). The run continues
+  in place while the goal is active. Goal rounds, claim checks and stops arrive as
   `extension.notice` events with `extension: 'goal'`; a claim check's model request is one more
   `usage.updated` request. Run records carry `goalMode` (`goalId`, `objective`, `status`, `limits`,
   `rounds`, `timeUsedSeconds`, `claimed`, `lastReason`) while a goal exists; `goal` stays the
-  request text. A goal active at a work-slice boundary is carried into the continuation run.
+  request text. A goal active at a work-slice boundary is carried into the continuation run, and an
+  objective that differs from the carried one is the person's edit and replaces it.
+- `runs.steer { runId, text, hidden? }` (ADR-0089) hands the text to a live reply. With `hidden: true`
+  it is saved as a hidden message for the model alone and emits no `message.steered`, which is how a
+  `/goal edit` or `/goal resume` reaches a running reply.
 - Run streams also carry `tool.refused` with the call id, name, refusal code and bounded reason.
   Run records expose nullable `terminalCode`; `terminalReason` remains descriptive text. Older
   records and events may omit the code. Trajectory search exposes both fields (pages 02 and 08).
 - `sessions.run` accepts `live: true` (ADR-0083): the Pi session stays open for the conversation's
   next run. `sessions.live`, `sessions.close`, `sessions.followUp` and `sessions.followUp.clear`
-  manage live sessions (page 02). A run refused because the live session is replying fails with
-  `session_busy`. `sessions.remoteControl.{start,stop,rotate,confirm,status,status.wait}
+  manage live sessions (page 02). `sessions.followUp { sessionId, text, context? }` accepts an
+  optional context note of at most 8,000 characters (a longer or non-text one fails with
+  `invalid_request`) that reaches that run as hidden context: it is data about the request, never
+  the person's message text. `sessions.status { nativeSessionIds, sessionDir? }`, `sessions.pause
+  { sessionId }` and `sessions.end { sessionId }` serve a session list: where each saved history
+  stands, an interrupt of the reply a live session is working on, and an interrupt plus close (page
+  02). A terminal makes the same calls as `terminal.sessions.{status,pause,end}`. A run refused
+  because the live session is replying fails with `session_busy`. `sessions.remoteControl.{start,stop,rotate,confirm,status,status.wait}
   { sessionId, ... }` pair a phone with a live session (page 15); they fail with `not_found` when
   the conversation has no live session.
 - Errors carry a stable `code`, a message and an optional hint (`core/errors.ts`).
+
+## Local session sharing
+
+`sessions.share.grant { sessionId }` returns `{ id, token, url }` for an explicitly named live
+session; it refuses an absent live session. `sessions.share.stop { id }` revokes that grant and
+returns `{ stopped }`. These are trusted host calls, not model tools. The separate HTTP listener binds
+only `127.0.0.1` on an ephemeral port, accepts only `POST /session` with the exact loopback Host,
+rejects every Origin, and requires `X-Session-Grant: <id>` and `Authorization: Bearer <token>`.
+Do not expose credentials to web pages or logs. The bearer grants conversation authority to any local
+process that possesses it; same-user process isolation and credential delivery are the host's
+responsibility. It never registers a host or exposes daemon RPC.
+
+The JSON body is `{ method, params? }` and replies are `{ result }` or `{ error }`. `snapshot`
+returns `{ title, state, events, pending, cursor }`, with the last 400 projected history events;
+`events { cursor }` returns `{ events: [{ sequence, event }], cursor, truncated }`, retaining the
+last 1,000 events and at most 4 MB per grant. Poll again using the returned cursor; if `truncated` is true, take a
+new snapshot. `pending` returns `{ revision, requests }`. The other permitted calls are `send
+{ text, context? }`, `interrupt`, `approve { requestId, decision }`, `answer { requestId, answer }` and
+`answers { batchId, answers }`. Their validation and decisions use the live-session port; slash and
+shell commands are refused and approval cannot create a standing grant. `send` accepts the same
+bounded context note as `sessions.followUp` (at most 8,000 characters, refused with a 400
+`invalid_request` beyond it), and the note reaches that run as hidden context rather than as the
+message text the person sent. Events and pending requests
+use the remote-control projections. Pending requests carry `reviewable: false` when the projection
+omits decision details; those decisions must be resolved in the originating application and the
+sharing endpoint refuses to resolve them. Credentials are memory-only and are revoked on stop, session
+end, root change or harness shutdown. Calls already dispatched when a grant is revoked may have
+already taken effect. The listener closes on harness shutdown (ADR-0107).
+
+The terminal's control-key routes `terminal.sessionShare.grant` and `terminal.sessionShare.stop
+{ id }` are scoped to its current live session; `/rc local` copies the JSON credentials to the
+clipboard and `/rc local stop <id>` revokes one. The in-process terminal without a live session
+reports it unavailable. A host must build its own explicit sharing UI; no host acceptance is claimed.
 
 ## Browser configuration and extension (ADR-0082)
 
@@ -123,6 +214,37 @@ stop revokes it. Pairing validates the extension origin. Every later bridge requ
 random bearer token, and any supplied Origin must match the paired extension; service-worker fetches
 may omit Origin. Loopback authentication is not a substitute for the extension's exact-origin site
 allow list.
+
+## Marketplace sources
+
+`hub.list { refresh? }` returns the catalog, receipts and imported marketplaces;
+`hub.get { id, version, preview? }` reads item metadata; `hub.preview { id, version, offset? }`
+returns a verified payload page; `hub.install { id, version }` installs the exact item;
+`hub.uninstall { id, version }` removes only its receipt-owned resources; and
+`hub.readDocument { id, version }` reads an installed document. Installations do not attach a plugin,
+trust code or grant tools. Pi packages require an exact npm version or full Git commit.
+
+`hub.marketplaces.add { source }` imports a Claude Code marketplace (`owner/repo`, a GitHub URL, a
+public `raw.githubusercontent.com` manifest, or a local folder);
+`hub.marketplaces.refresh { id }` refreshes it, preserving the cached entries on failure;
+`hub.marketplaces.remove { id }` removes the source without deleting installed receipts; and
+`hub.marketplaces.restoreDefaults {}` shows the built-in marketplaces again. Two Claude Code
+marketplaces are built in (`anthropics/claude-plugins-official`, `anthropics/skills`). Removing a
+built-in one hides it, and adding its source again restores it. `hub.list { refresh: true }`
+refreshes the catalog and every visible marketplace in one pass; without `refresh` it never reads
+the network. Each marketplace method returns the updated `hub.list` overview. Its optional
+`marketplaces` array describes sources and refresh status, with `builtin: true` on built-in ones, and
+its optional `hiddenDefaults` lists the built-in marketplaces the person hid, and each receipt in `installed` carries `packageSource`, the package source Pi's settings name for it (computed on listing, never stored). All additions are
+optional; there is no protocol version change.
+
+Claude plugin installation supports exact-version npm entries and full-commit GitHub entries as Pi
+packages, and sub-folders, relative paths of a commit-pinned GitHub marketplace, and entries that
+declare skills, commands or agents as immutable snapshots, whose receipt delivery is
+`{ kind: 'snapshot', repo, sha, path, sha256, files, bytes, overlay }`. Relative paths in a local
+marketplace remain inspectable but installation fails before writing a package configuration or
+receipt. Source restrictions and compatibility are on page 06 and ADR-0100. These are person-facing
+operations, not model tools. Hub receipt path checks have a validation-to-use race and staged
+uninstall has no automatic crash recovery; see D-38.
 
 ## Plugin proposals
 
@@ -222,7 +344,8 @@ connected; a daemon older than the handshake reports neither. A client that star
 | `terminal.takeRelaunch` | `{ sessionId }` | the `TerminalRelaunch` the session asked for, or null |
 
 `terminal.prepare` accepts `attach: true` to reconnect to a detached session of the same id, folder,
-history folder and account. The private `terminal.live.*` routes are listed on page 11.
+history folder and account. A terminal that starts a window compares the daemon's package version
+and CLI build with its own (page 11). The private `terminal.live.*` routes are listed on page 11.
 
 ## Hosts on the long-lived harness (ADR-0084)
 
@@ -233,7 +356,7 @@ the harness makes back to it, with the same names the stdio host calls use (`sec
 `broker.call`, `broker.revision`; for refinement `refine.workspace`, `.session`, `.cleanup`,
 `.deliverable`). A client answers them with `HarnessClient.handle`.
 
-- `host.register { name, secrets?, policy?, directory?, tools?, broker?: { names, note? }, refine? }`
+- `host.register { name, secrets?, policy?, directory?, tools?, broker?: { names, note? }, refine?, personalShell? }`
   makes the connection a host and replies `{ name, resumed }`, the sessions that name already owns.
   `name` is the host's own; the harness names no host (INV-BND-2).
 - A session belongs to the host whose call started its run. Every call a host's connection makes runs in a
@@ -380,46 +503,31 @@ Errors: `not_a_repository`, `repository_empty`, `worktree_exists`, `branch_exist
 `handoff_target_dirty`, `handoff_conflict`, `git_failed`, `git_unavailable`. The terminal reaches the
 same service through `terminal.worktrees.*` routes, which need the control key (`INV-TUI-4`).
 
-## Page notes (PROP-0017)
+## Annotate live (ADR-0106)
+
+The conversation, the batches and the review live in the agent's run and the session's journal; a host
+does not send notes or decisions through the server. It starts the page bridge, and watches the live session; pages load the bridge script from the project the agent injected it into (ADR-0108). There is no note store, send or review method.
 
 | Method | Input | Reply |
 |---|---|---|
-| `annotations.list` | `{ url?, query?, status?, offset?, limit? }` | `{ notes, total }`, newest first |
-| `annotations.read` | `{ id }` | `Note` |
-| `annotations.create` | `{ source, target, body, tags? }` | `Note` (private) |
-| `annotations.update` | `{ id, expectedVersion, patch: { body?, tags?, status?, target? } }` | `Note` |
-| `annotations.delete` | `{ id, expectedVersion }` | `{}` |
-| `annotations.share` | `{ id, principal: { sessionId } \| { agentId }, binding? }` | `Note` |
-| `annotations.unshare` | `{ id, principal }` | `Note` |
-| `annotations.revokeBinding` | `{ binding }` | `{ revoked }` |
-| `annotations.import` | `{ notes }` | `{ imported, skipped }` (ids kept) |
 | `annotations.pageScript` | `{}` | `{ script }`: the page helper, with `__ARGS__` for one operation |
-| `annotations.markPending` | `{ id, sessionId, expectedVersion? }` | `Note`, shared with the session and unsent (PROP-0018, PROP-0048) |
-| `annotations.confirm` | `{ id, expectedVersion? }` | `Note` |
-| `annotations.confirmAll` | `{ sessionId }` | `{ notes }`: every page-origin note of the session, confirmed |
-| `annotations.pending` | `{ sessionId }` | `{ notes }`, unsent, oldest first |
-| `annotations.clear` | `{ sessionId }` | `{ notes }`: the session's unsent notes, resolved and no longer shared with it |
-| `annotations.createAndAct` | `{ note, action: save \| send, sessionId?, trusted? }` | `{ note, send }`; with a session the note is always shared; `send` sends all unsent notes; an untrusted note waits for `confirm` |
-| `annotations.compose` | `{ sessionId, ids?, prompt? }` | `{ text, ids }`: one message for a host's own `sessions.run`, with the person's request last |
-| `annotations.delivered` | `{ ids, sessionId, runId }` | `{ notes }`, marked sent |
-| `annotations.send` | `{ sessionId, ids?, prompt? }` | `{ state: sent \| busy \| host \| empty, …; empty has unconfirmed }` |
-| `annotations.capture.attach` | `{ key, kind: web \| cdp \| bridge, endpoint?, name? }` | `{ kind, app, windows, bridge? }` |
-| `annotations.capture.discover` | `{}` | `{ apps: [{ endpoint, port, name, browser, electron, windows }] }`: apps on a loopback DevTools port |
-| `annotations.capture.launch` | `{ key, path, args? }` | `{ kind: cdp, app, windows, endpoint }`: starts the app with a DevTools port and attaches |
-| `annotations.capture.target` | `{ key }` | `{ kind, app, inspecting, windows }` |
+| `annotations.live.status` | `{ sessionId }` | `{ queuedComments, batches: [{ id, mode, status, view, changedFiles, noteCount }], waitingEvents, ended }`; fails when the session has no live session |
+| `annotations.capture.attach` | `{ key, kind?: bridge, name? }` | `{ kind: bridge, app, windows, bridge }`; the only target is the page bridge |
+| `annotations.capture.target` | `{ key }` | `{ kind: bridge, attached, app, inspecting, windows }` |
 | `annotations.capture.selectWindow` | `{ key, window }` | `{}` |
-| `annotations.capture.open` | `{ key, url? }` | `{ url, title }` |
-| `annotations.capture.inspect` / `stopInspect` | `{ key }` | `{ captureId }` / `{}` |
-| `annotations.capture.next` | `{ key, sessionId?, surface? }` | `{ active, trusted, app, note, send, message, … }` |
 | `annotations.capture.release` | `{ key }` | `{}` |
 | `annotations.bridge.start` | `{}` | `{ port, token, scriptUrl, snippet }` |
+| `annotations.bridge.candidates` | `{ cwd? }` | `{ files, primary: null, incomplete }`: discovered absolute entry paths and whether discovery was cut short |
+| `annotations.bridge.inject` | `{ cwd?, file }` | `{ ok, file, port, scriptUrl, snippet }`; an explicit entry file is required |
+| `annotations.bridge.cleanup` | `{ cwd?, file? }` | `{ ok }` for a file, or `{ cleaned }` for active injections |
 
-Notices: `annotations.changed { sessionId, ids }` after any share, send or clear;
-`annotations.ready { sessionId, ids }` when a host session's waiting notes should be sent now.
+Removed by ADR-0106: `annotations.list|read|create|update|delete|share|unshare|revokeBinding|import|markPending|queue|dequeue|queued|pending|confirm|confirmAll|clear|createAndAct|compose|delivered|send|review.*`,
+`annotations.capture.inspect|setPick|stopInspect|next`, and every `terminal.annotations.*` call. A host that called them presents the toolbar through the page helper and the live session instead.
+Removed by ADR-0108: `annotations.capture.discover|discoverPages|launch|open` and the `web` and `cdp` kinds of `annotations.capture.attach`.
 
-Errors: `version_conflict`, `not_found`, `annotation_limit`, `invalid_request`, `invalid_data`. The
-terminal reaches the same store through `terminal.annotations.*`, which shares only with its own
-session and needs the control key (`INV-TUI-4`).
+Notice: `annotations.changed { sessionId, ids }` after any change to a live session's journal (`ids` is empty: read `annotations.live.status`).
+
+Errors: `invalid_request` (a missing or unknown session, a bad target), `invalid_data`.
 
 ## Links (ADR-0047)
 

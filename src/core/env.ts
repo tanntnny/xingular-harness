@@ -12,6 +12,13 @@ export interface Directory {
 /** The name used when an application gives none. */
 export const DEFAULT_PRODUCT_NAME = 'Xingular Agent'
 
+/**
+ * The name the standalone terminal gives itself. It is data the surface supplies, not a branch on
+ * `CallerContext.surface`, so a terminal session and a host session still compile the same prompt
+ * (INV-PAR-1): a host that names itself passes its own product name.
+ */
+export const TERMINAL_PRODUCT_NAME = `${DEFAULT_PRODUCT_NAME} CLI`
+
 export const EMPTY_DIRECTORY: Directory = { agentName: () => null, sessionAgent: () => null }
 
 export interface HarnessEnv {

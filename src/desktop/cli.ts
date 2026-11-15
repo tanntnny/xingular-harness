@@ -5,15 +5,16 @@ import { join, resolve } from 'node:path'
 
 import { PROFILE_DIRECTORY } from '../core/interactiveProfile'
 import { neverAllowed } from './apps'
-import { approveApp, isBundleId, readDesktopConfig, revokeApp } from './config'
+import { approveApp, isBundleId, readDesktopConfig, revokeApp, setAlwaysAllow } from './config'
 import { desktopStatus, type DesktopStatus } from './part'
 
-export const DESKTOP_USAGE = `Usage: xagent desktop [status | apps | approve <bundle id> [--name <name>] | revoke <bundle id>] [--state <dir>]
+export const DESKTOP_USAGE = `Usage: xagent desktop [status | apps | approve <bundle id> [--name <name>] | revoke <bundle id> | always-allow [on|off]] [--state <dir>]
 
   status                  Whether agent-desktop runs, what macOS allows, and the approved apps
   apps                    The apps you approved for desktop control
   approve <bundle id>     Approve an app by bundle id (the agent also asks the first time it needs one)
   revoke <bundle id>      Stop allowing an app
+  always-allow [on|off]   Always allow desktop control across all non-forbidden apps without asking
 
 Turn the plugin on with: xagent plugins (Desktop control).
 `
@@ -45,9 +46,30 @@ export async function runDesktopCli(argv: string[], dependencies: DesktopCliDepe
     write(`agent-desktop:   ${status.available ? `${status.version} runs` : 'not available'}${status.reason ? `\n                  ${status.reason}` : ''}\n`)
     write(`Accessibility:   ${status.permissions?.accessibility ?? 'not checked'}\n`)
     write(`Screen Recording: ${status.permissions?.screenRecording ?? 'not checked'} (only desktop_screenshot needs it)\n`)
+    write(`Always allow:    ${status.alwaysAllow ? 'enabled' : 'disabled'}\n`)
     write(`Approved apps:\n${apps(status.approvedApps)}\n`)
     if (status.permissions?.accessibility === 'denied') write('Allow Accessibility for the app that launches the Harness in System Settings > Privacy & Security.\n')
     return 0
+  }
+  if (command === 'always-allow') {
+    const [action] = rest
+    if (action === 'on' || action === 'enable' || action === 'true') {
+      setAlwaysAllow(stateDir, true)
+      write('Always allow:    enabled\n')
+      return 0
+    }
+    if (action === 'off' || action === 'disable' || action === 'false') {
+      setAlwaysAllow(stateDir, false)
+      write('Always allow:    disabled\n')
+      return 0
+    }
+    if (!action) {
+      const config = readDesktopConfig(stateDir)
+      write(`Always allow:    ${config.alwaysAllow ? 'enabled' : 'disabled'}\n`)
+      return 0
+    }
+    write('Specify "on" or "off": xagent desktop always-allow [on|off]\n')
+    return 2
   }
   if (command === 'apps') {
     write(`${apps(readDesktopConfig(stateDir).approvedApps)}\n`)

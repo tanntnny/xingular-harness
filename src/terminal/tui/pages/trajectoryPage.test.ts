@@ -63,7 +63,7 @@ describe('the Trajectory page', () => {
     page.activate()
     await vi.waitFor(() => expect(page.selectedRunId).toBe('run-1'))
     expect(page.tabs().map(tab => tab.title)).toEqual(['Runs', 'Events'])
-    expect(plain(page)).toContain('Type to search')
+    expect(plain(page)).toContain('Search…')
 
     page.handleInput('\t')
     let text = plain(page)
@@ -81,8 +81,8 @@ describe('the Trajectory page', () => {
     const jsonRow = lines.find(line => line.includes('"type": "tool.completed"'))!
     expect(jsonRow.indexOf('"type":')).toBeGreaterThan(eventRow.indexOf('tool.completed'))
     const selectedRow = page.render(100, 24).find(line => stripTerminalSequences(line).includes('❯ '))
-    expect(selectedRow).toContain(theme.getBgAnsi('selectedBg'))
-    expect(selectedRow).not.toContain(theme.getFgAnsi('accent'))
+    expect(selectedRow).not.toContain(theme.getBgAnsi('selectedBg'))
+    expect(selectedRow).toContain(theme.getFgAnsi('accent'))
 
     expect(page.handleInput('\x1b[A')).toBe(true)
     expect(page.selectedEvent?.sequence).toBe(1)
@@ -170,8 +170,8 @@ describe('the Trajectory page', () => {
     })
     const lines = overlay.render(terminal.columns).map(stripTerminalSequences)
     expect(lines).toHaveLength(40)
-    expect(lines[0]).toContain('Runs')
-    expect(lines[1]).toContain('─')
+    expect(lines[1]).toContain('Runs')
+    expect(lines[0]).toContain('─')
     expect(lines.at(-1)).toContain('Esc close')
     overlay.dispose()
   })

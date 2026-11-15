@@ -318,9 +318,14 @@ export function build(dest: string, input: BuildInput): EvidenceFolder {
 
   let library = false
   if (input.libraryDir && existsSync(input.libraryDir) && readdirSync(input.libraryDir).length) {
-    assertNoLeakPaths(input.libraryDir, task.leakGlobs)
-    cpSync(input.libraryDir, join(dest, 'library'), { recursive: true })
-    library = true
+    mkdirSync(join(dest, 'library'), { recursive: true })
+    for (const name of ['INDEX.md', 'variants']) {
+      const source = join(input.libraryDir, name)
+      if (!existsSync(source)) continue
+      assertNoLeakPaths(source, task.leakGlobs)
+      cpSync(source, join(dest, 'library', name), { recursive: true })
+      library = true
+    }
   }
 
   assertNoLeakPaths(dest, task.leakGlobs)

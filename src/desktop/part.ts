@@ -56,6 +56,7 @@ export interface DesktopStatus {
   reason: string | null
   permissions: SeenPermissions | null
   approvedApps: ReturnType<typeof readDesktopConfig>['approvedApps']
+  alwaysAllow: boolean
 }
 
 const permission = (value: unknown): 'granted' | 'denied' | 'unknown' => {
@@ -67,13 +68,13 @@ const permission = (value: unknown): 'granted' | 'denied' | 'unknown' => {
 export async function desktopStatus(options: Pick<DesktopPartOptions, 'stateDir' | 'binary' | 'run'>, signal?: AbortSignal): Promise<DesktopStatus> {
   const binary = (options.binary ?? resolveDesktopBinary)()
   const config = readDesktopConfig(options.stateDir)
-  if (!binary.ok) return { available: false, version: null, reason: `${binary.reason}${binary.action ? ` ${binary.action}` : ''}`, permissions: config.seen, approvedApps: config.approvedApps }
+  if (!binary.ok) return { available: false, version: null, reason: `${binary.reason}${binary.action ? ` ${binary.action}` : ''}`, permissions: config.seen, approvedApps: config.approvedApps, alwaysAllow: config.alwaysAllow }
   const result = await (options.run ?? runDesktop)(['status'], { binary: binary.value, home: join(options.stateDir, 'desktop', 'home'), signal, timeoutMs: 10_000 })
-  if (!result.ok) return { available: true, version: binary.value.version, reason: `${result.error!.code}: ${result.error!.message}`, permissions: config.seen, approvedApps: config.approvedApps }
+  if (!result.ok) return { available: true, version: binary.value.version, reason: `${result.error!.code}: ${result.error!.message}`, permissions: config.seen, approvedApps: config.approvedApps, alwaysAllow: config.alwaysAllow }
   const permissions = (result.data as { permissions?: Record<string, unknown> } | null)?.permissions ?? {}
   const seen: SeenPermissions = { at: new Date().toISOString(), accessibility: permission(permissions.accessibility), screenRecording: permission(permissions.screen_recording) }
   const saved = recordPermissions(options.stateDir, seen)
-  return { available: true, version: binary.value.version, reason: null, permissions: saved.seen, approvedApps: saved.approvedApps }
+  return { available: true, version: binary.value.version, reason: null, permissions: saved.seen, approvedApps: saved.approvedApps, alwaysAllow: saved.alwaysAllow }
 }
 
 /** A passive check: it asks the program only for `status`, which never prompts and acts on nothing. */
