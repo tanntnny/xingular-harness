@@ -37,8 +37,7 @@ import { GOAL_EXTENSION, goalLoop, goalNotice } from './goalLoop'
 import { SESSION_NAME, deriveSessionName, sessionNameTool } from '../tools/sessionName'
 import { DEFAULT_TOOL_NAMES } from '../tools/definitions'
 import { GET_CAPABILITIES, getCapabilitiesTool } from '../tools/getCapabilities'
-import { RENDER_UI } from '../tools/openui'
-import { OFFICE_TOOL_NAMES } from '../office/tools'
+import { presetTools } from '../presets/tools'
 import { ARTIFACT_TOOL_NAMES } from '../artifacts/tools'
 import type { ArtifactStore } from '../artifacts/store'
 import type { ToolProvider, ToolSession, ToolSpec } from '../tools/types'
@@ -720,12 +719,10 @@ export class Sessions {
     const canRequestCapability = harnessToolsEnabled && !!this.options.capabilityRequests && !input.automatic
       && !input.run.relation && (input.depth ?? 0) === 0 && (input.run.trigger == null || input.run.trigger === 'user')
       && this.options.capabilityRequests.descriptors().length > 0
-    const presetTools = input.run.preset === 'office' || input.run.preset === 'chat' || input.run.preset === 'workbench'
-      ? [RENDER_UI, ...OFFICE_TOOL_NAMES]
-      : []
+    const extraTools = presetTools(input.run.preset)
     const requestedTools = [...new Set([
       ...input.tools.allow.filter((name) => name !== SPAWN_SUBAGENT && name !== WAIT_SUBAGENTS && (name !== ASK_USER || canAskUser) && (name !== REQUEST_CAPABILITY || canRequestCapability)),
-      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...presetTools, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...DEFAULT_TOOL_NAMES, ...MONITOR_TOOLS] : []),
+      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...extraTools, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...DEFAULT_TOOL_NAMES, ...MONITOR_TOOLS] : []),
       ...(goalWanted ? GOAL_TOOLS : []),
       ...(broker?.toolNames ?? []),
       ...(canSpawn ? [SPAWN_SUBAGENT, WAIT_SUBAGENTS] : [])

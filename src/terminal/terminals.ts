@@ -111,8 +111,10 @@ import { snapshotWorkingTree } from '../worktrees/snapshot'
 import { refineCall, variantCall, type VariantControlContext } from './variantControl'
 import type { Refinements } from '../refine/service'
 import { DEFAULT_TUI_PRESET, isPresetId, parseSelectablePresetId, PRESET_IDS, PRESETS, type PresetId } from '../presets/presets'
-import { officeTools, OFFICE_TOOL_NAMES } from '../office/tools'
-import { RENDER_UI, renderUiTool } from '../tools/openui'
+import { officeTools } from '../office/tools'
+import type { InspectInput, PresetInspection } from '../presets/inspect'
+import { presetTools, usesOfficeTools } from '../presets/tools'
+import { renderUiTool } from '../tools/openui'
 import { seedVariant } from '../variant/seed'
 
 /** Identity of the exact resource decision that this terminal was prepared with. */
@@ -241,6 +243,8 @@ export interface TerminalsOptions {
   plugins?: Plugins
   /** Lists plugins and applies a person's choices, for the session's `/plugins` command. */
   pluginControl?: PluginControl
+  /** What a preset tells the model, as `presets.inspect` returns it. */
+  presetInspect?: (params: InspectInput) => Promise<PresetInspection>
   hub?: Hub
   assets?: TerminalAssets
   /** Web, browser and computer tools, offered when their plugins are on. */
@@ -465,7 +469,7 @@ export class Terminals {
       ...harnessTools(this.options.env, caller, { variantDir: this.variantDirs.get(sessionId) ?? null, builtinContributions: this.builtinContributions.get(sessionId) ?? [], skillPaths: this.discoveredSkills.get(sessionId) ?? [] })
         .filter((tool) => DEFAULT_TOOL_NAMES.includes(tool.name)),
       ...(this.options.artifacts ? artifactTools({ store: this.options.artifacts, caller, run: live.controller.activeRun, runId: caller.runId }) : []),
-      ...(['chat', 'workbench', 'office'].includes(live.input.run?.preset ?? '')
+      ...(usesOfficeTools(live.input.run?.preset)
         ? [...officeTools({ dataRoot: this.options.env.root, caller, run: live.controller.activeRun, runId: caller.runId }), renderUiTool(live.controller.activeRun)]
         : [])
     ]
@@ -496,7 +500,7 @@ export class Terminals {
     const list = this.options.pluginControl?.list
     const plugins = list ? await list({ cwd: input.cwd, accountId: account.id, projectId: input.projectId ?? null }) : null
     const on = plugins ? new Set(plugins.flatMap((plugin) => plugin.contributions.filter((item) => item.state === 'on').map((item) => item.id))) : null
-    return [...DEFAULT_TOOL_NAMES, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...(['chat', 'workbench', 'office'].includes(input.run?.preset ?? '') ? [...OFFICE_TOOL_NAMES, RENDER_UI] : [])].filter((name) => {
+    return [...DEFAULT_TOOL_NAMES, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...presetTools(input.run?.preset)].filter((name) => {
       const plugin = HARNESS_PLUGINS.find((entry) => entry.tools?.some((tool) => tool.name === name))
       return !on || !plugin || on.has(contributionId(plugin.id, 'tool', name))
     })
@@ -1511,6 +1515,12 @@ export class Terminals {
           if (call === 'terminal.preset.state') {
             const currentPreset: PresetId = live.input.run?.preset ?? (isPresetId(live.input.variant?.scope) ? live.input.variant.scope : DEFAULT_TUI_PRESET)
             return { preset: currentPreset, presets: PRESET_IDS.map((id) => PRESETS[id]) }
+          }
+          if (call === 'terminal.preset.inspect') {
+            const inspect = this.options.presetInspect
+            if (!inspect) throw new HarnessError('unknown_method', `Unknown call ${call}.`)
+            const current: PresetId = live.input.run?.preset ?? (isPresetId(live.input.variant?.scope) ? live.input.variant.scope : DEFAULT_TUI_PRESET)
+            return inspect({ preset: typeof params.preset === 'string' ? params.preset : current, cwd: live.input.cwd, accountId: live.account.id, projectId: live.input.projectId ?? null, model: live.input.model ?? null })
           }
           if (call === 'terminal.preset.switch') {
             const target = parseSelectablePresetId(params.preset)

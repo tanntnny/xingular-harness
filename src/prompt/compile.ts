@@ -22,6 +22,7 @@ import type { TodoItem } from '../sessions/contracts'
 import { SESSION_GUIDANCE, SESSION_NAME } from '../tools/sessionName'
 import { REQUEST_CAPABILITY } from '../tools/requestCapability'
 import type { SessionState } from '../sessions/sessionState'
+import { isPresetId } from '../presets/presets'
 import { ANNOTATIONS_GUIDANCE, STANDARD_CONNECTIONS, standardSections, type StandardSession } from './standard'
 import { REPORTING_BUDGET, REPORTING_GUIDANCE } from './reporting'
 
@@ -487,7 +488,7 @@ export function compile(env: HarnessEnv, context: CallerContext, launch: Launch 
     { order: SECTION_ORDER.wiki, section: wiki(root, context) },
     { order: SECTION_ORDER.tools, section: toolSection },
     { order: SECTION_ORDER.reporting, section: section('reporting', 'Reporting your work', REPORTING_GUIDANCE, REPORTING_BUDGET, '', []) },
-    ...(launch.standard ? standardSections({ ...launch.standard, project: launch.standard.project ?? projectName(root, context) }, launch.tools ?? []).filter((own) => !(launch.sections ?? []).some((host) => host.id === own.id)) : []).map((own) => ({ order: own.order, section: hostSection(own) })),
+    ...(launch.standard ? standardSections({ ...launch.standard, project: launch.standard.project ?? projectName(root, context), preset: launch.standard.preset ?? (isPresetId(variant?.scope) ? variant.scope : null) }, launch.tools ?? []).filter((own) => !(launch.sections ?? []).some((host) => host.id === own.id)) : []).map((own) => ({ order: own.order, section: hostSection(own) })),
     ...(launch.sections ?? []).filter((host) => host.id !== 'session-state').map((host) => ({ order: host.order, section: hostSection(host) }))
   ].map((entry, index) => ({ ...entry, index }))
   const sections = built.sort((left, right) => left.order - right.order || left.index - right.index).flatMap((entry) => entry.section ?? [])

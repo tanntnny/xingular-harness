@@ -8,44 +8,13 @@ import { join } from 'node:path'
 import * as frontmatter from '../core/frontmatter'
 import * as attachments from '../plugins/attachments'
 import { isPresetId, PRESET_IDS, type PresetId } from '../presets/presets'
+import { PRESET_PROMPTS } from '../presets/prompts'
 import * as variants from './store'
 import { GUARDRAILS, MEMORY, PI_SURFACE, SYSTEM_PROMPT, TOOL_GUIDANCE, type Variant } from './surface'
 import { alwaysOnText, autotrigger, validate } from './variant'
 
-export const PRESET_SEED_DEFAULTS: Readonly<Record<PresetId, { instructions: string; guardrails: string; toolGuidance: string }>> = {
-  chat: {
-    instructions: [
-      'You are working in the Chat preset: focus on clear reasoning, synthesis, research, and interactive explanation.',
-      'When structured data, comparisons, metrics, charts, timelines, or interactive forms make the answer clearer, call `render_ui` to present an interactive OpenUI card alongside your concise prose.'
-    ].join('\n'),
-    guardrails: 'Prefer concise, well-structured explanations. Never fabricate citations or data values in visual cards. Verify formulas, table totals, and slide structure; preserve existing data when updating documents.',
-    toolGuidance: 'Use `render_ui` for structured dashboards, comparisons, charts, tables, and interactive follow-up forms. Use `web_search` and `web_fetch` to verify current facts. Use `office_read` to inspect Office files and `office_write_docx`, `office_write_xlsx`, or `office_write_pptx` to create deliverables when those tools are available.'
-  },
-  workbench: {
-    instructions: [
-      'You are working in the Workbench preset: help the person understand and improve how the assistant behaves.',
-      'Read the evidence before concluding: the run, its variant version, its tools and instructions. Separate what the evidence shows from what you infer, and name the files or runs you relied on.'
-    ].join('\n'),
-    guardrails: 'Change no behavior without the person adopting it. Do not rewrite a recorded run or claim an improvement is proven when the evidence is thin.',
-    toolGuidance: 'Use `history_search` and `trajectory_read` to inspect earlier runs and `wiki_search` to recall lessons. When you propose a change to the assistant, describe it in terms of the variant components c1–c8 and let the person review and adopt it in Workbench.'
-  },
-  office: {
-    instructions: [
-      'You are working in the Office preset: focus on executive-ready documents (.docx), spreadsheets (.xlsx), presentations (.pptx), and structured reports.',
-      'Organize deliverables with clear hierarchy, accurate formulas, and clean slide layouts.'
-    ].join('\n'),
-    guardrails: 'Verify every formula, table total, and slide structure before delivering an office artifact. Preserve existing data integrity when updating workbooks or documents.',
-    toolGuidance: 'Use `office_read` to inspect existing `.docx`, `.xlsx`, and `.pptx` files, and `office_write_docx`, `office_write_xlsx`, or `office_write_pptx` to generate polished deliverables saved in the artifact vault.'
-  },
-  code: {
-    instructions: [
-      'You are working in the Code preset: focus on software architecture, clean implementation, root-cause debugging, and verification.',
-      'Read relevant files before editing, keep changes minimal and coherent, and run typechecks or tests to verify your work.'
-    ].join('\n'),
-    guardrails: 'Never bypass tests or safety boundaries. Verify changes with the repository toolchain before claiming completion.',
-    toolGuidance: 'Prefer targeted file reads and searches before running broad shell commands. Use subagents for independent parallel research or verification when appropriate.'
-  }
-}
+/** What a preset's variant starts with: c1, c2 and c4, from `presets/prompts`. */
+export const PRESET_SEED_DEFAULTS: Readonly<Record<PresetId, { instructions: string; guardrails: string; toolGuidance: string }>> = PRESET_PROMPTS
 
 export interface SeedInput {
   /** The caller whose rules, skills and memory blocks to carry over. */
@@ -180,4 +149,44 @@ export function seedPresetVariants(root: string): void {
       variants.seed(root, preset, seedVariant(root, { agentId: preset }), `Initial ${preset} preset variant`)
     }
   }
+}
+
+/**
+ * Puts a preset's own c1, c2 and c4 back as a new version; every other component is kept. Nothing
+ * is lost: `variants.restore` returns to the version it replaced.
+ */
+export function resetPresetVariant(root: string, preset: PresetId, note = `Reset ${preset} prompt to the preset default`): { fingerprint: string; changed: boolean } {
+  const defaults = PRESET_SEED_DEFAULTS[preset]
+  const current = variants.headVariant(root, preset)
+  if (!current) {
+    variants.seed(root, preset, seedVariant(root, { agentId: preset }), `Initial ${preset} preset variant`)
+    return { fingerprint: variants.head(root, preset)!.fingerprint, changed: true }
+  }
+  const next: Variant = {
+    ...current.variant,
+    [SYSTEM_PROMPT]: `${defaults.instructions}\n`,
+    [GUARDRAILS]: `${defaults.guardrails}\n`,
+    [TOOL_GUIDANCE]: `${defaults.toolGuidance}\n`
+  }
+  autotrigger(PI_SURFACE, next)
+  validate(PI_SURFACE, next, { compileScripts: false })
+  if (variants.fingerprint(next) === current.fingerprint) return { fingerprint: current.fingerprint, changed: false }
+  const record = variants.commit(root, preset, next, { kind: 'edit', note, components: ['c1', 'c2', 'c4'] })
+  return { fingerprint: record.fingerprint, changed: true }
+}
+
+/** Whether a scope still holds only the version the harness first seeded for it. */
+export function isUntouchedSeed(root: string, scope: string): boolean {
+  const entries = variants.lineage(root, scope)
+  return entries.length === 1 && entries[0]!.source.kind === 'seed' && variants.head(root, scope)?.fingerprint === entries[0]!.fingerprint
+}
+
+/** Brings presets that were never edited up to the current preset prompts. Edited ones are left alone. */
+export function upgradeUntouchedPresets(root: string): PresetId[] {
+  const upgraded: PresetId[] = []
+  for (const preset of PRESET_IDS) {
+    if (!isUntouchedSeed(root, preset)) continue
+    if (resetPresetVariant(root, preset, `Updated the ${preset} preset prompt`).changed) upgraded.push(preset)
+  }
+  return upgraded
 }

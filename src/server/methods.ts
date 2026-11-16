@@ -37,7 +37,8 @@ import { dispatch } from '../tools/dispatch'
 import * as components from '../variant/components'
 import { materialise, type VariantChoice } from '../variant/materialise'
 import { ALL_PRESET_IDS, parsePresetId, PRESET_IDS, PRESETS, resolvePreset } from '../presets/presets'
-import { seedPresetVariants, seedVariant } from '../variant/seed'
+import { inspectPreset } from '../presets/inspect'
+import { resetPresetVariant, seedPresetVariants, seedVariant, upgradeUntouchedPresets } from '../variant/seed'
 import * as variants from '../variant/store'
 import { PI_SURFACE, type Variant } from '../variant/surface'
 import { applyEdit, autotrigger, VariantError, validate } from '../variant/variant'
@@ -183,10 +184,32 @@ export function methods(harness: Harness): Record<string, Handler> {
       } else {
         seedPresetVariants(root())
       }
+        for (const upgraded of upgradeUntouchedPresets(root())) variantsChanged(upgraded)
       return { seeded: Object.fromEntries(ALL_PRESET_IDS.map((preset) => [preset, variants.head(root(), preset)?.fingerprint ?? ''])) }
     },
 
     // ---- Variants: the eight components that shape an agent ---------------------------------
+    // What a preset tells the model, section by section, with who owns each part. Read-only.
+    'presets.inspect': (params: Params) => inspectPreset(harness, {
+      preset: text(params, 'preset'),
+      cwd: optional(params, 'cwd'),
+      accountId: optional(params, 'accountId'),
+      projectId: optional(params, 'projectId'),
+      agentId: optional(params, 'agentId'),
+      model: optional(params, 'model'),
+      context: params.context as CallerContext | undefined,
+      launch: params.launch as Launch | undefined,
+      tools: Array.isArray(params.tools) ? params.tools.filter((item): item is string => typeof item === 'string') : undefined,
+      connections: params.connections !== false
+    }),
+    // Puts the preset's own c1, c2 and c4 back as a new version; `variants.restore` undoes it.
+    'presets.reset': (params: Params) => {
+      const preset = parsePresetId(text(params, 'preset'))
+      const result = resetPresetVariant(root(), preset)
+      if (result.changed) variantsChanged(preset)
+      return result
+    },
+
     'variants.surface': () => PI_SURFACE,
     'variants.list': () => variants.scopes(root()).map((scope) => {
       const head = variants.head(root(), scope)

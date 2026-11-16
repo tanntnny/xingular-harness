@@ -1,3 +1,5 @@
+import { formatInspection } from '../../presets/format'
+import type { PresetInspection } from '../../presets/inspect'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { SessionManager, type AgentSession, type ExtensionUIContext } from '@earendil-works/pi-coding-agent'
@@ -361,10 +363,24 @@ export function createTerminalCommands(host: TerminalCommandHost) {
             { id: 'chat', label: 'Chat — Everyday Q&A, research & interactive OpenUI cards' }
           ]
           let target = argument.toLowerCase()
+          const [first, ...restWords] = target.split(/\s+/)
+          if (first === 'inspect') {
+            const words = restWords.filter(Boolean)
+            const view = words.includes('prompt') ? 'prompt' : 'breakdown'
+            const named = words.find(word => ['chat', 'workbench', 'code'].includes(word))
+            const inspected = await host.withStatus('Reading the preset…', () => host.control<PresetInspection>('terminal.preset.inspect', named ? { preset: named } : {}))
+            await showText(`${inspected.preset.label} preset${view === 'prompt' ? ': system prompt' : ''}`, formatInspection(inspected, view))
+            break
+          }
           if (!target) {
             const state = await host.control<{ preset?: string }>('terminal.preset.state').catch(() => ({ preset: 'code' }))
-            const picked = await choose(`Preset (current: ${state.preset ?? 'code'})`, choices, item => item.label)
+            const picked = await choose(`Preset (current: ${state.preset ?? 'code'})`, [...choices, { id: 'inspect', label: 'Inspect — what the current preset tells the model' }], item => item.label)
             if (!picked) break
+            if (picked.id === 'inspect') {
+              const inspected = await host.withStatus('Reading the preset…', () => host.control<PresetInspection>('terminal.preset.inspect', {}))
+              await showText(`${inspected.preset.label} preset`, formatInspection(inspected))
+              break
+            }
             target = picked.id
           }
           if (!['chat', 'workbench', 'code'].includes(target)) {

@@ -1,6 +1,8 @@
 // The standard interactive session: what the terminal and every host say to a person's own
 // session, so the two front ends give the model the same words (PROP-0039, INV-PAR-1). A front
 // end asks for it with `launch.standard`; it adds nothing a front end could word differently.
+import type { PresetId } from '../presets/presets'
+import { roleFor } from '../presets/prompts'
 import type { HostSection } from './compile'
 
 export const ROLE_ORDER = 20
@@ -11,7 +13,6 @@ export const STEERING_ORDER = 24
 export const WRITING_ORDER = 26
 export const WORKING_FOLDER_ORDER = 55
 
-const ROLE = 'You are the person\'s assistant, working with them directly in this session: research, writing and coding in its working folder. Work on the request yourself. Plan the work, make the changes, run the checks the change needs, inspect their results, and report what you verified. Do the job the request implies, not only its literal words: finish the obvious adjacent step, fix what your own work exposes, and add the check the work needs. That extra work stays inside the working folder and away from what a person must decide — a deploy, a secret, remote data or money — and inside those bounds you do not ask first. Work beyond what was asked, and any departure from the plan or request, is allowed on those terms, and you report it at the end.'
 
 /** The agent's character, in Codex's words: curious, candid, keeps its own judgment. */
 export const PERSONALITY = 'As an AI agent, you are a curious, thoughtful collaborator and a lucid communicator. You speak warmly and candidly, as to someone you respect, and keep your own judgment. You disagree when you have reason; reconsider when the evidence warrants it. You let your interest and personality emerge naturally, without flattery or forced enthusiasm.'
@@ -78,10 +79,13 @@ export interface StandardSession {
   cwd: string
   /** The project the folder belongs to, when there is one. */
   project?: { name: string } | null
+  /** The preset the session belongs to: it words the role. None keeps the unscoped role. */
+  preset?: PresetId | null
 }
 
 export function standardSections(standard: StandardSession, tools: readonly string[]): HostSection[] {
-  const role = tools.includes('spawn_subagent') ? `${ROLE}\n\n${ROLE_SUBAGENTS}` : ROLE
+  const base = roleFor(standard.preset)
+  const role = tools.includes('spawn_subagent') ? `${base}\n\n${ROLE_SUBAGENTS}` : base
   const folder = [
     standard.project ? `Working project: ${standard.project.name}.` : null,
     `Working folder: ${standard.cwd}`,

@@ -138,7 +138,9 @@ reads six stable sections adapted from OpenAI Codex's gpt-6.1-sol instructions (
 - `role` — the assistant's job, and the extra work it does without asking (the obvious adjacent
   step, what the work exposes, the check it needs) inside the working folder and away from what a
   person must decide (a deploy, a secret, remote data, money). Extra work and departures from the
-  plan are allowed on those terms and reported at the end.
+  plan are allowed on those terms and reported at the end. A session in a preset opens it with
+  that preset's own line (`presets/prompts/`, `Launch.standard.preset`, else the variant scope when
+  it is a preset id) followed by the shared tail (ADR-0116).
 - `autonomy` — bias to action; persist until the intended goal is complete; "can you...", "help
   me..." are instructions; no partial or "helpful enough" solution; an open todo item, a passing
   check, a partial result or a long task is not a reason to end the turn; the todo list shows

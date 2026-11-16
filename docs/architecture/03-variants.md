@@ -40,6 +40,7 @@ The surface is `PI_SURFACE` (`variant/surface.ts`), the one surface this harness
 | `materialise`, `resolve`, `VariantChoice`, `Materialised` | `variant/materialise.ts` | Turns a version into prompt sections, skill paths and extension paths for one run. |
 | `VariantTrust` | `variant/trust.ts` | Which plugin code a person trusted, by hash; which scopes let probes run improver code. |
 | `seedVariant` | `variant/seed.ts` | A first variant for a scope. |
+| `resetPresetVariant`, `upgradeUntouchedPresets` | `variant/seed.ts` | Put a preset's own c1, c2 and c4 back as a new version; upgrade only a preset still at its first seed (ADR-0116). |
 | component library | `variant/components.ts` | Reusable skills, prompts and rules under `registry/` and built-in folders. |
 
 ## Contracts
