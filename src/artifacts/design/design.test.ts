@@ -23,7 +23,8 @@ const EARLIER = {
       { id: 'login', kind: 'frame', x: 0, y: 0, w: 390, h: 500, name: 'Login', file: 'frames/login.html' },
       { id: 'note', kind: 'note', x: 480, y: 0, w: 200, h: 120, text: 'Check the error state' },
       { id: 'dot', kind: 'shape', x: 480, y: 160, w: 80, h: 80, style: { shape: 'ellipse', color: '#60a5fa' } },
-      { id: 'tick', kind: 'draw', x: 480, y: 280, w: 100, h: 60, points: [[0, 0], [50, 60], [100, 0]] }
+      { id: 'tick', kind: 'draw', x: 480, y: 280, w: 100, h: 60, points: [[0, 0], [50, 60], [100, 0]] },
+      { id: 'blank', kind: 'frame', x: 800, y: 0, w: 390, h: 844, name: 'Blank', file: 'frames/blank.html' }
     ]
   }]
 }
@@ -56,7 +57,9 @@ describe.runIf(designEngineDir())('design artifacts', { timeout: 60_000 }, () =>
       replace: true,
       files: [
         { path: 'canvas.json', text: JSON.stringify(EARLIER) },
-        { path: 'frames/login.html', text: '<!doctype html><body style="margin:0"><h2>Welcome back</h2><button>Sign in</button></body>' }
+        { path: 'frames/login.html', text: '<!doctype html><body style="margin:0"><h2>Welcome back</h2><button>Sign in</button></body>' },
+        // The earlier editor started a frame as a blank page.
+        { path: 'frames/blank.html', text: '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"></head>\n<body>\n</body>\n</html>\n' }
       ],
       author: person
     })
@@ -72,8 +75,9 @@ describe.runIf(designEngineDir())('design artifacts', { timeout: 60_000 }, () =>
     expect(digest).toContain('"Welcome back"')
     expect(digest).toMatch(/frame .* "Note" 480,0 200×120/)
     expect(digest).toMatch(/ellipse .* 480,160 80×80/)
+    expect(digest).toMatch(/frame .* "Blank" 800,0 390×844/)
     expect((await store.revisions(upgraded.id)).map((revision) => revision.message)).toEqual(['Converted to the current format', null, 'Created'])
-    expect((await store.read(upgraded.id, { revision: earlier.revision })).files.map((file) => file.path)).toEqual(['canvas.json', 'frames/login.html'])
+    expect((await store.read(upgraded.id, { revision: earlier.revision })).files.map((file) => file.path)).toEqual(['canvas.json', 'frames/blank.html', 'frames/login.html'])
     // A design already in the current format is left alone.
     expect((await store.upgrade(upgraded.id, person)).revision).toBe(upgraded.revision)
   })
@@ -146,7 +150,7 @@ describe.runIf(designEngineDir())('design artifacts', { timeout: 60_000 }, () =>
     expect(PNG(preview!.data)).toBe('PNG')
     // The width at bytes 16..19 of the header: scaled to fit 640 pixels.
     expect(png.readUInt32BE(16)).toBe(640)
-    const earlier = await store.commit(record.id, { replace: true, files: [{ path: 'canvas.json', text: JSON.stringify(EARLIER) }, { path: 'frames/login.html', text: '<body>Hi</body>' }], author: person })
+    const earlier = await store.commit(record.id, { replace: true, files: [{ path: 'canvas.json', text: JSON.stringify(EARLIER) }, { path: 'frames/login.html', text: '<body>Hi</body>' }, { path: 'frames/blank.html', text: '<body></body>' }], author: person })
     expect(PNG((await store.preview(earlier.id))!.data)).toBe('PNG')
     expect(await store.preview((await store.create({ type: 'doc', title: 'Doc', author: person })).id)).toBeNull()
   })

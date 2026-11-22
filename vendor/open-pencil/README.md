@@ -2,8 +2,8 @@
 
 The Design artifact's `.fig` documents are opened, edited, rendered and migrated by the headless
 engine of the [`tanntnny/open-pencil`](https://github.com/tanntnny/open-pencil) fork (`xingular`
-branch), pinned at `a38f1803d4736fd20033c1f2635964d25f1396c8`. The installable package is
-[`xingular-open-pencil-headless-0.17.0-xingular.1.tgz`](xingular-open-pencil-headless-0.17.0-xingular.1.tgz),
+branch), pinned at `58c20c5720f5063324f994af167705944ef0e4af`. The installable package is
+[`xingular-open-pencil-headless-0.17.0-xingular.2.tgz`](xingular-open-pencil-headless-0.17.0-xingular.2.tgz),
 the `@xingular/open-pencil-headless` dependency.
 
 `src/artifacts/design/engine.ts` is its only user. It runs `worker.mjs` once per operation in a

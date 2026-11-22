@@ -3,8 +3,8 @@
 set -euo pipefail
 
 vendor_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-pin=a38f1803d4736fd20033c1f2635964d25f1396c8
-version=0.17.0-xingular.1
+pin=58c20c5720f5063324f994af167705944ef0e4af
+version=0.17.0-xingular.2
 source_dir=${OPEN_PENCIL_SOURCE:-$(cd -- "$vendor_dir/../../.." && pwd -P)/open-pencil}
 
 command -v bun >/dev/null || { printf '%s\n' 'Put Bun 1.4 on PATH.' >&2; exit 1; }
