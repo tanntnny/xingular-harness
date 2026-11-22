@@ -7,7 +7,7 @@ import { HarnessError, invalid } from '../core/errors'
 import { buildDocx, buildPptx, buildXlsx, createZipArchive, type DocxSectionInput } from '../office/ooxml'
 import { openUiSpecSchema, renderOpenUiAscii } from '../tools/openui'
 import type { ArtifactFileInput, ArtifactType } from './contracts'
-import { migrateCanvas, newDesign, outlineDesign, renderDesignPNG, renderDesignSVG, type CanvasFile } from './design/engine'
+import { migrateCanvas, newDesign, outlineDesign, renderDesignFit, renderDesignSVG, type CanvasFile } from './design/engine'
 import { buildSlidePdf, buildSlidePptx } from './slideExport'
 import { missingSlideAssets, renderStructuredDeck, renderStructuredSlide, SLIDE_LAYOUTS, SLIDE_THEMES, structuredDeckSchema, type StructuredDeck } from './slideSpec'
 
@@ -45,7 +45,14 @@ export interface ArtifactTypeSpec {
    * when it is current. An editor opens only the current format.
    */
   upgrade?(content: ArtifactContent): Promise<ArtifactFileInput[] | null>
+  /** A small picture of the content, for a card; null when it shows nothing. */
+  preview?(content: ArtifactContent): Promise<ArtifactPreview | null>
   exports: readonly ArtifactExportFormat[]
+}
+
+export interface ArtifactPreview {
+  mimeType: string
+  bytes: Buffer
 }
 
 const TEXT_EXTENSIONS = new Set(['md', 'html', 'htm', 'css', 'js', 'json', 'csv', 'tsv', 'txt', 'svg', 'excalidraw'])
@@ -547,6 +554,9 @@ async function designDocument(content: ArtifactContent): Promise<Buffer> {
   throw invalid(`A design needs a ${DESIGN_FILE} file.`)
 }
 
+/** The longest side of a design's card picture, in pixels. */
+const PREVIEW_SIDE = 640
+
 export const DESIGN_TOOLS_HINT = 'Change it only with design_import_html (an HTML screen becomes a frame of editable layers), design_run (a Figma Plugin API script) and design_render (a PNG to check the result).'
 
 const DESIGN: ArtifactTypeSpec = {
@@ -575,6 +585,10 @@ const DESIGN: ArtifactTypeSpec = {
     if (fig) return (await outlineDesign(fig)).text
     return earlierDigest(content)
   },
+  async preview(content) {
+    const drawn = await renderDesignFit(await designDocument(content), {}, { scale: 1, maxSide: PREVIEW_SIDE })
+    return drawn ? { mimeType: 'image/png', bytes: drawn.png } : null
+  },
   async upgrade(content) {
     if (!isEarlierDesign(content)) return null
     const fig = await migrateCanvas(canvasOf(content), content.text, content.assets)
@@ -582,7 +596,11 @@ const DESIGN: ArtifactTypeSpec = {
   },
   exports: [
     { id: 'fig', label: 'Figma document', extension: 'fig', mimeType: 'application/octet-stream', build: designDocument },
-    { id: 'png', label: 'PNG image of the first page', extension: 'png', mimeType: 'image/png', build: async (content) => renderDesignPNG(await designDocument(content), {}, 2) },
+    { id: 'png', label: 'PNG image of the first page', extension: 'png', mimeType: 'image/png', build: async (content) => {
+      const drawn = await renderDesignFit(await designDocument(content), {}, { scale: 2, maxSide: 8192 })
+      if (!drawn) throw invalid('The first page is empty.')
+      return drawn.png
+    } },
     { id: 'svg', label: 'SVG image of the first page', extension: 'svg', mimeType: 'image/svg+xml', build: async (content) => Buffer.from(await renderDesignSVG(await designDocument(content)), 'utf8') },
     { id: 'zip', label: 'Zip archive', extension: 'zip', mimeType: 'application/zip', build: zipOf }
   ]

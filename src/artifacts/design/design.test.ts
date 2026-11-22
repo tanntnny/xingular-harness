@@ -134,6 +134,31 @@ describe.runIf(designEngineDir())('design artifacts', { timeout: 60_000 }, () =>
     expect(Buffer.from((await store.export(record.id, 'svg')).data!, 'base64').toString()).toMatch(/<svg[\s>]/)
   })
 
+  it('draws a small picture of a revision for a card, earlier formats included', async () => {
+    const { design_import_html } = tools()
+    const record = await store.create({ type: 'design', title: 'Cards', author: person })
+    expect(await store.preview(record.id)).toBeNull()
+    await design_import_html!.execute({ id: record.id, name: 'Wide', width: 2400, height: 600, html: '<body><h1>Wide</h1></body>' })
+    const head = await store.get(record.id)
+    const preview = await artifactMethods(() => store)['artifacts.preview']!({ id: record.id }) as Awaited<ReturnType<typeof store.preview>>
+    expect(preview).toMatchObject({ revision: head.revision, mimeType: 'image/png' })
+    const png = Buffer.from(preview!.data, 'base64')
+    expect(PNG(preview!.data)).toBe('PNG')
+    // The width at bytes 16..19 of the header: scaled to fit 640 pixels.
+    expect(png.readUInt32BE(16)).toBe(640)
+    const earlier = await store.commit(record.id, { replace: true, files: [{ path: 'canvas.json', text: JSON.stringify(EARLIER) }, { path: 'frames/login.html', text: '<body>Hi</body>' }], author: person })
+    expect(PNG((await store.preview(earlier.id))!.data)).toBe('PNG')
+    expect(await store.preview((await store.create({ type: 'doc', title: 'Doc', author: person })).id)).toBeNull()
+  })
+
+  it('caps a page export at 8192 pixels on its longest side', async () => {
+    const { design_run } = tools()
+    const record = await store.create({ type: 'design', title: 'Huge', author: person })
+    await design_run!.execute({ id: record.id, code: 'const f = figma.createFrame(); f.resize(6000, 100)' })
+    const png = Buffer.from((await store.export(record.id, 'png')).data!, 'base64')
+    expect(png.readUInt32BE(16)).toBe(8192)
+  })
+
   it('says the engine is missing instead of failing obscurely', async () => {
     const saved = process.env.XAGENT_DESIGN_ENGINE
     process.env.XAGENT_DESIGN_ENGINE = join(root, 'no-engine')

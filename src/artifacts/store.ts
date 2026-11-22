@@ -56,6 +56,8 @@ export interface ArtifactStore {
   upgrade(id: string, author: ArtifactAuthor): Promise<ArtifactRecord>
   /** The whole artifact as plain text, for a terminal or a model. */
   digest(id: string, revision?: string | null): Promise<{ artifact: ArtifactRecord; text: string }>
+  /** A small picture of a revision (the head by default), for a card; null for a type that has none. */
+  preview(id: string, revision?: string | null): Promise<{ revision: string; mimeType: string; data: string } | null>
   export(id: string, format: string, destination?: string | null): Promise<ArtifactExport>
   comments(id: string): Promise<ArtifactComment[]>
   comment(id: string, input: ArtifactCommentInput): Promise<ArtifactComment>
@@ -378,6 +380,15 @@ export class LocalArtifactStore implements ArtifactStore {
   async digest(id: string, revision?: string | null): Promise<{ artifact: ArtifactRecord; text: string }> {
     const record = this.record(id)
     return { artifact: record, text: await artifactType(record.type).digest(this.content(record, this.manifest(id, revision ?? record.revision))) }
+  }
+
+  async preview(id: string, revision?: string | null): Promise<{ revision: string; mimeType: string; data: string } | null> {
+    const record = this.record(id)
+    const spec = artifactType(record.type)
+    if (!spec.preview) return null
+    const manifest = this.manifest(id, revision ?? record.revision)
+    const picture = await spec.preview(this.content(record, manifest))
+    return picture ? { revision: manifest.revision, mimeType: picture.mimeType, data: picture.bytes.toString('base64') } : null
   }
 
   async upgrade(id: string, author: ArtifactAuthor): Promise<ArtifactRecord> {

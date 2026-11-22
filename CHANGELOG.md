@@ -12,7 +12,9 @@
   empty environment, a heap cap and a time limit, and a script cannot load network or process
   modules. Designs in the earlier `canvas.json` format still open and export; `artifacts.upgrade
   { id }` (and any design tool) converts one into a new revision, frames through the HTML import,
-  and keeps the earlier revisions. Exports are `fig`, `png`, `svg` and `zip`. Artifact types may
+  and keeps the earlier revisions. Exports are `fig`, `png` (at most 8192px on a side), `svg` and
+  `zip`. `artifacts.preview { id, revision? }` returns a small picture of a revision for a card,
+  from a type's optional `preview` (a design's first page, 640px on its longest side). Artifact types may
   now validate, summarise and template asynchronously, and the store makes one change to an
   artifact at a time.
 

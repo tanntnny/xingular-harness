@@ -245,6 +245,50 @@ export async function renderDesignSVG(fig: Uint8Array, target: RenderTarget = {}
   return String(reply.svg ?? '')
 }
 
+/** A layer of the outline by id, at any depth. */
+export function findDesignNode(pages: readonly DesignPage[], id: string): DesignNode | null {
+  const search = (nodes: readonly DesignNode[]): DesignNode | null => {
+    for (const node of nodes) {
+      if (node.id === id) return node
+      const found = search(node.children ?? [])
+      if (found) return found
+    }
+    return null
+  }
+  for (const page of pages) {
+    const found = search(page.nodes)
+    if (found) return found
+  }
+  return null
+}
+
+/** The size of what a render draws: a layer, or the bounds of a page's top-level layers. Null when it draws nothing. */
+export function renderedSize(pages: readonly DesignPage[], target: RenderTarget = {}): { w: number; h: number } | null {
+  if (target.nodeId) {
+    const node = findDesignNode(pages, target.nodeId)
+    return node ? { w: node.w, h: node.h } : null
+  }
+  const page = target.pageId ? pages.find((candidate) => candidate.id === target.pageId) : pages[0]
+  if (!page?.nodes.length) return null
+  const left = Math.min(...page.nodes.map((node) => node.x))
+  const top = Math.min(...page.nodes.map((node) => node.y))
+  const right = Math.max(...page.nodes.map((node) => node.x + node.w))
+  const bottom = Math.max(...page.nodes.map((node) => node.y + node.h))
+  return { w: right - left, h: bottom - top }
+}
+
+/**
+ * A PNG of a layer or page at up to `scale`, smaller when its longest side would pass `maxSide`
+ * pixels, with the size and scale it was drawn at. Null when the target draws nothing.
+ */
+export async function renderDesignFit(fig: Uint8Array, target: RenderTarget, options: { scale?: number; maxSide: number }): Promise<{ png: Buffer; width: number; height: number; scale: number } | null> {
+  const size = renderedSize((await outlineDesign(fig)).pages, target)
+  if (!size) return null
+  const scale = Math.max(0.02, Math.min(options.scale ?? 1, options.maxSide / Math.max(1, size.w, size.h)))
+  const png = await renderDesignPNG(fig, target, scale)
+  return { png, width: Math.round(size.w * scale), height: Math.round(size.h * scale), scale }
+}
+
 /** A design in the earlier format as `.fig` bytes: frames as layers, items as native layers. */
 export async function migrateCanvas(canvas: CanvasFile, text: ReadonlyMap<string, string>, assets: ReadonlyMap<string, Buffer>): Promise<Buffer> {
   const reply = ok(await call('migrate', {

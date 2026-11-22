@@ -5,7 +5,7 @@ import type { ToolResult, ToolSpec } from '../../tools/types'
 import type { ArtifactAuthor, ArtifactRecord } from '../contracts'
 import type { ArtifactStore } from '../store'
 import { DESIGN_FILE } from '../types'
-import { importDesignHTML, outlineDesign, renderDesignPNG, runDesignScript, type DesignNode, type DesignPage } from './engine'
+import { findDesignNode as findNode, importDesignHTML, outlineDesign, renderDesignFit, runDesignScript, type DesignNode, type DesignPage } from './engine'
 
 export const DESIGN_RUN = 'design_run'
 export const DESIGN_IMPORT_HTML = 'design_import_html'
@@ -53,37 +53,6 @@ function outlineLines(pages: readonly DesignPage[]): string {
     for (const node of page.nodes) walk(node, '')
   }
   return clip(lines.join('\n'), OUTLINE_MAX)
-}
-
-function findNode(pages: readonly DesignPage[], id: string): DesignNode | null {
-  const search = (nodes: readonly DesignNode[]): DesignNode | null => {
-    for (const node of nodes) {
-      if (node.id === id) return node
-      const found = search(node.children ?? [])
-      if (found) return found
-    }
-    return null
-  }
-  for (const page of pages) {
-    const found = search(page.nodes)
-    if (found) return found
-  }
-  return null
-}
-
-/** The size of what a render draws: a layer, or the bounds of a page's top-level layers. */
-function renderedSize(pages: readonly DesignPage[], nodeId: string, pageId: string): { w: number; h: number } | null {
-  if (nodeId) {
-    const node = findNode(pages, nodeId)
-    return node ? { w: node.w, h: node.h } : null
-  }
-  const page = pageId ? pages.find((candidate) => candidate.id === pageId) : pages[0]
-  if (!page?.nodes.length) return null
-  const left = Math.min(...page.nodes.map((node) => node.x))
-  const top = Math.min(...page.nodes.map((node) => node.y))
-  const right = Math.max(...page.nodes.map((node) => node.x + node.w))
-  const bottom = Math.max(...page.nodes.map((node) => node.y + node.h))
-  return { w: right - left, h: bottom - top }
 }
 
 export function designTools(context: DesignToolsContext): ToolSpec[] {
@@ -195,14 +164,12 @@ export function designTools(context: DesignToolsContext): ToolSpec[] {
         const nodeId = str(input, 'node_id')
         const pageId = str(input, 'page_id')
         if (nodeId && !findNode(pages, nodeId)) throw new Error(`No layer ${nodeId} in this design. ${DESIGN_RUN} or artifact_read lists its layers.`)
-        const size = renderedSize(pages, nodeId, pageId)
-        if (!size) throw new Error(nodeId ? `Nothing to render for ${nodeId}.` : 'The page is empty.')
         const wanted = num(input, 'scale') ?? 1
-        const scale = Math.max(0.05, Math.min(wanted, RENDER_MAX / Math.max(1, size.w, size.h)))
-        const png = await renderDesignPNG(bytes, { nodeId: nodeId || null, pageId: pageId || null }, scale)
+        const drawn = await renderDesignFit(bytes, { nodeId: nodeId || null, pageId: pageId || null }, { scale: wanted, maxSide: RENDER_MAX })
+        if (!drawn) throw new Error(nodeId ? `Nothing to render for ${nodeId}.` : 'The page is empty.')
         return {
-          text: `${nodeId ? `Layer ${nodeId}` : pageId ? `Page ${pageId}` : 'The first page'} of "${record.title}" at revision ${record.revision}, ${Math.round(size.w * scale)}×${Math.round(size.h * scale)}px${scale < wanted ? ` (scaled to ${scale.toFixed(2)} to fit)` : ''}.`,
-          image: { data: png.toString('base64'), mimeType: 'image/png' }
+          text: `${nodeId ? `Layer ${nodeId}` : pageId ? `Page ${pageId}` : 'The first page'} of "${record.title}" at revision ${record.revision}, ${drawn.width}×${drawn.height}px${drawn.scale < wanted ? ` (scaled to ${drawn.scale.toFixed(2)} to fit)` : ''}.`,
+          image: { data: drawn.png.toString('base64'), mimeType: 'image/png' }
         }
       })
     }

@@ -40,6 +40,7 @@ export function artifactMethods(store: () => ArtifactStore): Record<string, Hand
     'artifacts.get': (params: Params) => store().get(text(params, 'id')),
     'artifacts.read': (params: Params) => store().read(text(params, 'id'), { revision: optional(params, 'revision'), paths: strings(params.paths) ?? null }),
     'artifacts.digest': (params: Params) => store().digest(text(params, 'id'), optional(params, 'revision')),
+    'artifacts.preview': (params: Params) => store().preview(text(params, 'id'), optional(params, 'revision')),
     'artifacts.create': (params: Params) => store().create({
       type: artifactType(text(params, 'type')).type,
       title: text(params, 'title'),
