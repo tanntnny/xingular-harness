@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Blocked replies end with numbered steps.** The reporting guidance now closes any reply that
+  leaves the person an action, a blocker or a choice with a bold-labelled block (**Next steps**,
+  **What to do**, **Decisions for you**) holding a numbered list. Each item is the exact command or
+  screen, or the options with a recommendation, and names only screens and commands that exist.
 - Add the built-in Visual Spec workflow: `$plan-spec`, `$to-ticket`, product-wide Excalidraw boards, and Git-backed Spec Review in `/files` with confirmed draft restoration.
 - **Spec Review reads a project kept below the Git root.** When the checkout root has no `specs/`,
   Spec Review uses the one top-level folder that has one (such as `v1/specs/`) and refuses to guess

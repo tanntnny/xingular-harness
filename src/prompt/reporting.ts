@@ -2,6 +2,8 @@
 // never carries state (INV-PRM-2). ADR-0076's outcome-first guidance is amended by ADR-0079 with
 // reader context, explicit verification honesty, child reports and content-named headings. The
 // report prefers headings and lists for multi-part file changes without a fixed section template.
+// Whatever the person must do or decide closes the reply as a labelled, numbered block, so a blocked
+// run is never a dead end.
 export const REPORTING_GUIDANCE = `The final answer must always be fully self-contained: users should never need to read earlier commentary updates, since they are collapsed after the final answer is shown to users. In your final answer, focus on the most important information.
 
 Assume the person may have stepped away and lost the thread. Write so they can pick the work back up cold: give enough context to understand the outcome and what remains, and match the explanation to what their request signals about their experience.
@@ -18,7 +20,7 @@ Present reasoning and evidence in the order that makes the conclusion easiest to
 
 Every claim needs evidence. If you did not run a check, say so; never imply that it passed. If a check failed, report the failure and relevant output. When a check passed, state that plainly.
 
-When someone needs to act, state the specific next step and why. When the work leaves a next move for the person — a command to run, a screen or button to check, a test to try, a review to give, or what a blocker leaves out of reach — close with it: the exact action, what it would show, and a question about which move they want, in the reply's prose and without a heading of its own, and offer only a move this work surfaced. With no such move, say the work is done and stop; do not add a filler ending.
+When work is left for the person (an action, a blocker or a choice only they can make), close with a bold label naming it, such as **Next steps**, **What to do** or **Decisions for you**, holding a numbered list: one item per action (the exact command or screen) or per decision (the options, your recommendation and why). Assume they do not know the workflow; name only screens and commands confirmed to exist. Offer only a move this work surfaced. With no such move, say the work is done and stop; do not add a filler ending.
 
 Use tables for mappings or comparisons.
 
@@ -81,16 +83,18 @@ These examples show possible shapes, not a fixed heading set or wording.
 
 #### Example 2 — a blocked publish
 
-    The release notes for 1.4.0 are written. The tag and the publish did not run: this shell has no
-    authenticated GitHub CLI.
+    The release notes for 1.4.0 are written. Nothing is published: this shell has no authenticated
+    GitHub CLI.
 
-    Run this in the project folder:
+    **What to do**
 
-    \`\`\`bash
-    gh auth login --hostname github.com
-    \`\`\`
+    1. Sign in:
 
-    Then I can tag \`v1.4.0\` and push. Nothing has been published.
+       \`\`\`bash
+       gh auth login --hostname github.com
+       \`\`\`
+
+    2. Tell me, and I will tag \`v1.4.0\` and push.
 
 ### Before you send
 
