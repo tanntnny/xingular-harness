@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add the built-in Visual Spec workflow: `$plan-spec`, `$to-ticket`, product-wide Excalidraw boards, and Git-backed Spec Review in `/files` with confirmed draft restoration.
+- **Spec Review reads a project kept below the Git root.** When the checkout root has no `specs/`,
+  Spec Review uses the one top-level folder that has one (such as `v1/specs/`) and refuses to guess
+  between two. Approved snapshots keep paths relative to that folder, so `specs/<capability>/spec.md`
+  still names the spec. An approval made there carries a `Spec-Root: v1` trailer, and
+  `visualSpec.compare` and `visualSpec.previewRestore` report `specRoot`. `to-ticket` writes tickets under that
+  folder. When nothing is approved yet, it explains why and lists numbered steps for the App
+  (**Files → Spec Review**) and the terminal. `plan-spec` hands off with the same steps.
+
 - **Design artifacts are OpenPencil documents.** A design is now one `design.fig` (Figma-compatible,
   from the `tanntnny/open-pencil` fork's headless engine, vendored as
   `vendor/open-pencil/*.tgz` and bundled into the package). The agent changes it with three tools:

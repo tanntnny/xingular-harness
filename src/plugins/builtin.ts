@@ -23,6 +23,7 @@ import { browserServerMethods } from '../browser/serverMethods'
 import { annotationServerMethods } from '../annotations/serverMethods'
 import { doctorServerMethods } from '../doctor/serverMethods'
 import { worktreeServerMethods } from '../worktrees/serverMethods'
+import { visualSpecServerMethods } from '../visualSpec/methods'
 import { hubServerMethods } from '../hub/serverMethods'
 import { refinementServerMethods } from '../refine/serverMethods'
 import { wikiServerMethods } from '../wiki/serverMethods'
@@ -119,6 +120,14 @@ const DOCTOR_PLUGIN: PluginDescriptor = { id: 'doctor', title: 'Doctor', descrip
 const WORKTREES_PLUGIN: PluginDescriptor = { id: 'worktrees', title: 'Worktrees', description: 'Create and manage isolated git worktrees, move changes between them, and restore removed worktrees.', required: 'Managed worktrees are available to every local terminal.' }
 const HUB_PLUGIN: PluginDescriptor = { id: 'hub', title: 'Hub', description: 'Browse and install reviewed skills, plugins and documents from configured registries.', required: 'Reviewed Harness resources are available to every host.' }
 const PLUGIN_AUTHORING: PluginDescriptor = { id: 'plugin-authoring', title: 'Plugin authoring', description: 'Propose plugins for a person to review.', required: 'Plugin proposals are reviewed before installation.', tools: tools(PLUGIN_PROPOSAL_TOOLS) }
+const VISUAL_SPEC_PLUGIN: PluginDescriptor = {
+  id: 'visual-spec', title: 'Visual Spec', description: 'Plan product behavior with living specs, two Excalidraw boards and approved Git snapshots.',
+  required: 'The built-in planning workflow is available on demand.',
+  skills: [
+    { name: 'plan-spec', description: 'Plan a meaningful behavior change with a spec and two product-wide Excalidraw boards.', path: defaultSkillPath('plan-spec') },
+    { name: 'to-ticket', description: 'Turn an approved spec revision into workable local tickets.', path: defaultSkillPath('to-ticket') }
+  ]
+}
 const TUI_INSPECTION_PLUGIN: PluginDescriptor = {
   id: 'tui-inspection', title: 'TUI inspection', description: 'Inspect and audit terminal interfaces with repeatable interactions and visual evidence.',
   switchable: { on: true }, skills: [{ name: 'tui-inspection', description: 'Inspect, audit, and test terminal interfaces.', path: defaultSkillPath('tui-inspection') }]
@@ -308,6 +317,7 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   },
   { descriptor: HUB_PLUGIN, serverMethods: hubServerMethods },
   { descriptor: PLUGIN_AUTHORING, ...toolContribution(PLUGIN_PROPOSAL_TOOLS, 31) },
+  { descriptor: VISUAL_SPEC_PLUGIN, serverMethods: visualSpecServerMethods },
   { descriptor: TUI_INSPECTION_PLUGIN },
   {
     descriptor: SESSION_META_PLUGIN,

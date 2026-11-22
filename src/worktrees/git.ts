@@ -17,6 +17,8 @@ export interface GitOptions {
   allowFail?: boolean
   /** Stop git and fail with `git_timeout` after this long. */
   timeoutMs?: number
+  /** Ignore process-wide Git overrides when operating on a user-selected checkout. */
+  isolated?: boolean
 }
 
 const QUIET_FILTERS = ['-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.required=false', '-c', 'core.hooksPath=/dev/null']
@@ -57,7 +59,8 @@ function configuredFilters(cwd: string, env: NodeJS.ProcessEnv): Promise<string[
 }
 
 export async function git(cwd: string, args: readonly string[], options: GitOptions = {}): Promise<GitResult> {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', LC_ALL: 'C', ...options.env }
+  const inherited = options.isolated ? Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))) : process.env
+  const env = { ...inherited, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', LC_ALL: 'C', ...options.env }
   const filters = await configuredFilters(cwd, env)
   return new Promise((resolve, reject) => {
     const input = options.input

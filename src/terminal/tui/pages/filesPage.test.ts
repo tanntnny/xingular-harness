@@ -54,4 +54,27 @@ describe('the files page', () => {
     expect(showText).not.toHaveBeenCalled()
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('binary file'), 'info')
   })
+
+  it('opens a checkout comparison and never restores from the preview alone', async () => {
+    const { page, call, showText } = host({})
+    const old = 'a'.repeat(40)
+    const replies: Record<string, unknown> = {
+      checkouts: [{ id: 'one', path: '/work/one' }],
+      history: { revisions: [{ id: old, approvedAt: 'today', baseline: null }] },
+      compare: { checkout: '/work/one', base: old, target: null, token: 'review', changes: [], canApprove: false },
+      previewRestore: { target: old, token: 'restore', changes: [{ kind: 'modified', path: 'specs/demo/spec.md' }], dirty: [] }
+    }
+    const files = call.getMockImplementation()!
+    call.mockImplementation((method, params) => method.startsWith('terminal.visualSpec.')
+      ? Promise.resolve(replies[method.slice('terminal.visualSpec.'.length)] as never)
+      : files(method, params))
+    page.activate()
+    await flush(); text(page); page.handleInput('\r'); await flush(); text(page)
+    page.handleInput('\x1b[B'); page.handleInput('\x1b[B'); page.handleInput('\r'); await flush(); text(page)
+    page.handleInput('\r'); await flush(); text(page)
+    page.handleInput('\x1b[B'); page.handleInput('\x1b[B'); page.handleInput('\r'); await flush(); text(page)
+    expect(showText).toHaveBeenCalledWith(expect.stringContaining('Restore preview'), expect.stringContaining('specs/demo/spec.md'))
+    expect(call.mock.calls.some(([method]) => method === 'terminal.visualSpec.restore')).toBe(false)
+    expect(page.meta()).toContain('Restore this version')
+  })
 })

@@ -166,6 +166,8 @@ describe('a pi terminal session', () => {
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('web-artifacts-builder'),
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'),
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('slide-authoring'),
+      '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('plan-spec'),
+      '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('to-ticket'),
       '--extension', '/opt/harness/terminal-pi.js', '--session-dir', join(sessionFolder, 'pi')
     ])
     expect(launch.env.PI_CODING_AGENT_DIR).toBe(join(harness.accounts.dir, account.id, 'home', 'pi'))
@@ -221,7 +223,7 @@ describe('a pi terminal session', () => {
 
     const loaded = [
       '--extension', '/shared/extensions/mine.ts', '--extension', join(version, 'plugins/guard.ts'),
-      '--skill', join(version, 'skills'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath(), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('web-artifacts-builder'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('slide-authoring'), '--skill', '/shared/skills/alpha/SKILL.md',
+      '--skill', join(version, 'skills'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath(), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('web-artifacts-builder'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('slide-authoring'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('plan-spec'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('to-ticket'), '--skill', '/shared/skills/alpha/SKILL.md',
       '--prompt-template', '/shared/prompts/p.md',
       '--theme', '/shared/themes/dark.json',
       '--extension', '/opt/harness/terminal-pi.js', '--session-dir', join(root, 'sessions', 'p1', 'term-1', 'pi')

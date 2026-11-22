@@ -1,6 +1,7 @@
 import { runDetails } from '../context/runDetails'
 import { caseMethods } from '../cases/serverMethods'
 import { filesMethods } from '../files/methods'
+import { visualSpecMethods } from '../visualSpec/methods'
 // A host owns the PTY and process supervision; Harness owns the terminal application inside it.
 // This service prepares the isolated account, compiled context, trusted resource selection and
 // socket bridge. The default launch runs our frontend with Pi's persistent SDK runtime.
@@ -1536,6 +1537,11 @@ export class Terminals {
           if (call.startsWith('terminal.refine.')) return refineCall(this.variantContext(live), call, params)
           if (call.startsWith('terminal.components.')) return this.componentsCall(live, call, params)
           if (call.startsWith('terminal.trajectory.')) return this.trajectoryCall(live, call, params)
+          if (call.startsWith('terminal.visualSpec.')) {
+            const method = visualSpecMethods({ env: this.options.env })[call.slice('terminal.'.length)]
+            if (!method) throw invalid(`Unknown Visual Spec method ${call}.`)
+            return method(params)
+          }
           if (call.startsWith('terminal.files.')) {
             const method = filesMethods(() => this.options.env.root)[call.slice('terminal.'.length)]
             if (!method) throw invalid(`Unknown files method ${call}.`)

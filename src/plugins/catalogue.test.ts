@@ -71,7 +71,7 @@ describe('the plugin list', () => {
       ['app-identity', 'application', ['instruction:Identity line:on']],
       ['app-tasks', 'application', ['tool:start_task:on']]
     ])
-    expect(plugins.filter((plugin) => plugin.source === 'builtin').map((plugin) => plugin.id)).toEqual(['annotations', 'artifacts', 'ask-user', 'browser', 'budget-guard', 'capabilities', 'capability-requests', 'connected-apps', 'desktop', 'doctor', 'history', 'hub', 'lessons', 'monitor', 'office-suite', 'openui', 'output-trim', 'plugin-authoring', 'rea', 'session-meta', 'side-questions', 'subagents', 'tui-inspection', 'todo', 'usage', 'variant', 'variant-management', 'web', 'wiki', 'worktrees', 'tldraw'])
+    expect(plugins.filter((plugin) => plugin.source === 'builtin').map((plugin) => plugin.id)).toEqual(['annotations', 'artifacts', 'ask-user', 'browser', 'budget-guard', 'capabilities', 'capability-requests', 'connected-apps', 'desktop', 'doctor', 'history', 'hub', 'lessons', 'monitor', 'office-suite', 'openui', 'output-trim', 'plugin-authoring', 'rea', 'session-meta', 'side-questions', 'subagents', 'tui-inspection', 'todo', 'usage', 'variant', 'variant-management', 'visual-spec', 'web', 'wiki', 'worktrees', 'tldraw'])
     // An application that still describes the web tools is ignored: they are the harness's own now.
     expect(plugins.find((plugin) => plugin.id === 'web')?.source).toBe('builtin')
 
