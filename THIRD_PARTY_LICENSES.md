@@ -4,6 +4,10 @@ Original Xingular Harness code is licensed under Apache-2.0; see LICENSE.
 Adapted source attribution, change descriptions and the Oh My Pi MIT text are retained in NOTICE.md.
 Runtime dependencies are external packages; their installed licenses remain applicable.
 
+## OpenPencil headless engine 0.17.0-xingular.1
+
+Copyright (c) OpenPencil contributors. MIT license. Source: https://github.com/tanntnny/open-pencil (the `xingular` branch of a fork of https://github.com/open-pencil/open-pencil), built into `@xingular/open-pencil-headless`, which this package bundles from `vendor/open-pencil/`. The package carries the licences of what it embeds: CanvasKit (BSD-3-Clause) in `canvaskit/`, harfbuzzjs (MIT) in `LICENSES/harfbuzzjs.txt`, Inter and the other bundled fonts (SIL OFL 1.1) in `core/assets/`, and OpenPencil's own `LICENSE` and `LICENSES/`.
+
 ## PptxGenJS 4.0.1
 
 Copyright (c) 2015-2022 Brent Ely. MIT license; distributed as an external dependency.

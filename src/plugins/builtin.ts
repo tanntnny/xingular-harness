@@ -36,7 +36,7 @@ import { GET_CAPABILITIES } from '../tools/getCapabilities'
 import { RENDER_UI, renderUiTool } from '../tools/openui'
 import { OFFICE_READ, OFFICE_TOOL_NAMES, OFFICE_WRITE_DOCX, OFFICE_WRITE_PPTX, OFFICE_WRITE_XLSX, officeTools } from '../office/tools'
 import { artifactServerMethods } from '../artifacts/serverMethods'
-import { ARTIFACT_COMMENT, ARTIFACT_CREATE, ARTIFACT_IMPORT_WEB, ARTIFACT_LIST, ARTIFACT_READ, ARTIFACT_TOOL_NAMES, ARTIFACT_UPDATE, artifactTools } from '../artifacts/tools'
+import { ARTIFACT_COMMENT, ARTIFACT_CREATE, ARTIFACT_IMPORT_WEB, ARTIFACT_LIST, ARTIFACT_READ, ARTIFACT_TOOL_NAMES, ARTIFACT_UPDATE, artifactTools, DESIGN_IMPORT_HTML, DESIGN_RENDER, DESIGN_RUN } from '../artifacts/tools'
 import { USAGE_SETTINGS } from '../usage/settings'
 import { usageServerMethods } from '../usage/serverMethods'
 import type { PluginDescriptor } from './types'
@@ -197,7 +197,10 @@ export const ARTIFACTS_PLUGIN: PluginDescriptor = {
     { name: ARTIFACT_CREATE, description: 'Create an artifact' },
     { name: ARTIFACT_UPDATE, description: 'Update an artifact' },
     { name: ARTIFACT_IMPORT_WEB, description: 'Import a generated HTML file as a web artifact' },
-    { name: ARTIFACT_COMMENT, description: 'Comment on an artifact' }
+    { name: ARTIFACT_COMMENT, description: 'Comment on an artifact' },
+    { name: DESIGN_RUN, description: 'Run a Figma Plugin API script on a design' },
+    { name: DESIGN_IMPORT_HTML, description: 'Add a screen to a design from HTML' },
+    { name: DESIGN_RENDER, description: 'Render a design as a PNG' }
   ]
 }
 

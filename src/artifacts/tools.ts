@@ -9,8 +9,9 @@ import type { CallerContext } from '../core/caller'
 import type { ActiveRun } from '../sessions/registry'
 import type { ToolSpec } from '../tools/types'
 import { ARTIFACT_READ_PAGE, ARTIFACT_TEXT_MAX, ARTIFACT_TYPE_NAMES, type ArtifactAuthor, type ArtifactFileInput, type ArtifactRecord } from './contracts'
+import { DESIGN_TOOL_NAMES, designTools } from './design/tools'
 import type { ArtifactStore } from './store'
-import { ARTIFACT_TYPES, artifactType, SLIDE_FORMAT } from './types'
+import { ARTIFACT_TYPES, artifactType, DESIGN_TOOLS_HINT, SLIDE_FORMAT } from './types'
 
 export const ARTIFACT_LIST = 'artifact_list'
 export const ARTIFACT_READ = 'artifact_read'
@@ -18,7 +19,8 @@ export const ARTIFACT_CREATE = 'artifact_create'
 export const ARTIFACT_UPDATE = 'artifact_update'
 export const ARTIFACT_COMMENT = 'artifact_comment'
 export const ARTIFACT_IMPORT_WEB = 'artifact_import_web'
-export const ARTIFACT_TOOL_NAMES = [ARTIFACT_LIST, ARTIFACT_READ, ARTIFACT_CREATE, ARTIFACT_UPDATE, ARTIFACT_COMMENT, ARTIFACT_IMPORT_WEB] as const
+export const ARTIFACT_TOOL_NAMES = [ARTIFACT_LIST, ARTIFACT_READ, ARTIFACT_CREATE, ARTIFACT_UPDATE, ARTIFACT_COMMENT, ARTIFACT_IMPORT_WEB, ...DESIGN_TOOL_NAMES] as const
+export { DESIGN_IMPORT_HTML, DESIGN_RENDER, DESIGN_RUN, DESIGN_TOOL_NAMES } from './design/tools'
 
 export interface ArtifactToolsContext {
   store: ArtifactStore
@@ -162,6 +164,7 @@ export function artifactTools(context: ArtifactToolsContext): ToolSpec[] {
       execute: guarded(async (input) => {
         const spec = artifactType(str(input, 'type'))
         const files = Array.isArray(input.files) ? (input.files as ArtifactFileInput[]) : undefined
+        if (spec.type === 'design' && files?.length) throw new Error(`Create a design without files. ${DESIGN_TOOLS_HINT}`)
         let record: ArtifactRecord
         try {
           record = await store.create({ type: spec.type, title: str(input, 'title'), files, author, origin: { sessionId, runId: author.runId ?? null, agentId: context.caller.agentId ?? null, projectId: context.caller.projectId ?? null } })
@@ -197,6 +200,7 @@ export function artifactTools(context: ArtifactToolsContext): ToolSpec[] {
         const title = str(input, 'title')
         if (!changes.length && !title) throw new Error('Give at least one change or a new title.')
         let record = await store.get(id)
+        if (changes.length && record.type === 'design') throw new Error(`A design's files are not edited directly. ${DESIGN_TOOLS_HINT}`)
         if (changes.length) {
           if (record.type === 'slides' && !str(input, 'expected_revision')) throw new Error('Slide changes require expected_revision from artifact_read.')
           const edits = changes.filter((change) => typeof change.old_text === 'string')
@@ -280,6 +284,7 @@ export function artifactTools(context: ArtifactToolsContext): ToolSpec[] {
         }
         return `${done.join(' and ')}.`
       })
-    }
+    },
+    ...designTools({ store, author, sessionId, emit })
   ]
 }

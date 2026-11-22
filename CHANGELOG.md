@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Design artifacts are OpenPencil documents.** A design is now one `design.fig` (Figma-compatible,
+  from the `tanntnny/open-pencil` fork's headless engine, vendored as
+  `vendor/open-pencil/*.tgz` and bundled into the package). The agent changes it with three tools:
+  `design_import_html` lays an HTML screen out at a given window size as a frame of editable layers,
+  `design_run` runs a Figma Plugin API script, and `design_render` returns a PNG of a layer or page.
+  `artifact_create` and `artifact_update` no longer take a design's files. Each engine operation
+  runs in its own process with Node's permission model (reading only the engine's folder), an
+  empty environment, a heap cap and a time limit, and a script cannot load network or process
+  modules. Designs in the earlier `canvas.json` format still open and export; `artifacts.upgrade
+  { id }` (and any design tool) converts one into a new revision, frames through the HTML import,
+  and keeps the earlier revisions. Exports are `fig`, `png`, `svg` and `zip`. Artifact types may
+  now validate, summarise and template asynchronously, and the store makes one change to an
+  artifact at a time.
+
 - **Each preset has its own role, and a person can inspect what a preset tells the model (ADR-0116).** Chat, Code and Workbench now open the Role section with their own line and share one tail about carrying the work out (`presets/prompts/`); each seeds its own c1, c2 and c4. `presets.inspect { preset }` returns the exact system prompt a new session in that preset starts with, split into sections with the owner of each (shared base, preset role, variant, application, plugin), the variant version it is pinned to, its tools and the plugins reaching it. The terminal shows it with `/preset inspect [chat|workbench|code] [prompt]`. `presets.reset { preset }` puts a preset's c1, c2 and c4 back as a new version (`variants.restore` undoes it), and `presets.seed` brings a preset up to the new prompts only when its head is still the untouched seed. The role is in the stable prefix, so a resumed session pays one cache miss after the upgrade.
 
 - **`subagents.activity { parentRunId }`: a host can show the subagent roster.** The projection behind the terminal's live rows and `/subagents` page moved from `terminal/subagentMonitor.ts` to `sessions/subagentActivity.ts` (the terminal module re-exports it unchanged). The new read-only method folds each descendant's saved record and events into a row with its current activity, `n of m` todo counts and cumulative usage, active children first, so a host gets the same roster the terminal draws, live or after a restart.

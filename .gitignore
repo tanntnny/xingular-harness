@@ -7,6 +7,8 @@ outputs/
 external/
 __pycache__/
 *.tgz
+# The vendored design engine is the one tarball kept in the repository.
+!vendor/open-pencil/*.tgz
 
 # Generated scratch from refinement demos, Node compile cache and test runs
 harness-demo-*/

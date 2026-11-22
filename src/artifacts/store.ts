@@ -49,6 +49,11 @@ export interface ArtifactStore {
   remove(id: string): Promise<{ id: string }>
   revisions(id: string): Promise<ArtifactRevision[]>
   restore(id: string, revision: string, author: ArtifactAuthor): Promise<ArtifactRecord>
+  /**
+   * Saves content kept in an earlier format of its type in the current one, as a new revision; the
+   * earlier revisions stay. The record as it is when there is nothing to convert.
+   */
+  upgrade(id: string, author: ArtifactAuthor): Promise<ArtifactRecord>
   /** The whole artifact as plain text, for a terminal or a model. */
   digest(id: string, revision?: string | null): Promise<{ artifact: ArtifactRecord; text: string }>
   export(id: string, format: string, destination?: string | null): Promise<ArtifactExport>
@@ -92,7 +97,22 @@ function revisionId(files: readonly ArtifactFileEntry[]): string {
 }
 
 export class LocalArtifactStore implements ArtifactStore {
+  /** The change each artifact is making; the next waits for it, so a revision is read and written whole. */
+  private readonly changing = new Map<string, Promise<unknown>>()
+
   constructor(private readonly rootOf: () => string, private readonly onChange: (id: string) => void = () => undefined) {}
+
+  /** Runs `change` after the artifact's earlier changes, as validating a revision may wait on its type's engine. */
+  private changeOf<T>(id: string, change: () => Promise<T>): Promise<T> {
+    const previous = this.changing.get(id) ?? Promise.resolve()
+    const next = previous.catch(() => undefined).then(change)
+    const tail = next.catch(() => undefined)
+    this.changing.set(id, tail)
+    void tail.then(() => {
+      if (this.changing.get(id) === tail) this.changing.delete(id)
+    })
+    return next
+  }
 
   private get root(): string {
     return this.rootOf()
@@ -178,7 +198,7 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   /** Validates and writes one revision, then moves the head to it. */
-  private write(record: ArtifactRecord, files: ReadonlyMap<string, { bytes: Buffer; text: boolean }>, author: ArtifactAuthor, message: string | null, sessionId: string | null): ArtifactRecord {
+  private async write(record: ArtifactRecord, files: ReadonlyMap<string, { bytes: Buffer; text: boolean }>, author: ArtifactAuthor, message: string | null, sessionId: string | null): Promise<ArtifactRecord> {
     if (!files.size) throw invalid('An artifact needs at least one file.')
     if (files.size > ARTIFACT_FILES_MAX) throw invalid(`An artifact may hold at most ${ARTIFACT_FILES_MAX} files.`)
     const total = [...files.values()].reduce((sum, file) => sum + file.bytes.length, 0)
@@ -189,7 +209,7 @@ export class LocalArtifactStore implements ArtifactStore {
       text: new Map([...files].filter(([, file]) => file.text).map(([path, file]) => [path, file.bytes.toString('utf8')])),
       assets: new Map([...files].filter(([, file]) => !file.text).map(([path, file]) => [path, file.bytes]))
     }
-    spec.validate(content)
+    await spec.validate(content)
     const entries: ArtifactFileEntry[] = [...files].map(([path, file]) => ({ path, sha256: sha256(file.bytes), bytes: file.bytes.length, text: file.text })).sort((left, right) => left.path.localeCompare(right.path))
     const revision = revisionId(entries)
     const stamp = now()
@@ -211,7 +231,7 @@ export class LocalArtifactStore implements ArtifactStore {
     const parent = existsSync(join(directory, 'revisions', `${record.revision}.json`)) ? record.revision : null
     const manifest: ArtifactRevision = { revision, parent, createdAt: stamp, author, message, files: entries }
     writeJson(join(directory, 'revisions', `${revision}.json`), manifest)
-    const next: ArtifactRecord = { ...record, revision, updatedAt: stamp, bytes: total, preview: previewOf(spec.digest(content)), sessionIds, revisions: 1 }
+    const next: ArtifactRecord = { ...record, revision, updatedAt: stamp, bytes: total, preview: previewOf(await spec.digest(content)), sessionIds, revisions: 1 }
     writeJson(join(directory, 'artifact.json'), next)
     const count = this.prune(record.id, revision)
     if (count !== next.revisions) {
@@ -275,12 +295,12 @@ export class LocalArtifactStore implements ArtifactStore {
     const blank: ArtifactRecord = { version: 1, id, type: input.type, title, createdAt: stamp, updatedAt: stamp, revision: '0'.repeat(64), revisions: 1, bytes: 0, preview: '', origin, sessionIds: [], owner: 'local', sharedWith: [], openComments: 0 }
     const files = new Map<string, { bytes: Buffer; text: boolean }>()
     // A caller that gives some files still gets the template's supporting files (a deck's theme, for example).
-    for (const file of [...spec.template(title), ...(input.files ?? [])]) {
+    for (const file of [...(await spec.template(title)), ...(input.files ?? [])]) {
       const path = cleanPath(file.path)
       files.set(path, bytesOf(file, path))
     }
     try {
-      return this.write(blank, files, input.author, 'Created', origin.sessionId)
+      return await this.write(blank, files, input.author, 'Created', origin.sessionId)
     } catch (error) {
       rmSync(join(this.base(), id), { recursive: true, force: true })
       throw error
@@ -288,6 +308,10 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async commit(id: string, change: ArtifactCommit): Promise<ArtifactRecord> {
+    return this.changeOf(safeId(id), () => this.commitNow(id, change))
+  }
+
+  private async commitNow(id: string, change: ArtifactCommit): Promise<ArtifactRecord> {
     const record = this.record(id)
     if (change.expectedRevision && change.expectedRevision !== record.revision) {
       throw new HarnessError('conflict', 'This artifact changed since it was read. Read it again and reapply the change.')
@@ -306,11 +330,13 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async rename(id: string, title: string): Promise<ArtifactRecord> {
-    const record = this.record(id)
-    const next = { ...record, title: cleanTitle(title), updatedAt: now() }
-    writeJson(join(this.dir(id), 'artifact.json'), next)
-    this.onChange(id)
-    return next
+    return this.changeOf(safeId(id), async () => {
+      const record = this.record(id)
+      const next = { ...record, title: cleanTitle(title), updatedAt: now() }
+      writeJson(join(this.dir(id), 'artifact.json'), next)
+      this.onChange(id)
+      return next
+    })
   }
 
   async duplicate(id: string, author: ArtifactAuthor): Promise<ArtifactRecord> {
@@ -339,6 +365,10 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async restore(id: string, revision: string, author: ArtifactAuthor): Promise<ArtifactRecord> {
+    return this.changeOf(safeId(id), () => this.restoreNow(id, revision, author))
+  }
+
+  private async restoreNow(id: string, revision: string, author: ArtifactAuthor): Promise<ArtifactRecord> {
     const record = this.record(id)
     const manifest = this.manifest(id, revision)
     const files = new Map(manifest.files.map((file) => [file.path, { bytes: this.blob(id, file.sha256), text: file.text }] as const))
@@ -347,7 +377,18 @@ export class LocalArtifactStore implements ArtifactStore {
 
   async digest(id: string, revision?: string | null): Promise<{ artifact: ArtifactRecord; text: string }> {
     const record = this.record(id)
-    return { artifact: record, text: artifactType(record.type).digest(this.content(record, this.manifest(id, revision ?? record.revision))) }
+    return { artifact: record, text: await artifactType(record.type).digest(this.content(record, this.manifest(id, revision ?? record.revision))) }
+  }
+
+  async upgrade(id: string, author: ArtifactAuthor): Promise<ArtifactRecord> {
+    return this.changeOf(safeId(id), async () => {
+      const record = this.record(id)
+      const spec = artifactType(record.type)
+      if (!spec.upgrade) return record
+      const files = await spec.upgrade(this.content(record, this.manifest(id, record.revision)))
+      if (!files) return record
+      return this.commitNow(id, { files, replace: true, expectedRevision: record.revision, author, message: 'Converted to the current format' })
+    })
   }
 
   async export(id: string, format: string, destination?: string | null): Promise<ArtifactExport> {
@@ -391,6 +432,10 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async comment(id: string, input: ArtifactCommentInput): Promise<ArtifactComment> {
+    return this.changeOf(safeId(id), async () => this.commentNow(id, input))
+  }
+
+  private commentNow(id: string, input: ArtifactCommentInput): ArtifactComment {
     const record = this.record(id)
     const text = String(input.text ?? '').trim()
     if (!text) throw invalid('A comment needs text.')
@@ -409,6 +454,10 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async resolveComment(id: string, commentId: string, resolved: boolean): Promise<ArtifactComment> {
+    return this.changeOf(safeId(id), async () => this.resolveCommentNow(id, commentId, resolved))
+  }
+
+  private resolveCommentNow(id: string, commentId: string, resolved: boolean): ArtifactComment {
     const record = this.record(id)
     const comments = this.readComments(id)
     const found = comments.find((comment) => comment.id === commentId)

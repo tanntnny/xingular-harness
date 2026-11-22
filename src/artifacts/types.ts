@@ -3,10 +3,11 @@
 // Adding a type is one entry here plus a host editor.
 import { parseHTML } from 'linkedom'
 
-import { invalid } from '../core/errors'
+import { HarnessError, invalid } from '../core/errors'
 import { buildDocx, buildPptx, buildXlsx, createZipArchive, type DocxSectionInput } from '../office/ooxml'
 import { openUiSpecSchema, renderOpenUiAscii } from '../tools/openui'
 import type { ArtifactFileInput, ArtifactType } from './contracts'
+import { migrateCanvas, newDesign, outlineDesign, renderDesignPNG, renderDesignSVG, type CanvasFile } from './design/engine'
 import { buildSlidePdf, buildSlidePptx } from './slideExport'
 import { missingSlideAssets, renderStructuredDeck, renderStructuredSlide, SLIDE_LAYOUTS, SLIDE_THEMES, structuredDeckSchema, type StructuredDeck } from './slideSpec'
 
@@ -34,11 +35,16 @@ export interface ArtifactTypeSpec {
   main: string
   /** How an agent should write the content, shown by `artifact_create` and on a validation failure. */
   format: string
-  template(title: string): ArtifactFileInput[]
+  template(title: string): ArtifactFileInput[] | Promise<ArtifactFileInput[]>
   /** Throws `invalid_request` when the content cannot be opened by an editor. */
-  validate(content: ArtifactContent): void
+  validate(content: ArtifactContent): void | Promise<void>
   /** The whole artifact as plain text for a terminal reader or a model. */
-  digest(content: ArtifactContent): string
+  digest(content: ArtifactContent): string | Promise<string>
+  /**
+   * Content saved in an earlier format of the type, as the whole content in the current one; null
+   * when it is current. An editor opens only the current format.
+   */
+  upgrade?(content: ArtifactContent): Promise<ArtifactFileInput[] | null>
   exports: readonly ArtifactExportFormat[]
 }
 
@@ -504,25 +510,13 @@ const SHEET: ArtifactTypeSpec = {
 
 // ---- Design ---------------------------------------------------------------------------------
 
-export interface CanvasItem {
-  id: string
-  kind: 'frame' | 'text' | 'note' | 'shape' | 'draw' | 'image'
-  x: number
-  y: number
-  w: number
-  h: number
-  name?: string
-  /** A frame's HTML file, or an image's asset path. */
-  file?: string
-  text?: string
-  style?: Record<string, unknown>
-  /** Points of a freehand stroke, relative to x and y. */
-  points?: number[][]
-}
-export interface CanvasFile {
-  version: 1
-  pages: { id: string; name: string; items: CanvasItem[] }[]
-}
+/** A design's document: OpenPencil's `.fig`, opened and changed only through the design engine. */
+export const DESIGN_FILE = 'design.fig'
+
+export type { CanvasFile, CanvasItem } from './design/engine'
+
+/** Content saved in the earlier format: pages of items, each frame's screen in its own HTML file. */
+const isEarlierDesign = (content: ArtifactContent): boolean => !content.assets.has(DESIGN_FILE) && content.text.has('canvas.json')
 
 function canvasOf(content: ArtifactContent): CanvasFile {
   const canvas = json<CanvasFile>(content, 'canvas.json', 'A design')
@@ -537,28 +531,60 @@ function canvasOf(content: ArtifactContent): CanvasFile {
   return canvas
 }
 
+function earlierDigest(content: ArtifactContent): string {
+  return canvasOf(content).pages.map((page) => `--- ${page.name} ---\n${page.items.map((item) => {
+    const head = `${item.kind} ${item.id}${item.name ? ` "${item.name}"` : ''} at ${Math.round(item.x)},${Math.round(item.y)} ${Math.round(item.w)}×${Math.round(item.h)}`
+    const body = item.kind === 'frame' && item.file ? htmlText(content.text.get(item.file) ?? '').split('\n').slice(0, 12).join(' / ') : (item.text ?? '')
+    return body ? `${head}\n  ${body.replace(/\s+/g, ' ').slice(0, 600)}` : head
+  }).join('\n') || '(empty)'}`).join('\n\n')
+}
+
+/** The design's document, converted in memory when it is saved in the earlier format. */
+async function designDocument(content: ArtifactContent): Promise<Buffer> {
+  const fig = content.assets.get(DESIGN_FILE)
+  if (fig) return fig
+  if (isEarlierDesign(content)) return migrateCanvas(canvasOf(content), content.text, content.assets)
+  throw invalid(`A design needs a ${DESIGN_FILE} file.`)
+}
+
+export const DESIGN_TOOLS_HINT = 'Change it only with design_import_html (an HTML screen becomes a frame of editable layers), design_run (a Figma Plugin API script) and design_render (a PNG to check the result).'
+
 const DESIGN: ArtifactTypeSpec = {
   type: 'design',
   label: 'Design',
-  purpose: 'a design canvas of screens, wireframes and notes laid out side by side',
-  main: 'canvas.json',
-  format: 'canvas.json: { "version": 1, "pages": [{ "id", "name", "items": [{ "id", "kind": "frame"|"text"|"note"|"shape"|"draw"|"image", "x", "y", "w", "h", "name"?, "file"?, "text"? }] }] }. A frame is one screen: its file (frames/<id>.html) is a complete HTML document rendered at w×h. A frame may run its own inline script. Place frames in rows with at least 80px between them and a text item above each group as its heading. A text or note item holds plain text; a shape may carry style { "shape": "ellipse" }; a draw item holds points relative to its x and y.',
-  template: () => [
-    { path: 'canvas.json', text: `${JSON.stringify({ version: 1, pages: [{ id: 'page1', name: 'Page 1', items: [] }] }, null, 2)}\n` }
-  ],
-  validate(content) {
-    canvasOf(content)
+  purpose: 'a design document of screens and components on pages, with layers, auto layout, vectors and styles, edited like Figma',
+  main: DESIGN_FILE,
+  format: `${DESIGN_FILE}: an OpenPencil (Figma-compatible) document, which is binary. Never write it with artifact_create or artifact_update: create the design without files, then ${DESIGN_TOOLS_HINT} Lay screens out side by side on a page, 80px or more apart.`,
+  template: async () => [{ path: DESIGN_FILE, data: (await newDesign()).toString('base64') }],
+  async validate(content) {
+    const fig = content.assets.get(DESIGN_FILE)
+    if (!fig) {
+      // A revision from before the current format, as a restore writes it again.
+      if (isEarlierDesign(content)) return void canvasOf(content)
+      throw invalid(`A design needs a ${DESIGN_FILE} file. ${DESIGN_TOOLS_HINT}`)
+    }
+    try {
+      await outlineDesign(fig)
+    } catch (error) {
+      if (error instanceof HarnessError && error.code !== 'invalid_request') throw error
+      throw invalid(`${DESIGN_FILE} is not a design this editor can open (${error instanceof Error ? error.message : String(error)}). ${DESIGN_TOOLS_HINT}`)
+    }
   },
-  digest(content) {
-    return canvasOf(content).pages.map((page) => `--- ${page.name} ---\n${page.items.map((item) => {
-      const head = `${item.kind} ${item.id}${item.name ? ` "${item.name}"` : ''} at ${Math.round(item.x)},${Math.round(item.y)} ${Math.round(item.w)}×${Math.round(item.h)}`
-      const body = item.kind === 'frame' && item.file ? htmlText(content.text.get(item.file) ?? '').split('\n').slice(0, 12).join(' / ') : (item.text ?? '')
-      return body ? `${head}\n  ${body.replace(/\s+/g, ' ').slice(0, 600)}` : head
-    }).join('\n') || '(empty)'}`).join('\n\n')
+  async digest(content) {
+    const fig = content.assets.get(DESIGN_FILE)
+    if (fig) return (await outlineDesign(fig)).text
+    return earlierDigest(content)
+  },
+  async upgrade(content) {
+    if (!isEarlierDesign(content)) return null
+    const fig = await migrateCanvas(canvasOf(content), content.text, content.assets)
+    return [{ path: DESIGN_FILE, data: fig.toString('base64') }]
   },
   exports: [
-    { id: 'zip', label: 'Zip archive', extension: 'zip', mimeType: 'application/zip', build: zipOf },
-    { id: 'json', label: 'JSON', extension: 'json', mimeType: 'application/json', build: (content) => Buffer.from(content.text.get('canvas.json') ?? '', 'utf8') }
+    { id: 'fig', label: 'Figma document', extension: 'fig', mimeType: 'application/octet-stream', build: designDocument },
+    { id: 'png', label: 'PNG image of the first page', extension: 'png', mimeType: 'image/png', build: async (content) => renderDesignPNG(await designDocument(content), {}, 2) },
+    { id: 'svg', label: 'SVG image of the first page', extension: 'svg', mimeType: 'image/svg+xml', build: async (content) => Buffer.from(await renderDesignSVG(await designDocument(content)), 'utf8') },
+    { id: 'zip', label: 'Zip archive', extension: 'zip', mimeType: 'application/zip', build: zipOf }
   ]
 }
 

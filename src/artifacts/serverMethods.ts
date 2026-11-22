@@ -61,6 +61,7 @@ export function artifactMethods(store: () => ArtifactStore): Record<string, Hand
     'artifacts.remove': (params: Params) => store().remove(text(params, 'id')),
     'artifacts.revisions': (params: Params) => store().revisions(text(params, 'id')),
     'artifacts.restore': (params: Params) => store().restore(text(params, 'id'), text(params, 'revision'), PERSON),
+    'artifacts.upgrade': (params: Params) => store().upgrade(text(params, 'id'), PERSON),
     'artifacts.export': (params: Params) => store().export(text(params, 'id'), text(params, 'format'), optional(params, 'destination')),
     'artifacts.comments.list': (params: Params) => store().comments(text(params, 'id')),
     'artifacts.comments.add': (params: Params) => store().comment(text(params, 'id'), {
