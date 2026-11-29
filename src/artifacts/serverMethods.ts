@@ -6,6 +6,7 @@ import { artifactAnchorSchema, type ArtifactAuthor, type ArtifactFileInput } fro
 import type { ArtifactStore } from './store'
 import { ARTIFACT_TYPES, artifactType, slideDiscovery } from './types'
 import { previewSlideConversion } from './slideConversion'
+import { artifactShareMethods } from './share/methods'
 
 const PERSON: ArtifactAuthor = { kind: 'person' }
 
@@ -23,7 +24,7 @@ const strings = (value: unknown): string[] | undefined => (Array.isArray(value) 
 
 /** The artifact methods a host calls; the terminal reaches the same store through its own commands. */
 export function artifactServerMethods(harness: Harness): Record<string, Handler> {
-  return artifactMethods(() => harness.artifacts)
+  return { ...artifactMethods(() => harness.artifacts), ...artifactShareMethods(() => harness.artifactSharing) }
 }
 
 export function artifactMethods(store: () => ArtifactStore): Record<string, Handler> {

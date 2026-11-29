@@ -53,6 +53,24 @@ export const caseRunSchema = z.object({
 })
 export type CaseRun = z.infer<typeof caseRunSchema>
 
+const checkName = z.string().trim().min(1).max(120)
+const checkText = z.string().trim().min(1).max(4_000)
+export const caseChecksSchema = z.array(z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('command'), name: checkName, command: checkText }),
+  z.object({ kind: z.literal('file'), name: checkName, path: checkText, pattern: checkText.optional() }),
+  z.object({ kind: z.literal('rubric'), name: checkName, question: checkText })
+])).max(30)
+export type CaseCheck = z.infer<typeof caseChecksSchema>[number]
+
+export const caseRevisionSchema = z.object({
+  caseId: z.string(), version: z.number().int().positive(), createdAt: z.string(), checks: caseChecksSchema,
+  replay: z.object({
+    runId: z.string(), request: z.string(), attachmentCount: z.number().int().nonnegative(),
+    snapshot: z.object({ kind: z.literal('git-snapshot'), repo: z.string(), commit: z.string().regex(/^[0-9a-f]{40,64}$/), omitted: z.number().int().nonnegative().optional() }).nullable()
+  }).nullable()
+})
+export type CaseRevision = z.infer<typeof caseRevisionSchema>
+
 export const caseRecordSchema = z.object({
   version: z.literal(1),
   id: z.string(),

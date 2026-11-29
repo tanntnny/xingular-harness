@@ -25,6 +25,8 @@ export interface PresetSpec {
   defaultPlugins: readonly string[]
   /** Default execution mode when starting a new turn in this preset. */
   defaultExecutionMode: ExecutionMode
+  /** The name of the space's default agent (specs/spaces). */
+  defaultAgent: string
 }
 
 export const DEFAULT_TUI_PRESET: PresetId = 'code'
@@ -34,32 +36,36 @@ export const PRESETS: Readonly<Record<PresetId, PresetSpec>> = {
   chat: {
     id: 'chat',
     label: 'Chat',
-    description: 'Everyday reasoning, research, synthesis, and interactive generative UI (OpenUI cards, charts, tables, and forms).',
+    description: 'Everyday reasoning, research, synthesis, and generative UI: interactive cards, charts, tables, forms and custom visuals.',
     defaultVariantScope: 'chat',
     storageKind: 'vault',
     hasArtifactsSurface: true,
     defaultPlugins: ['web', 'history', 'wiki', 'skills', 'office-suite', 'openui'],
-    defaultExecutionMode: 'normal'
+    defaultExecutionMode: 'normal',
+    defaultAgent: 'Chat'
   },
   workbench: {
     id: 'workbench',
-    label: 'Workbench',
-    description: 'Review runs, versions and refinements, and improve how the assistant behaves.',
+    label: 'Bench',
+    description: 'Inspect, edit, version and experiment on every agent, with the Meta Agent.',
     defaultVariantScope: 'workbench',
     storageKind: 'local',
     hasArtifactsSurface: false,
-    defaultPlugins: ['web', 'history', 'wiki', 'skills', 'subagents', 'doctor'],
-    defaultExecutionMode: 'normal'
+    defaultPlugins: ['web', 'history', 'wiki', 'skills', 'subagents', 'doctor', 'variant-management'],
+    defaultExecutionMode: 'normal',
+    defaultAgent: 'Meta Agent'
   },
   office: {
     id: 'office',
     label: 'Office',
     description: 'Document, spreadsheet, and presentation studio (.docx, .xlsx, .pptx, PDF, and structured reports).',
-    defaultVariantScope: 'office',
+    // Chat absorbed Office: its turns run on Chat's agent (spaces-03).
+    defaultVariantScope: 'chat',
     storageKind: 'vault',
     hasArtifactsSurface: true,
-    defaultPlugins: ['web', 'history', 'wiki', 'skills', 'office-suite', 'openui'],
-    defaultExecutionMode: 'normal'
+    defaultPlugins: ['web', 'history', 'wiki', 'skills', 'office-suite'],
+    defaultExecutionMode: 'normal',
+    defaultAgent: 'Chat'
   },
   code: {
     id: 'code',
@@ -69,7 +75,8 @@ export const PRESETS: Readonly<Record<PresetId, PresetSpec>> = {
     storageKind: 'local',
     hasArtifactsSurface: false,
     defaultPlugins: ['web', 'history', 'wiki', 'skills', 'subagents', 'worktrees', 'doctor'],
-    defaultExecutionMode: 'normal'
+    defaultExecutionMode: 'normal',
+    defaultAgent: 'Code'
   }
 }
 

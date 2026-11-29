@@ -60,7 +60,7 @@ describe('a whole reply, with a scripted model', () => {
   const status = (of: (id: string) => RunEvent[], id: string) =>
     of(id).filter((event) => event.type === 'completed' || event.type === 'failed' || (event.type === 'status.changed' && (event.payload as { status: string }).status === 'interrupted')).at(-1)
 
-  it('lets a reply that ends with open todo items settle completed, with no nudge', async () => {
+  it('lets a reply that ends with open todo items settle completed, with no nudge, and records what it left (ADR-0119)', async () => {
     const { root, model, start, until, of } = await setup()
     model.script([
       model.calls(['todo_write', { items: [{ text: 'Port the auth route', status: 'in_progress' }, { text: 'Port the courses route', status: 'pending' }] } as never]),
@@ -71,9 +71,11 @@ describe('a whole reply, with a scripted model', () => {
     expect(model.requests()).toBe(2)
     expect(model.lastUserTexts().some((text) => text.includes('Harness stop gate'))).toBe(false)
     expect(status(of, id)?.type).toBe('completed')
-    expect(of(id).some((event) => event.type === 'checkpoint')).toBe(false)
+    // Nothing went back to the model; the record and the person learn what is left.
+    expect(of(id).find((event) => event.type === 'checkpoint')?.payload).toMatchObject({ reason: 'open_todos', open: 2, next: 'Port the auth route' })
+    expect(of(id).filter((event) => event.type === 'extension.notice').map((event) => (event.payload as { text: string }).text)).toEqual(['2 todo items left open · next: Port the auth route. Send "continue" to resume.'])
     const { loadRun } = await import('./runStore')
-    expect(loadRun(root, id)).toMatchObject({ status: 'completed', terminalReason: null })
+    expect(loadRun(root, id)).toMatchObject({ status: 'completed', terminalReason: null, openTodos: 2 })
   })
 
   // ADR-0072: a /goal through real Pi. One scripted model answers both the agent and the claim check;

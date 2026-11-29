@@ -17,6 +17,8 @@ import type { DoctorCheck, DoctorContext } from '../doctor/types'
 import type { BrokerSession, BrokeredTools } from '../mcp/service'
 import type { RefineHost } from '../refine/host'
 import type { PersonalShellBackend } from '../personalShell/contracts'
+import type { RemoteBrowser } from '../browser/extension/session'
+import type { WorldContext } from '../world/world'
 import type { RunEvent } from '../sessions/contracts'
 import type { ToolPolicy } from '../sessions/policy'
 import { findRun } from '../sessions/runStore'
@@ -36,6 +38,8 @@ export interface HostRegistration {
   broker?: { names: string[]; note?: string } | false
   refine?: boolean
   personalShell?: boolean
+  /** It has a browser of its own and answers `browser.operation`: its sessions' browser tools drive it instead of an isolated one. */
+  browser?: boolean
 }
 
 interface Host {
@@ -110,6 +114,28 @@ export class HostHub {
       const shell = this.shellFor(id)
       await remotePersonalShell(shell.peer).close(shell.id)
       this.shells.delete(id)
+    },
+    // The caller's host's shells, under the identifiers this hub gave them. A shell the hub forgot
+    // when its connection dropped is adopted again under a new identifier, so it can still be closed.
+    list: async () => {
+      const host = this.shellHost()
+      if (!host) return []
+      // A host from before listing existed has no such call; it lists none.
+      const reported = await remotePersonalShell(host.peer).list!().catch(() => [])
+      if (this.shellHost() !== host || !Array.isArray(reported)) return []
+      const known = new Map<string, string>()
+      for (const [id, shell] of this.shells) if (shell.peer === host.peer) known.set(shell.id, id)
+      const present = new Set(reported.map(entry => entry?.id))
+      for (const [hostId, id] of known) if (!present.has(hostId)) this.shells.delete(id)
+      return reported.flatMap(entry => {
+        if (typeof entry?.id !== 'string' || !entry.id || entry.id.length > 256) return []
+        let id = known.get(entry.id)
+        if (!id) {
+          id = randomUUID()
+          this.shells.set(id, { peer: host.peer, id: entry.id })
+        }
+        return [{ ...entry, id }]
+      })
     }
   }
 
@@ -132,6 +158,28 @@ export class HostHub {
       if (shell.peer !== peer) continue
       this.shells.delete(id)
       if (close) void remotePersonalShell(peer).close(shell.id).catch(() => undefined)
+    }
+  }
+
+  /**
+   * The browser of the host that owns this run's session, which answers the same named operations as the Brave extension, or
+   * null when that host has none (or no host owns the session: a terminal's). A host that is away fails the call, never answers empty.
+   */
+  readonly browser = (context: WorldContext): RemoteBrowser | null => {
+    const owner = this.ownerOf(context.run?.sessionId ?? context.sessionKey, context.run?.runId)
+    const host = owner ? this.hosts.get(owner) : undefined
+    if (!host?.registration.browser) return null
+    const caller = { sessionKey: context.sessionKey, agentId: context.caller.agentId ?? null }
+    return {
+      request: async (operation) => {
+        const current = this.hosts.get(host.name)
+        if (!current?.registration.browser) return { ok: false, error: `The host ${host.name} that owns this browser is not connected; nothing was done.` }
+        try {
+          return { ok: true, value: await current.peer.callHost('browser.operation', { caller, operation }, 120_000) }
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+      }
     }
   }
 

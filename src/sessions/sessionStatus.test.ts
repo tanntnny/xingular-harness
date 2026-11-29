@@ -59,9 +59,10 @@ test('lists a status per history, with live and resumable', () => {
   saveRun(root, run('busy-1', 'native-busy', 'running', '2026-10-02T10:00:00.000Z'))
   saveRun(root, run('stale-1', 'native-stale', 'running', '2026-10-02T10:00:00.000Z'))
   saveRun(root, run('done-1', 'native-done', 'completed', '2026-10-02T10:00:00.000Z'))
+  saveRun(root, run('open-1', 'native-open', 'completed', '2026-10-02T10:00:00.000Z', { openTodos: 2 }))
   const entries = sessionStatuses({
     root,
-    nativeSessionIds: ['native-paused', 'native-busy', 'native-stale', 'native-done', 'native-new'],
+    nativeSessionIds: ['native-paused', 'native-busy', 'native-stale', 'native-done', 'native-new', 'native-open'],
     live: [live('native-busy', 'busy-1'), live('native-stale', null)]
   })
   const byId = Object.fromEntries(entries.map((entry) => [entry.nativeSessionId, entry]))
@@ -70,6 +71,9 @@ test('lists a status per history, with live and resumable', () => {
   // A record that still says running, while the live session is idle, does not read as working.
   expect(byId['native-stale']).toMatchObject({ status: 'idle', live: true, activeRunId: null })
   expect(byId['native-done']).toMatchObject({ status: 'idle', resumable: false })
+  expect(byId['native-done']).not.toHaveProperty('openTodos')
+  // A completed reply that left todo items open says how many (PROP-0053).
+  expect(byId['native-open']).toMatchObject({ status: 'idle', openTodos: 2 })
   expect(byId['native-new']).toMatchObject({ status: 'idle', lastRunId: null, sessionId: null })
-  expect(entries.map((entry) => entry.nativeSessionId)).toEqual(['native-paused', 'native-busy', 'native-stale', 'native-done', 'native-new'])
+  expect(entries.map((entry) => entry.nativeSessionId)).toEqual(['native-paused', 'native-busy', 'native-stale', 'native-done', 'native-new', 'native-open'])
 })

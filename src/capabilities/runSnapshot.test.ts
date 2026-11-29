@@ -31,6 +31,15 @@ describe('a pinned capability set', () => {
     expect(loadRun(root, 'open')?.unfiltered).toBe(true)
   })
 
+  it('pins the Variation version without rewriting an older snapshot', () => {
+    const root = mkdtempSync(join(tmpdir(), 'freeze-build-'))
+    freezeRun(root, 'current', {}, set([]), 'build-a')
+    expect(loadRun(root, 'current')?.variantVersion).toBe('build-a')
+    expect(() => freezeRun(root, 'current', {}, set([]), 'build-b')).toThrow(/different frozen/)
+    freezeRun(root, 'legacy', {}, set([]))
+    expect(freezeRun(root, 'legacy', {}, set([]), 'build-a').variantVersion).toBeUndefined()
+  })
+
   it('reads a record from before the marker as it behaved then', () => {
     const root = mkdtempSync(join(tmpdir(), 'freeze-legacy-'))
     const write = (id: string, contributions: string[]) => {

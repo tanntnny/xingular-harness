@@ -15,6 +15,8 @@ import type { DesktopBinaryResult } from './binary'
 import { approveApp, readDesktopConfig, setAlwaysAllow } from './config'
 import { DESKTOP_TOOLS } from './contracts'
 import { runDesktop, type Envelope, type RunOptions } from './runner'
+import type { PresenceKind } from '../presence/contracts'
+import { PRESENCE_BLUE } from '../presence/palette'
 
 const MAX_SNAPSHOTS = 20
 const MAX_TEXT = 40_000
@@ -42,6 +44,8 @@ interface Snapshot {
 export class DesktopSession {
   readonly snapshots = new Map<string, Snapshot>()
   readonly allowedOnce = new Set<string>()
+  /** Whether the program's cursor overlay was last switched on or off from here; null until it was. */
+  overlay: boolean | null = null
   private readonly controllers = new Map<string, AbortController>()
 
   /** One signal per run, aborted when the run is interrupted; handlers are never removed, so register once. */
@@ -222,6 +226,35 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
     return result.ok ? untrusted(`${what}\nTake desktop_snapshot to see the app now.`) : failureText(result.error!)
   }
 
+  /**
+   * The program draws the agent's cursor itself: a click-through window with the cursor, a ripple,
+   * an outline on the element and a caret after typing, in the presence blue. It never moves the
+   * real pointer or takes focus. Switched to match the person's setting before an action.
+   */
+  const syncOverlay = async (wanted: boolean): Promise<void> => {
+    if (session.overlay === wanted) return
+    session.overlay = wanted
+    const args = wanted ? ['cursor-overlay', 'enable', '--accent', PRESENCE_BLUE[500], '--fill', PRESENCE_BLUE[600], '--rim', PRESENCE_BLUE[900]] : ['cursor-overlay', 'disable']
+    await exec(args, { timeoutMs: 5_000 }).catch(() => undefined)
+  }
+
+  /** Runs one action and says what it does, for the person watching: its kind, its element and that element's frame. */
+  const acting = async (kind: PresenceKind, found: { element: Element; snapshot: Snapshot } | { app: DesktopApp }, ref: string, args: readonly string[], extra: { stdin?: string; timeoutMs?: number }, what: string): Promise<string> => {
+    const sink = context.presence
+    if (!sink) return done(await exec(args, extra), what)
+    const label = 'element' in found ? `${found.element.role} “${found.element.name || ref}”` : ref
+    const where = 'element' in found ? found.snapshot.appName : found.app.name
+    await syncOverlay(sink.enabled('desktop'))
+    const end = sink.begin({ sessionId: context.sessionKey, runId: context.run?.runId ?? null, surface: 'desktop', kind, label, where })
+    let result: Envelope | string | null = null
+    try {
+      result = await exec(args, extra)
+      return done(result, what)
+    } finally {
+      end(result !== null && typeof result !== 'string' && result.ok)
+    }
+  }
+
   const handlers: Record<string, (input: Record<string, unknown>) => Promise<string | ToolResult>> = {
     desktop_apps: async () => {
       const apps = await runningApps()
@@ -308,7 +341,7 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
       if (typeof found === 'string') return found
       const refusal = await confirm('desktop_click', found, ref, '')
       if (refusal) return refusal
-      return done(await exec(['click', ref]), `Clicked ${found.element.role} “${found.element.name || ref}” in ${found.snapshot.appName}.`)
+      return acting('click', found, ref, ['click', ref], {}, `Clicked ${found.element.role} “${found.element.name || ref}” in ${found.snapshot.appName}.`)
     },
     desktop_type: async (input) => {
       const ref = String(input.ref ?? '')
@@ -318,7 +351,7 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
       if (secret(found.element)) return `${found.element.name || 'This field'} holds something the person types themselves. Ask them to, then carry on.`
       const refusal = await confirm('desktop_type', found, ref, '')
       if (refusal) return refusal
-      return done(await exec(['type', ref, '--stdin'], { stdin: text, timeoutMs: 30_000 }), `Typed ${redactTyped(text)} into ${found.element.role} “${found.element.name || ref}” in ${found.snapshot.appName}.`)
+      return acting('type', found, ref, ['type', ref, '--stdin'], { stdin: text, timeoutMs: 30_000 }, `Typed ${redactTyped(text)} into ${found.element.role} “${found.element.name || ref}” in ${found.snapshot.appName}.`)
     },
     desktop_set_value: async (input) => {
       const ref = String(input.ref ?? '')
@@ -328,7 +361,7 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
       if (secret(found.element)) return `${found.element.name || 'This field'} holds something the person types themselves. Ask them to, then carry on.`
       const refusal = await confirm('desktop_set_value', found, ref, '')
       if (refusal) return refusal
-      return done(await exec(['set-value', ref, '--stdin'], { stdin: value, timeoutMs: 30_000 }), `Set ${found.element.role} “${found.element.name || ref}” in ${found.snapshot.appName} (${redactTyped(value)}).`)
+      return acting('type', found, ref, ['set-value', ref, '--stdin'], { stdin: value, timeoutMs: 30_000 }, `Set ${found.element.role} “${found.element.name || ref}” in ${found.snapshot.appName} (${redactTyped(value)}).`)
     },
     desktop_select: async (input) => {
       const ref = String(input.ref ?? '')
@@ -337,7 +370,7 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
       if (typeof found === 'string') return found
       const refusal = await confirm('desktop_select', found, ref, option)
       if (refusal) return refusal
-      return done(await exec(['select', ref, option]), `Chose “${option}” in ${found.element.role} “${found.element.name || ref}” of ${found.snapshot.appName}.`)
+      return acting('select', found, ref, ['select', ref, option], {}, `Chose “${option}” in ${found.element.role} “${found.element.name || ref}” of ${found.snapshot.appName}.`)
     },
     desktop_toggle: async (input) => {
       const ref = String(input.ref ?? '')
@@ -345,7 +378,7 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
       if (typeof found === 'string') return found
       const refusal = await confirm('desktop_toggle', found, ref, '')
       if (refusal) return refusal
-      return done(await exec(['toggle', ref]), `Toggled ${found.element.role} “${found.element.name || ref}” in ${found.snapshot.appName}.`)
+      return acting('toggle', found, ref, ['toggle', ref], {}, `Toggled ${found.element.role} “${found.element.name || ref}” in ${found.snapshot.appName}.`)
     },
     desktop_scroll: async (input) => {
       const ref = String(input.ref ?? '')
@@ -353,7 +386,7 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
       if (typeof found === 'string') return found
       const direction = ['up', 'down', 'left', 'right'].includes(String(input.direction)) ? String(input.direction) : 'down'
       const amount = typeof input.amount === 'number' ? Math.min(20, Math.max(1, Math.trunc(input.amount))) : 3
-      return done(await exec(['scroll', ref, '--direction', direction, '--amount', String(amount)]), `Scrolled ${direction} in ${found.snapshot.appName}.`)
+      return acting('scroll', found, ref, ['scroll', ref, '--direction', direction, '--amount', String(amount)], {}, `Scrolled ${direction} in ${found.snapshot.appName}.`)
     },
     desktop_press: async (input) => {
       const keys = oneLine(input.keys, 40)
@@ -364,7 +397,7 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
         const refusal = await askForAction({ run: context.run!, tool: 'desktop_press', target: `the ${keys} key in ${found.app.name}`, args: { app: found.app.bundleId, keys }, reason: 'submit what is focused' })
         if (refusal) return refusal
       }
-      return done(await exec(['press', keys, '--app', found.app.bundleId]), `Pressed ${keys} in ${found.app.name}.`)
+      return acting('press', found, keys, ['press', keys, '--app', found.app.bundleId], {}, `Pressed ${keys} in ${found.app.name}.`)
     }
   }
 
@@ -377,3 +410,4 @@ export function desktopTools(context: WorldContext, env: DesktopEnv, session: De
     execute: (input) => guarded(tool.name, () => handlers[tool.name](input))
   }))
 }
+

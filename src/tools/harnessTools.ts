@@ -11,7 +11,7 @@ export function harnessTools(env: DispatchEnv, context: CallerContext, options: 
     label: tool.label,
     description: describeTool(tool, env.productName),
     parameters: (Type) => Type.Unsafe(tool.parameters),
-    readOnly: tool.name !== 'wiki_write' && tool.name !== 'plugin_propose' && tool.name !== CASE_SAVE,
+    readOnly: tool.name !== 'wiki_write' && tool.name !== 'plugin_propose' && tool.name !== 'request_skill' && tool.name !== CASE_SAVE,
     execute: async (input) => {
       try {
         return dispatch(env, context, tool.call, input, { variantDir: options.variantDir, builtinContributions: options.builtinContributions, skillPaths: options.skillPaths }) || 'Nothing found.'

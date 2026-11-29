@@ -26,7 +26,7 @@ The Harness must remain application-agnostic. Hosts extend it through seven poin
 
 ## Important invariants
 
-- `docs/architecture/` is the binding specification. Read the relevant pages before changing code; propose changes that alter contracts, invariants, extension points, boundaries, or storage layout.
+- The documentation-governance style (architecture spec, ADR/PROP records) was removed on 2026-11-17; a spec-driven workflow will replace it. Describe behaviour in tests and `CHANGELOG.md`.
 - Keep application concepts out of the Harness. Do not create an App-only capability: build it here with server and terminal surfaces first.
 - `src/prompt/compile.ts` is the prompt compiler. Variants, prompt compilation, and Wiki operations remain synchronous.
 - The Harness is the only plugin loader, code trust is explicit, and the tool gate is the last extension in the call path.

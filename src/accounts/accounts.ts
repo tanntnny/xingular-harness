@@ -102,6 +102,9 @@ function preferCredential(candidate: Credential, stored: Credential | undefined)
 /** How long a terminal may hold a provider's credential lock; shorter than another waiter's lock timeout. */
 export const CREDENTIAL_LEASE_MS = 20_000
 
+/** How long a catalogue refresh may take before the account's cached models are used. */
+export const CATALOG_REFRESH_TIMEOUT_MS = 12_000
+
 function validProvider(provider: string): string {
   if (provider && provider.length <= 64 && /^[A-Za-z0-9._-]+$/.test(provider)) return provider
   throw invalid('Invalid provider name.')
@@ -373,6 +376,30 @@ export class Accounts {
     const account = accountId ? this.find(accountId) : store.defaultAccount(this.dir)
     if (!account) return []
     const available = await (await this.runtime(account)).getAvailable()
+    return available.map(modelOption)
+  }
+
+  /**
+   * The account's models after fetching the newest provider catalogues (Pi's pi.dev overlay), so a
+   * model released after the installed Pi still appears. The fetch is best effort and bounded: a slow
+   * or unreachable catalogue returns the models the account already had, and the overlay is cached
+   * for the next offline read.
+   */
+  async refreshModels(accountId?: string | null, timeoutMs = CATALOG_REFRESH_TIMEOUT_MS): Promise<ModelOption[]> {
+    const account = accountId ? this.find(accountId) : store.defaultAccount(this.dir)
+    if (!account) return []
+    const runtime = await this.runtime(account)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    timer.unref?.()
+    try {
+      await runtime.refresh({ allowNetwork: true, signal: controller.signal })
+    } catch {
+      // Offline or a provider that failed: the cached catalogue is what the person gets.
+    } finally {
+      clearTimeout(timer)
+    }
+    const available = await runtime.getAvailable()
     return available.map(modelOption)
   }
 

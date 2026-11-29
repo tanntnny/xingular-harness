@@ -11,6 +11,9 @@ import type { WorldContext } from '../world/world'
 import { htmlToMarkdown } from '../web/markdown'
 import { PAGE_CHARS } from '../web/tools'
 import type { Download } from './session'
+import type { ToolAttachmentRef } from '../sessions/contracts'
+import type { PresenceKind } from '../presence/contracts'
+import { presenceTargetLabel, presenceWhere } from '../presence/presence'
 
 export { BROWSER_TOOL_NAMES, SNAPSHOT_LINES, SNAPSHOT_CHARS } from './contracts'
 import { SNAPSHOT_LINES, SNAPSHOT_CHARS } from './contracts'
@@ -53,6 +56,11 @@ export interface BrowserToolPage {
   keyboard: { press(key: string): Promise<void> }
   mouse: { wheel(x: number, y: number): Promise<void> }
   waitForTimeout(ms: number): Promise<void>
+  /**
+   * A small image of the page that the host stored for the run's record (the App shows it in the transcript), or null when it
+   * keeps none. It names the image only: the bytes never enter the run events, and the model is never given them.
+   */
+  preview?(): Promise<ToolAttachmentRef | null>
   getByText(text: string): { first(): { waitFor(options: { timeout: number }): Promise<void> } }
 }
 
@@ -64,8 +72,23 @@ export interface BrowserToolTab {
   refsGeneration: number
 }
 
+/**
+ * How a backend that draws in the page itself shows the agent at work. The isolated browser has one;
+ * the Brave extension and a host's browser draw their overlay as part of each operation instead.
+ */
+export interface BrowserPagePresence {
+  /** Glides the agent cursor to the element and outlines it; resolves when it has arrived. Never throws. */
+  point(tab: BrowserToolTab, locator: BrowserToolLocator, kind: PresenceKind, label: string): Promise<void>
+  /** A page opened in the tab: the navigation sweep. Never throws. */
+  navigated(tab: BrowserToolTab): Promise<void>
+  /** Runs `work` with the overlay hidden, so a picture for the model never shows it. */
+  hidden<T>(tab: BrowserToolTab, work: () => Promise<T>): Promise<T>
+}
+
 export interface BrowserToolSession {
   run<T>(work: () => Promise<T>): Promise<T>
+  /** In-page presence, when this backend draws it from here. */
+  readonly presence?: BrowserPagePresence | null
   tab(id?: string | null): Promise<BrowserToolTab>
   open(): Promise<BrowserToolTab>
   select(id: string): BrowserToolTab | Promise<BrowserToolTab>
@@ -126,9 +149,31 @@ export function browserTools(context: WorldContext, session: () => BrowserToolSe
         return isTimeout(error) ? `${name} timed out. ${UNKNOWN}` : `${name} failed: ${message(error)}`
       }
     })
-  const done = async (tab: BrowserToolTab, what: string): Promise<string> => {
+  /** The result of an action that changed the page, with the host's stored image of it when there is one. */
+  const withPreview = async (tab: BrowserToolTab, result: string): Promise<string | ToolResult> => {
+    const preview = await tab.page.preview?.().catch(() => null)
+    return preview ? { text: result, attachments: [preview] } : result
+  }
+  /** Says what the agent does in the tab while `work` runs, for the person watching. */
+  const shown = async <T>(tab: BrowserToolTab, kind: PresenceKind, label: string, work: () => Promise<T>): Promise<T> => {
+    const end = context.presence?.begin({ sessionId: context.sessionKey, runId: context.run?.runId ?? null, surface: 'browser', kind, label, where: presenceWhere(tab.page.url()) })
+    let ok = false
+    try {
+      const result = await work()
+      ok = true
+      return result
+    } finally {
+      end?.(ok)
+    }
+  }
+  /** Points the in-page overlay at the element first, when this backend draws it from here and the person wants it. */
+  const point = async (tab: BrowserToolTab, locator: BrowserToolLocator, kind: PresenceKind, line: string): Promise<void> => {
+    const presence = session().presence
+    if (presence && context.presence?.enabled('browser')) await presence.point(tab, locator, kind, presenceTargetLabel(line))
+  }
+  const done = async (tab: BrowserToolTab, what: string): Promise<string | ToolResult> => {
     const downloads = session().downloads.filter((download) => download.tab === tab.id).splice(0).map((download) => download.path)
-    return untrusted(`${what}\n${await where(tab)}${downloads.length ? `\nDownloaded: ${downloads.join(', ')}` : ''}\nTake browser_snapshot to see the page now.`)
+    return withPreview(tab, untrusted(`${what}\n${await where(tab)}${downloads.length ? `\nDownloaded: ${downloads.join(', ')}` : ''}\nTake browser_snapshot to see the page now.`))
   }
 
   return [
@@ -137,19 +182,26 @@ export function browserTools(context: WorldContext, session: () => BrowserToolSe
       execute: (input) => act('browser_navigate', async () => {
         const tab = await session().tab(text(input.tab) || null)
         const action = text(input.action) || 'open'
-        if (action === 'back') await tab.page.goBack({ waitUntil: 'domcontentloaded' })
-        else if (action === 'forward') await tab.page.goForward({ waitUntil: 'domcontentloaded' })
-        else if (action === 'reload') await tab.page.reload({ waitUntil: 'domcontentloaded' })
-        else {
-          const url = text(input.url).trim()
+        const url = text(input.url).trim()
+        if (action !== 'back' && action !== 'forward' && action !== 'reload') {
           if (!url) return 'Give the address to open.'
           const refusal = await session().network.refusal(url)
           if (refusal) return refusal
-          const response = await tab.page.goto(url, { waitUntil: 'domcontentloaded' })
-          if (response && response.status() >= 400) return untrusted(`The page answered with status ${response.status()}.\n${await where(tab)}`)
         }
+        const failed = await shown(tab, 'navigate', action === 'open' ? presenceWhere(url) : action, async () => {
+          if (action === 'back') await tab.page.goBack({ waitUntil: 'domcontentloaded' })
+          else if (action === 'forward') await tab.page.goForward({ waitUntil: 'domcontentloaded' })
+          else if (action === 'reload') await tab.page.reload({ waitUntil: 'domcontentloaded' })
+          else {
+            const response = await tab.page.goto(url, { waitUntil: 'domcontentloaded' })
+            if (response && response.status() >= 400) return untrusted(`The page answered with status ${response.status()}.\n${await where(tab)}`)
+          }
+          if (context.presence?.enabled('browser')) await session().presence?.navigated(tab)
+          return null
+        })
+        if (failed) return failed
         const note = session().profileNote
-        return untrusted(`${await where(tab)}${note ? `\n${note}` : ''}\nTake browser_snapshot to see what is on it, or browser_read for its text.`)
+        return withPreview(tab, untrusted(`${await where(tab)}${note ? `\n${note}` : ''}\nTake browser_snapshot to see what is on it, or browser_read for its text.`))
       })
     },
     {
@@ -188,7 +240,12 @@ export function browserTools(context: WorldContext, session: () => BrowserToolSe
       execute: (input) => act('browser_screenshot', async () => {
         const tab = await session().tab(text(input.tab) || null)
         const ref = text(input.ref)
-        const shot = ref ? await element(tab, ref).locator.screenshot({ type: 'jpeg', quality: 70 }) : await tab.page.screenshot({ type: 'jpeg', quality: 70 })
+        const take = (): Promise<Buffer> => ref ? element(tab, ref).locator.screenshot({ type: 'jpeg', quality: 70 }) : tab.page.screenshot({ type: 'jpeg', quality: 70 })
+        const presence = session().presence
+        const shot = presence ? await presence.hidden(tab, take) : await take()
+        // A tab that is not painted (a hidden pane, a minimised window) captures nothing. An empty
+        // image would be rejected by the provider on this request and every later one.
+        if (!shot.length) throw new Error('The page could not be captured: the tab is not on screen. Use browser_snapshot or browser_read to see it.')
         return { text: untrusted(`Screenshot of ${ref ? `element ${ref} in ` : ''}${await where(tab)}`), image: { data: shot.toString('base64'), mimeType: 'image/jpeg' } }
       })
     },
@@ -200,9 +257,12 @@ export function browserTools(context: WorldContext, session: () => BrowserToolSe
         const refusal = await approve(context, 'browser_click', tab, line, input)
         if (refusal) return refusal
         const button = input.button === 'right' || input.button === 'middle' ? input.button : 'left'
-        if (input.double === true) await locator.dblclick({ button })
-        else await locator.click({ button })
-        return done(tab, `Clicked ${line}.`)
+        return shown(tab, 'click', presenceTargetLabel(line), async () => {
+          await point(tab, locator, 'click', line)
+          if (input.double === true) await locator.dblclick({ button })
+          else await locator.click({ button })
+          return done(tab, `Clicked ${line}.`)
+        })
       })
     },
     {
@@ -216,9 +276,12 @@ export function browserTools(context: WorldContext, session: () => BrowserToolSe
           const refusal = await approve(context, 'browser_type', tab, `submit ${line}`, { ...input, text: `[${text(input.text).length} characters]` })
           if (refusal) return refusal
         }
-        await locator.fill(text(input.text))
-        if (input.submit === true) await locator.press('Enter')
-        return done(tab, `Typed ${text(input.text).length} characters into ${line}${input.submit === true ? ' and submitted' : ''}.`)
+        return shown(tab, 'type', presenceTargetLabel(line), async () => {
+          await point(tab, locator, 'type', line)
+          await locator.fill(text(input.text))
+          if (input.submit === true) await locator.press('Enter')
+          return done(tab, `Typed ${text(input.text).length} characters into ${line}${input.submit === true ? ' and submitted' : ''}.`)
+        })
       })
     },
     {
@@ -227,8 +290,11 @@ export function browserTools(context: WorldContext, session: () => BrowserToolSe
         const tab = await session().tab(text(input.tab) || null)
         const { locator, line } = element(tab, text(input.ref))
         const values = Array.isArray(input.values) ? input.values.filter((value): value is string => typeof value === 'string') : []
-        const chosen = await locator.selectOption(values)
-        return done(tab, `Chose ${chosen.join(', ') || 'nothing'} in ${line}.`)
+        return shown(tab, 'select', presenceTargetLabel(line), async () => {
+          await point(tab, locator, 'select', line)
+          const chosen = await locator.selectOption(values)
+          return done(tab, `Chose ${chosen.join(', ') || 'nothing'} in ${line}.`)
+        })
       })
     },
     {
@@ -249,17 +315,25 @@ export function browserTools(context: WorldContext, session: () => BrowserToolSe
             if (refusal) return refusal
           }
         }
-        await tab.page.keyboard.press(key)
-        return done(tab, `Pressed ${key}.`)
+        return shown(tab, 'press', key, async () => {
+          await tab.page.keyboard.press(key)
+          return done(tab, `Pressed ${key}.`)
+        })
       })
     },
     {
       ...browserToolSpec('browser_scroll'),
       execute: (input) => act('browser_scroll', async () => {
         const tab = await session().tab(text(input.tab) || null)
-        if (text(input.ref)) await element(tab, text(input.ref)).locator.scrollIntoViewIfNeeded()
-        else await tab.page.mouse.wheel(0, input.direction === 'up' ? -650 : 650)
-        return untrusted(`Scrolled. ${await where(tab)}`)
+        const target = text(input.ref) ? element(tab, text(input.ref)) : null
+        const direction = input.direction === 'up' ? 'up' : 'down'
+        return shown(tab, 'scroll', target ? presenceTargetLabel(target.line) : direction, async () => {
+          if (target) {
+            await target.locator.scrollIntoViewIfNeeded()
+            await point(tab, target.locator, 'scroll', target.line)
+          } else await tab.page.mouse.wheel(0, direction === 'up' ? -650 : 650)
+          return withPreview(tab, untrusted(`Scrolled. ${await where(tab)}`))
+        })
       })
     },
     {

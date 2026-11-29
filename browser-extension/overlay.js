@@ -21,8 +21,6 @@
     button:focus-visible { outline:2px solid #c5ead7; outline-offset:2px; }
     button.stop { background:#643d3a; }
     button.stop:hover { background:#7a4945; }
-    .pulse { position:fixed; width:14px; height:14px; margin:-7px 0 0 -7px; border:2px solid #d8f7e5; border-radius:50%; background:rgba(94,193,139,.22); box-shadow:0 0 0 4px rgba(94,193,139,.2); pointer-events:none; animation:agent-pulse .65s cubic-bezier(.2,.8,.2,1) forwards; }
-    @keyframes agent-pulse { from { opacity:.95; transform:scale(.45); } to { opacity:0; transform:scale(2.7); } }
   `
   const badge = document.createElement('div')
   badge.className = 'badge'
@@ -69,8 +67,11 @@
   })
 
   let mutationTimer = null
+  // The agent's own layers (this badge, the presence overlay) are not page changes: they must not make refs stale.
+  const ours = node => node === host || (node.nodeType === 1 && node.hasAttribute('data-agent-presence'))
+  const agentOnly = record => host.contains(record.target) || ours(record.target) || (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every(ours))
   const observer = new MutationObserver(records => {
-    if (records.every(record => host.contains(record.target))) return
+    if (records.every(agentOnly)) return
     if (mutationTimer) clearTimeout(mutationTimer)
     mutationTimer = setTimeout(() => chrome.runtime.sendMessage({ type: 'page-changed' }).catch(() => {}), 250)
   })
@@ -78,13 +79,6 @@
     if (message?.type === 'badge') {
       paused = message.paused === true
       refresh()
-    } else if (message?.type === 'pulse') {
-      const pulse = document.createElement('span')
-      pulse.className = 'pulse'
-      pulse.style.left = `${Number(message.x) || 0}px`
-      pulse.style.top = `${Number(message.y) || 0}px`
-      root.append(pulse)
-      setTimeout(() => pulse.remove(), 750)
     } else if (message?.type === 'clear') {
       observer.disconnect()
       if (mutationTimer) clearTimeout(mutationTimer)

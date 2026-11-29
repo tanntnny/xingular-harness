@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { PRESET_IDS } from '../presets'
 import * as variants from '../../variant/store'
-import { resetPresetVariant, seedPresetVariants, upgradeUntouchedPresets } from '../../variant/seed'
+import { resetPresetVariant, seedPresetVariants } from '../../variant/seed'
 import { SYSTEM_PROMPT } from '../../variant/surface'
 import { standardSections } from '../../prompt/standard'
 import { PRESET_PROMPTS, roleFor } from './index'
@@ -44,12 +44,12 @@ describe('per-preset prompts', () => {
     expect(reset.fingerprint).toBe(first)
   })
 
-  it('upgrades only presets whose head is the untouched seed', () => {
+  it('keeps a person\'s edit when the agent is seeded again', () => {
     seedPresetVariants(root)
     const edited = { ...variants.headVariant(root, 'chat')!.variant, [SYSTEM_PROMPT]: 'Mine.\n' }
     variants.commit(root, 'chat', edited, { kind: 'edit' })
     const mine = variants.head(root, 'chat')!.fingerprint
-    upgradeUntouchedPresets(root)
+    seedPresetVariants(root)
     expect(variants.head(root, 'chat')!.fingerprint).toBe(mine)
   })
 })

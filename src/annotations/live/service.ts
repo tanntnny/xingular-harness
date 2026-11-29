@@ -67,6 +67,15 @@ export interface BeginResult {
 const MAX_MESSAGE = 500
 const clip = (text: string, size: number): string => (text.length > size ? `${text.slice(0, size - 1)}…` : text)
 
+/** One note as the toolbar reads it: the same shape for the queue and the batch being worked on. */
+const toolbarNote = (note: LiveNote): NonNullable<ToolbarSyncState['queued']>[number] => ({
+  id: note.id,
+  body: note.body,
+  label: note.target.kind === 'text' ? `“${note.target.exact.slice(0, 40)}”` : note.target.kind === 'element' ? `<${note.target.tag}> ${note.target.name || note.target.text || note.target.selector}`.slice(0, 50) : 'Whole page',
+  url: note.source.url,
+  target: note.target
+})
+
 export class LiveAnnotate {
   private readonly sessions = new Map<string, Session>()
 
@@ -402,18 +411,16 @@ export class LiveAnnotate {
 
   // ---- helpers
 
-  /** What the toolbar shows: the queue, whether the agent is busy, and the review. */
+  /** What the toolbar shows: the queue, the batch being worked on, whether the agent is busy, and the review. */
   toolbar(session: Session): ToolbarSyncState {
     const state = session.journal.state()
     const batch = activeBatch(state)
+    // The batch the agent is changing now, or the one handed to it and not yet started. A batch in
+    // review or variants belongs to the person, so it never lights components up as working.
+    const live = batch ? (batch.status === 'working' ? batch : null) : state.batches.find(item => item.status === 'queued') ?? null
     return {
-      queued: state.queued.map(note => ({
-        id: note.id,
-        body: note.body,
-        label: note.target.kind === 'text' ? `“${note.target.exact.slice(0, 40)}”` : note.target.kind === 'element' ? `<${note.target.tag}> ${note.target.name || note.target.text || note.target.selector}`.slice(0, 50) : 'Whole page',
-        url: note.source.url,
-        target: note.target
-      })),
+      queued: state.queued.map(toolbarNote),
+      active: live ? live.notes.map(toolbarNote) : null,
       agentBusy: batch?.status === 'working' || state.batches.some(item => item.status === 'queued'),
       review: batch && (batch.status === 'review' || batch.status === 'working')
         ? { status: batch.status === 'review' ? 'review' : 'working', view: batch.view, canToggle: batch.canToggle, changedFiles: batch.changedFiles, noteCount: batch.noteIds.length }

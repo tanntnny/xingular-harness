@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { copyToClipboard } from '@earendil-works/pi-coding-agent'
@@ -1005,8 +1005,10 @@ describe('OpenTuiApplication', () => {
 
   it('switches Bash drafts to plan and back without losing text or overlapping modes', async () => {
     const app = new OpenTuiApplication([])
+    const executed: string[] = []
     const internals = app as unknown as {
       runtime?: TerminalRuntime
+      commands?: { execute(text: string): Promise<boolean> }
       syncDraft(text: string): void
       initialized: boolean
     }
@@ -1015,6 +1017,7 @@ describe('OpenTuiApplication', () => {
       snapshot: () => undefined,
       dispose: async () => {}
     } as unknown as TerminalRuntime
+    internals.commands = { execute: async text => { executed.push(text); return true } }
     internals.syncDraft = () => {}
     internals.initialized = true
 
@@ -1030,9 +1033,65 @@ describe('OpenTuiApplication', () => {
 
       app.handleKey(key('tab', '\x1b[Z', true))
       expect(app.view()).toMatchObject({ planMode: true, bashMode: false, draft: 'pwd' })
+
+      // A typed command is the command, not a plan brief: the composer never holds a /plan prefix.
+      app.setDraft('/plan off')
+      app.submitPrompt()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(executed).toEqual(['/plan off'])
+
       app.setDraft('/plan')
       app.submitPrompt()
-      expect(app.view()).toMatchObject({ planMode: false, bashMode: false, draft: '' })
+      // A bare /plan switches plan mode on and leaves an empty composer behind it.
+      expect(app.view()).toMatchObject({ planMode: true, bashMode: false, draft: '' })
+    } finally {
+      await app.shutdown()
+    }
+  })
+
+  it('cycles Normal, Plan and Super Agent on Shift+Tab without touching the draft', async () => {
+    const app = new OpenTuiApplication([])
+    const executed: string[] = []
+    const internals = app as unknown as {
+      runtime?: TerminalRuntime
+      commands?: { execute(text: string): Promise<boolean> }
+      statuses: Map<string, string>
+      syncDraft(text: string): void
+    }
+    internals.runtime = {
+      session: { getSessionStats: () => ({ tokens: {} }) },
+      snapshot: () => undefined,
+      dispose: async () => {}
+    } as unknown as TerminalRuntime
+    internals.commands = {
+      execute: async text => {
+        executed.push(text)
+        if (text === '/super on') internals.statuses.set('super', 'super')
+        if (text === '/super off') internals.statuses.delete('super')
+        return true
+      }
+    }
+    internals.syncDraft = () => {}
+    const shiftTab = () => app.handleKey(key('tab', '\x1b[Z', true))
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+    try {
+      app.setDraft('fix the bug')
+      shiftTab()
+      expect(app.view()).toMatchObject({ planMode: true, draft: 'fix the bug' })
+
+      shiftTab()
+      await settle()
+      expect(app.view()).toMatchObject({ planMode: false, draft: 'fix the bug' })
+      expect(executed).toEqual(['/super on'])
+
+      shiftTab()
+      await settle()
+      expect(app.view()).toMatchObject({ planMode: false, draft: 'fix the bug' })
+      expect(executed).toEqual(['/super on', '/super off'])
+
+      shiftTab()
+      expect(app.view()).toMatchObject({ planMode: true, draft: 'fix the bug' })
     } finally {
       await app.shutdown()
     }
@@ -1624,7 +1683,7 @@ describe('OpenTuiApplication', () => {
     }
   })
 
-  it('opens links through the supported click gesture and reports links it will not open', async () => {
+  it('opens links on a plain click and reports links it will not open', async () => {
     const opened: LinkTarget[] = []
     const openLink = vi.fn(async (target: LinkTarget) => { opened.push(target) })
     let target: string | null = 'https://example.test/docs'
@@ -1634,21 +1693,91 @@ describe('OpenTuiApplication', () => {
       getLinkAt: () => target
     })
 
-    // A plain click opens a link on macOS, whose terminal cannot report ⌘; elsewhere the gesture is
-    // Ctrl+click and a plain click stays with the composer.
-    const opening = process.platform === 'darwin' ? {} : { ctrl: true }
-    if (process.platform !== 'darwin') expect(app.activateLinkAt(12, 4)).toBe(false)
-    expect(app.activateLinkAt(12, 4, opening)).toBe(true)
+    // The caller has already told a click from a drag, so a plain click opens, and Ctrl+click too.
+    expect(app.activateLinkAt(12, 4)).toBe(true)
     await vi.waitFor(() => expect(opened).toEqual([{ kind: 'web', url: 'https://example.test/docs' }]))
+    await vi.waitFor(() => expect(app.view().toast).toBe('Opened example.test'))
+    expect(app.activateLinkAt(12, 4, { ctrl: true })).toBe(true)
+    await vi.waitFor(() => expect(opened).toHaveLength(2))
 
     // A link this harness refuses is still a link: the click is answered, not passed to the composer.
     target = 'javascript:alert(1)'
-    expect(app.activateLinkAt(12, 4, opening)).toBe(true)
-    expect(openLink).toHaveBeenCalledOnce()
+    expect(app.activateLinkAt(12, 4)).toBe(true)
+    expect(openLink).toHaveBeenCalledTimes(2)
     expect(app.view().items.some(item => item.kind === 'notice' && item.text.includes('cannot be opened here'))).toBe(true)
 
     target = null
-    expect(app.activateLinkAt(12, 4, opening)).toBe(false)
+    expect(app.activateLinkAt(12, 4)).toBe(false)
+    await app.shutdown()
+  })
+
+  it('shows a hovered link as a hand pointer and a status hint, and ends the hover on a scroll', async () => {
+    const pointer: string[] = []
+    let id = 7
+    const app = new OpenTuiApplication([])
+    app.attachRenderer({
+      suspend: async () => {}, resume: async () => {}, setTitle: () => {}, destroy: () => {},
+      getLinkAt: () => 'https://example.test/docs',
+      getLinkIdAt: () => id,
+      setMousePointer: shape => { pointer.push(shape) },
+      requestRender: () => {}
+    })
+
+    app.hoverAt(3, 2)
+    expect(app.view().linkHint).toBe('↗ example.test/docs · click to open')
+    expect(app.hoveredLink()).toEqual({ x: 3, y: 2, id: 7 })
+    expect(pointer).toEqual(['pointer'])
+
+    // Moving along the same link keeps the hover without asking for the pointer again.
+    app.hoverAt(4, 2)
+    expect(pointer).toEqual(['pointer'])
+
+    id = 0
+    app.hoverAt(9, 9)
+    expect(app.view().linkHint).toBeNull()
+    expect(pointer).toEqual(['pointer', 'default'])
+
+    id = 7
+    app.hoverAt(3, 2)
+    app.handleMouse({ type: 'scroll', x: 3, y: 2, button: 0, modifiers: { shift: false, alt: false, ctrl: false }, scroll: { direction: 'down', delta: 1 } })
+    expect(app.hoveredLink()).toBeNull()
+    await app.shutdown()
+  })
+
+  it('says where a hovered file link goes, in one row of the status bar', async () => {
+    const app = new OpenTuiApplication([])
+    app.attachRenderer({
+      suspend: async () => {}, resume: async () => {}, setTitle: () => {}, destroy: () => {},
+      getLinkAt: () => 'file:///work/app/src/a.ts:12',
+      getLinkIdAt: () => 4,
+      setMousePointer: () => {},
+      requestRender: () => {}
+    })
+
+    app.hoverAt(2, 1)
+    expect(app.view().linkHint).toBe('↗ /work/app/src/a.ts:12 · click to open')
+    app.clearHover()
+    expect(app.view().linkHint).toBeNull()
+    await app.shutdown()
+  })
+
+  it('opens a transcript image from its link through a private copy', async () => {
+    const opened: LinkTarget[] = []
+    const app = new OpenTuiApplication([], async target => { opened.push(target) })
+    const address = app.imageLink(Buffer.from('png bytes').toString('base64'), 'image/png')
+    app.attachRenderer({
+      suspend: async () => {}, resume: async () => {}, setTitle: () => {}, destroy: () => {},
+      getLinkAt: () => address
+    })
+
+    expect(app.activateLinkAt(1, 1)).toBe(true)
+    await vi.waitFor(() => expect(opened).toHaveLength(1))
+    const target = opened[0]!
+    expect(target.kind).toBe('path')
+    if (target.kind === 'path') {
+      expect(target.path).toMatch(/xharness-images-.+\.png$/u)
+      expect((await readFile(target.path)).toString()).toBe('png bytes')
+    }
     await app.shutdown()
   })
 
@@ -1688,150 +1817,54 @@ describe('OpenTuiApplication', () => {
     await app.shutdown()
   })
 
-  it('selects a plan choice explicitly before activating it', async () => {
+  // specs/planning plan-07 and specs/next-steps next-05: the footer under a reply.
+  const footer = {
+    plan: { title: 'Share links', path: '.xagent/plan/share/plan.md', absolutePath: '/work/.xagent/plan/share/plan.md' },
+    changes: { files: 3, additions: 120, deletions: 4 },
+    steps: [
+      { kind: 'reply' as const, label: 'Start implementing', message: 'Start implementing the plan in .xagent/plan/share/plan.md', mode: 'normal' as const },
+      { kind: 'reply' as const, label: 'Revise the plan together', message: 'Revise the plan together', mode: 'plan' as const }
+    ]
+  }
+  const alt = (name: string, shift = false): KeyInput => ({ name, sequence: `\x1b${name}`, ctrl: false, meta: true, shift, option: false })
+
+  it('shows the ready plan as a file with the Next steps strip, and Enter opens it in the reader', async () => {
     const app = new OpenTuiApplication([])
-    const internals = app as unknown as {
-      planChoice: { show(title: string): void }
-      editPlan(): void
-    }
-    internals.planChoice.show('Verified plan')
-    const editPlan = vi.fn()
-    internals.editPlan = editPlan
-
-    expect(app.activatePlanChoice(1)).toBe(true)
-    expect(editPlan).toHaveBeenCalledOnce()
-
-    await app.shutdown()
-  })
-
-  it('leaves plan mode for Implement without changing model or effort', async () => {
-    const app = new OpenTuiApplication([])
-    const submit = vi.fn(async () => undefined)
-    const setModel = vi.fn()
-    const setThinkingLevel = vi.fn()
-    const internals = app as unknown as {
-      runtime?: TerminalRuntime
-      syncDraft(text: string): void
-      initialized: boolean
-      planChoice: { show(title: string): void }
-      implementPlan(title: string): void
-      planMode: boolean
-    }
-    internals.runtime = {
-      session: { isIdle: true, messages: [], getSessionStats: () => ({ tokens: {} }), setModel, setThinkingLevel },
-      snapshot: () => undefined,
-      submit,
-      dispose: async () => {}
-    } as unknown as TerminalRuntime
-    internals.syncDraft = () => {}
-    internals.initialized = true
-
-    expect(app.handleKey(key('tab', '\x1b[Z', true))).toBe(true)
-    internals.planChoice.show('Verified plan')
-    internals.implementPlan('Verified plan')
-
-    await vi.waitFor(() => expect(submit).toHaveBeenCalledWith('Implement the plan: Verified plan', false, undefined))
-    expect(internals.planMode).toBe(false)
-    expect(setModel).not.toHaveBeenCalled()
-    expect(setThinkingLevel).not.toHaveBeenCalled()
-    await app.shutdown()
-  })
-
-  it('offers nothing when a plan run concludes there is nothing to plan', async () => {
-    const app = new OpenTuiApplication([])
-    const internals = app as unknown as { offerPlan(): void; runtime?: TerminalRuntime }
-    internals.runtime = {
-      session: {
-        messages: [{ role: 'assistant', stopReason: 'stop' }],
-        getLastAssistantText: () => 'Nothing to plan: src/chat/tabs.ts:41 already stores the selection.',
-        state: {},
-        extensionRunner: { getShortcuts: () => new Map() }
-      },
-      snapshot: () => undefined,
-      dispose: async () => {}
-    } as unknown as TerminalRuntime
-
-    const before = app.view().items.length
-    internals.offerPlan()
-    expect(app.view().items).toHaveLength(before)
-    expect(app.view().planChoice).toBeNull()
-    await app.shutdown()
-  })
-
-  it('warns instead of offering a plan when the plan run left its block incomplete', async () => {
-    const app = new OpenTuiApplication([])
-    const internals = app as unknown as { offerPlan(): void; runtime?: TerminalRuntime }
-    internals.runtime = {
-      session: {
-        messages: [{ role: 'assistant', stopReason: 'stop' }],
-        getLastAssistantText: () => '<proposed_plan># Fix it\n\n1. Patch it.',
-        state: {},
-        extensionRunner: { getShortcuts: () => new Map() }
-      },
-      snapshot: () => undefined,
-      dispose: async () => {}
-    } as unknown as TerminalRuntime
-
-    internals.offerPlan()
-
-    expect(app.view().items.at(-1)).toMatchObject({ kind: 'notice', text: 'The plan reply left its plan block incomplete, so no plan was offered.', level: 'warning' })
-    expect(app.view().planChoice).toBeNull()
-    await app.shutdown()
-  })
-
-  it('reports blocked input without offering a plan', async () => {
-    const app = new OpenTuiApplication([])
-    const internals = app as unknown as { offerPlan(): void; runtime?: TerminalRuntime }
-    internals.runtime = {
-      session: {
-        messages: [{ role: 'assistant', stopReason: 'stop' }],
-        getLastAssistantText: () => '<plan_blocked>User input is unavailable.</plan_blocked>',
-        state: {}, extensionRunner: { getShortcuts: () => new Map() }
-      }, snapshot: () => undefined, dispose: async () => {}
-    } as unknown as TerminalRuntime
-    internals.offerPlan()
-    expect(app.view().items.at(-1)).toMatchObject({ kind: 'notice', text: 'Planning stopped because user input is unavailable.', level: 'warning' })
-    expect(app.view().planChoice).toBeNull()
-    await app.shutdown()
-  })
-
-  it('offers the plan when the plan run returned a complete block', async () => {
-    const app = new OpenTuiApplication([])
-    const internals = app as unknown as { offerPlan(): void; runtime?: TerminalRuntime }
-    internals.runtime = {
-      session: {
-        messages: [{ role: 'assistant', stopReason: 'stop' }],
-        getLastAssistantText: () => '<proposed_plan># Fix it\n\n1. Patch it.</proposed_plan>',
-        state: {},
-        extensionRunner: { getShortcuts: () => new Map() }
-      },
-      snapshot: () => undefined,
-      dispose: async () => {}
-    } as unknown as TerminalRuntime
-
-    internals.offerPlan()
-
-    expect(app.view().planChoice).toMatchObject({ title: 'Fix it' })
-    await app.shutdown()
-  })
-
-  it('gives plan-choice navigation precedence over prompt history', async () => {
-    const app = new OpenTuiApplication([])
-    const internals = app as unknown as {
-      planChoice: { show(title: string): void; view: { index: number } | null }
-      historyIndex?: number
-      editPlan(): void
-    }
-    internals.planChoice.show('Verified plan')
-    internals.historyIndex = 0
-    const editPlan = vi.fn()
-    internals.editPlan = editPlan
-
-    expect(app.handleKey(key('down', '\x1b[B'))).toBe(true)
-    expect(internals.planChoice.view).toMatchObject({ index: 1 })
+    const internals = app as unknown as { turnFooter: { show(view: typeof footer): void }; readFileInReader: ReturnType<typeof vi.fn>; attempt(work: () => Promise<void>): void }
+    internals.readFileInReader = vi.fn(async () => undefined)
+    internals.turnFooter.show(footer)
+    expect(app.view().turnFooter).toMatchObject({ plan: { title: 'Share links', path: '.xagent/plan/share/plan.md' }, steps: [{ label: 'Start implementing' }, { label: 'Revise the plan together' }] })
     expect(app.handleKey(key('return', '\r'))).toBe(true)
-    expect(editPlan).toHaveBeenCalledOnce()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(internals.readFileInReader).toHaveBeenCalledWith('/work/.xagent/plan/share/plan.md', '.xagent/plan/share/plan.md')
+    expect(app.activateFooterPlan()).toBe(true)
+    await app.shutdown()
+  })
 
+  it('sends a reply step with Alt+1, fills the composer with Alt+Shift+2, and clears the strip on send', async () => {
+    const app = composerApp()
+    const internals = app as unknown as { turnFooter: { show(view: typeof footer): void }; submit: ReturnType<typeof vi.fn>; planMode: boolean }
+    const sent: string[] = []
+    const submit = (app as unknown as { submit(text: string): void }).submit.bind(app)
+    internals.submit = vi.fn((text: string) => { sent.push(text); submit(text) })
+    internals.turnFooter.show(footer)
+    expect(app.handleKey(alt('@', true))).toBe(true)
+    expect(app.view().draft).toBe('Revise the plan together')
+    expect(app.view().planMode).toBe(true)
+    expect(sent).toEqual([])
+    app.setDraftExternal('')
+    internals.turnFooter.show(footer)
+    expect(app.handleKey(alt('1'))).toBe(true)
+    expect(sent).toEqual(['Start implementing the plan in .xagent/plan/share/plan.md'])
+    expect(app.view().planMode).toBe(false)
+    expect(app.view().turnFooter).toBeNull()
+    await app.shutdown()
+  })
+
+  it('reports /plan review as an unknown subcommand', async () => {
+    const app = new OpenTuiApplication([])
+    ;(app as unknown as { enqueuePlan(brief: string): void }).enqueuePlan('review')
+    expect(app.view().items.at(-1)).toMatchObject({ kind: 'notice', level: 'error', text: expect.stringContaining('Unknown /plan subcommand: review') })
     await app.shutdown()
   })
 
@@ -1862,6 +1895,25 @@ describe('OpenTuiApplication', () => {
     app.focusQuestionAnswer()
     expect(app.view().questionDock?.focus).toBe('answer')
 
+    await app.shutdown()
+  })
+
+  it('ask-04: shows a choice\'s linked sketch path and opens it as source in the reader with o', async () => {
+    const app = new OpenTuiApplication([])
+    const internals = app as unknown as { questionDock?: QuestionDockState; syncDraft(text: string): void; runtime?: TerminalRuntime; readFileInReader: ReturnType<typeof vi.fn> }
+    internals.syncDraft = () => {}
+    internals.runtime = { cwd: '/work', snapshot: () => undefined, dispose: async () => {} } as unknown as TerminalRuntime
+    internals.readFileInReader = vi.fn(async () => undefined)
+    internals.questionDock = new QuestionDockState([question('q1', {
+      uiSketch: true,
+      files: [{ path: '.xagent/plan/share/sketches/a.html', kind: 'sketch' }],
+      options: [{ label: 'Popover', recommended: true, sketchFile: '.xagent/plan/share/sketches/a.html' }, { label: 'Sheet' }], allowText: true
+    }) as QuestionDockQuestion])
+    expect(app.view().questionDock).toMatchObject({ files: [{ path: '.xagent/plan/share/sketches/a.html', kind: 'sketch' }], options: [{ sketchFile: '.xagent/plan/share/sketches/a.html' }, { label: 'Sheet' }] })
+    expect(app.handleKey(key('o', 'o'))).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(internals.readFileInReader).toHaveBeenCalledWith('/work/.xagent/plan/share/sketches/a.html', '.xagent/plan/share/sketches/a.html')
+    expect(app.view().questionDock).toMatchObject({ questionId: 'q1', selected: [] })
     await app.shutdown()
   })
 

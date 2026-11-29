@@ -26,6 +26,8 @@ export interface BrowserPageOptions {
   permissions(): Promise<TerminalPermissionState>
   setGlobalTool(tool: string, allowed: boolean): Promise<void>
   useSkill(name: string): void
+  /** Opens a library file in the person's own editor; absent when this host has no editor. */
+  edit?(path: string): Promise<void>
   changed(): void
   section?: BrowserSection
   source?: BrowserSource
@@ -39,6 +41,7 @@ interface Row {
 }
 interface Action { id: string; label: string; run(): Promise<void> | void }
 const TITLES: Record<BrowserSection, string> = { overview: 'Overview', foundation: 'Foundation', variant: 'Variant', prompt: 'Prompt', skills: 'Skills', plugins: 'Plugins', connections: 'MCPs', tools: 'Tools' }
+const OWNERSHIP_WORD = { builtin: 'Built-in', 'third-party': 'Third-party', yours: 'Yours' } as const
 const LOCAL = ['all', 'local', 'built-in'] as const
 
 export class BrowserPage implements TerminalPage {
@@ -143,7 +146,8 @@ export class BrowserPage implements TerminalPage {
     }))
     const rows: ListRow<Row>[] = all.filter(item => item.section === this.section
       && (this.local === 'all' || (this.local === 'built-in' ? /built.?in|^pi$/i.test(item.origin) : !/built.?in|^pi$/i.test(item.origin))))
-      .map(item => ({ id: item.id, label: item.name, detail: item.status, group: item.owner, tone: item.available ? 'success' : item.status.includes('trust') || item.status.includes('failed') ? 'warning' : 'muted',
+      .map(item => ({ id: item.id, label: item.name, detail: item.status, group: item.section === 'skills' && item.ownership ? OWNERSHIP_WORD[item.ownership] : item.owner,
+        tone: item.available ? 'success' : item.status.includes('trust') || item.status.includes('failed') ? 'warning' : 'muted',
         searchText: `${item.name} ${item.description} ${item.owner} ${item.origin} ${item.path ?? ''}`, data: { item } }))
     if (this.section === 'variant') {
       for (const component of [...PI_SURFACE.components].reverse()) {
@@ -193,7 +197,7 @@ export class BrowserPage implements TerminalPage {
     if (id === 'use') return 'Use'
     if (['preview', 'read', 'details', 'latest', 'related', 'owner', 'contributions', 'tools'].includes(id)) return 'Inspect'
     if (['test', 'auth', 'enable', 'permission'].includes(id)) return 'Access'
-    if (id === 'remove' || id === 'remove-connection') return 'Remove'
+    if (id === 'remove' || id === 'remove-connection' || id === 'delete') return 'Remove'
     return 'Manage'
   }
 
@@ -220,12 +224,12 @@ export class BrowserPage implements TerminalPage {
         this.section = catalogSection(entry)
         this.detail = undefined
       } })
-      if (installed && entry.category === 'connector' && entry.delivery.kind === 'document') actions.push({ id: 'setup', label: 'Set up a connection from this definition', run: async () => {
+      if (installed && entry.category === 'connector' && entry.delivery.kind === 'document') actions.push({ id: 'setup', label: 'Set up an MCP server from this definition', run: async () => {
         const result = await this.options.call<{ content: string }>('terminal.browser.hubDocument', { id: entry.id, version: entry.version })
         const value: unknown = JSON.parse(result.content)
-        if (!value || typeof value !== 'object') throw new Error('Unsupported connector definition.')
+        if (!value || typeof value !== 'object') throw new Error('Unsupported MCP definition.')
         const definition = value as Record<string, unknown>
-        if (definition.kind !== 'remote' || typeof definition.url !== 'string' || typeof definition.name !== 'string') throw new Error('Unsupported connector definition. Configure a connection manually.')
+        if (definition.kind !== 'remote' || typeof definition.url !== 'string' || typeof definition.name !== 'string') throw new Error('Unsupported MCP definition. Configure an MCP server manually.')
         await this.configureConnection(undefined, { name: definition.name, url: definition.url, auth: typeof definition.auth === 'string' ? definition.auth : 'none', catalogId: entry.id })
       } })
       return actions
@@ -242,6 +246,22 @@ export class BrowserPage implements TerminalPage {
       this.showContent(renderDiffs([{ path: item.name, before: item.status === 'Added in latest' ? null : pinned.content, after: item.status === 'Removed in latest' ? null : latest.content }]))
     } })
     if (item.skillName && item.available && this.options.runtime().skillCommands) actions.unshift({ id: 'use', label: `Use $${item.skillName} in draft`, run: () => this.options.useSkill(item.skillName!) })
+    if (item.componentId && item.ownership === 'yours' && item.path && this.options.edit) actions.push({ id: 'edit', label: 'Edit in your editor', run: async () => {
+      await this.options.edit!(item.path!)
+      const result = await this.options.call<{ ok: boolean; problem: string | null }>('terminal.browser.validateComponent', { id: item.componentId! })
+      if (!result.ok) {
+        this.options.ui.notify(result.problem ?? 'The skill has a problem. Fix it in your editor.', 'error')
+        return
+      }
+      this.detail = undefined
+      this.options.ui.notify('Saved in your library. A new session picks it up.', 'info')
+    } })
+    if (item.componentId && item.ownership === 'yours') actions.push({ id: 'delete', label: item.section === 'skills' ? 'Delete skill…' : 'Delete library item…', run: async () => {
+      if (!await this.options.ui.confirm(`Delete ${item.name}?`, 'Moves it to the trash. The running session keeps what it loaded.')) return
+      await this.options.call('terminal.browser.removeComponent', { id: item.componentId })
+      this.detail = undefined
+      this.options.ui.notify('Moved to the trash.', 'info')
+    } })
     if (item.componentId && !item.added && !item.componentId.startsWith('prompts/') && this.snapshot?.variant.writable) actions.push({ id: 'add', label: 'Add to variant for future sessions', run: async () => {
       if (!await this.options.ui.confirm(`Add ${item.name}?`, 'Creates a validated variant version for future sessions. This terminal keeps its pinned version.')) return
       const result = await this.options.call<{ fingerprint: string }>('terminal.components.add', { id: item.componentId })
@@ -274,7 +294,7 @@ export class BrowserPage implements TerminalPage {
       if (connection) {
         actions.push({ id: 'configure', label: 'Edit MCP server configuration', run: () => this.configureConnection(connection) })
         actions.push({ id: 'test', label: 'Test MCP server and list its tools', run: async () => {
-          if (!await this.options.ui.confirm('Test MCP server?', 'Starts the configured local process or contacts the remote server to list tools. No connector tool is called.')) return
+          if (!await this.options.ui.confirm('Test MCP server?', 'Starts the configured local process or contacts the remote server to list tools. No MCP tool is called.')) return
           const result = await this.options.call<Connection>('terminal.browser.connections.test', { id: connection.id })
           this.options.ui.notify(result.error || 'Connection test passed.', result.error ? 'error' : 'info')
           this.detail = undefined
@@ -438,8 +458,16 @@ export class BrowserPage implements TerminalPage {
       if (!name?.trim()) return
       if (!await this.options.ui.confirm('Create library item?', `${name.trim()} · ${kind}. This creates an inert starter file; it does not change the current variant.`)) return
       await this.options.call('terminal.browser.createComponent', { kind, name: name.trim() })
-      this.options.ui.notify('Created in the library.', 'info')
       this.source = 'installed'
+      await this.load()
+      const slug = Array.from(name.trim().toLowerCase(), character => (/^[a-z0-9]$/.test(character) ? character : '-')).join('').split('-').filter(Boolean).join('-')
+      const created = this.resources().find(item => item.componentId === `${kind}/${slug}`)
+      if (this.options.edit && created?.path) {
+        await this.options.edit(created.path)
+        const result = await this.options.call<{ ok: boolean; problem: string | null }>('terminal.browser.validateComponent', { id: created.componentId! })
+        if (!result.ok) this.options.ui.notify(result.problem ?? 'The item has a problem. Fix it in your editor.', 'error')
+      }
+      this.options.ui.notify('Created in your library.', 'info')
       return
     }
     const source = await this.options.ui.input(action === 'import' ? 'Skill folder or SKILL.md path' : 'Plugin folder, npm package or Git source')

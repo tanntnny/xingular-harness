@@ -410,6 +410,34 @@ test('provider errors are classified', () => {
   expect(classifyMessage('the model said no')).toBeNull()
 })
 
+test('refreshing models fetches the newest catalogue, and a failed fetch keeps the cached one', async () => {
+  const { accounts } = service()
+  const account = accounts.create('OpenAI', 'subscription').accounts[0]
+  const calls: unknown[] = []
+  let models = [{ provider: 'openai-codex', id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', input: ['text', 'image'], reasoning: true }]
+  accounts.runtime = async () => ({
+    refresh: async (options: unknown) => {
+      calls.push(options)
+      if ((options as { allowNetwork?: boolean }).allowNetwork) {
+        models = [...models, { provider: 'openai-codex', id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', input: ['text'], reasoning: true }]
+      }
+      return { aborted: false, errors: new Map() }
+    },
+    getAvailable: async () => models
+  } as unknown as ModelRuntime)
+
+  expect((await accounts.models(account.id)).map((model) => model.id)).toEqual(['openai-codex/gpt-6.1-sol'])
+  expect((await accounts.refreshModels(account.id)).map((model) => model.id)).toEqual(['openai-codex/gpt-6.1-sol', 'openai-codex/gpt-6.2-sol'])
+  expect(calls).toEqual([{ allowNetwork: true, signal: expect.any(AbortSignal) }])
+
+  accounts.runtime = async () => ({
+    refresh: async () => { throw new Error('fetch failed') },
+    getAvailable: async () => models
+  } as unknown as ModelRuntime)
+  // An unreachable catalogue is not an error for the person: the models they had still list.
+  expect((await accounts.refreshModels(account.id)).map((model) => model.id)).toEqual(['openai-codex/gpt-6.1-sol', 'openai-codex/gpt-6.2-sol'])
+})
+
 test('a rejected OAuth refresh requests reauthentication and keeps the credential', async () => {
   const { dir, accounts } = service()
   const account = accounts.create('OpenAI', 'subscription').accounts[0]

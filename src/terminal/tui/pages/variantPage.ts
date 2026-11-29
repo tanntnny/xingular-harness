@@ -17,6 +17,18 @@ const SECTIONS = [
 ] as const
 
 type VariantState = { scope: string | null; pinned: string | null; head: string | null }
+type FileState = { path: string; state: 'inherited' | 'pinned' | 'removed' | 'injected' | 'baseChanged'; component: string | null }
+type FilesInfo = { space: string | null; files: FileState[]; needsRebase: boolean; message: string | null }
+
+/** How one component reads on the Variant page: the strongest state among its files. */
+export function componentState(files: readonly FileState[], component: string): string {
+  const own = files.filter(file => file.component === component)
+  if (!own.length) return 'Empty'
+  if (own.some(file => file.state === 'baseChanged')) return 'Base changed'
+  if (own.some(file => file.state === 'pinned' || file.state === 'injected')) return own.every(file => file.state === 'injected') ? 'Added' : 'Pinned'
+  if (own.every(file => file.state === 'removed')) return 'Removed'
+  return 'Inherited'
+}
 type VersionEntry = { fingerprint: string; source: { kind: string; label?: string }; createdAt: string; tags: string[] }
 type RefinementRow = { id: string; status: string; startedAt: string; endedAt: string | null; usd: number; errors: string[]; guidance?: string | null; selection: { chosenLabel: string; why: string } | null; running?: boolean }
 type LibraryEntry = { task: string; label: string; runId: string; cue: string | null; inventory: string }
@@ -41,6 +53,7 @@ export class VariantPage implements TerminalPage {
   private section: typeof SECTIONS[number]['id'] = 'components'
   private state?: VariantState
   private versions: VersionEntry[] = []
+  private files: FilesInfo | null = null
   private refinements: RefinementRow[] = []
   private library: LibraryArea[] = []
   private error?: string
@@ -62,7 +75,7 @@ export class VariantPage implements TerminalPage {
   tabs(): readonly TabInfo[] { return SECTIONS }
   activeTab(): string { return this.section }
   hint(): string {
-    if (this.section === 'components') return this.list.query ? 'Enter inspect · Esc clear' : 'Enter inspect · v versions · r refine · type to search'
+    if (this.section === 'components') return this.list.query ? 'Enter inspect · Esc clear' : `Enter inspect · v versions · r refine${this.files?.space ? ' · f reset to Foundation' : ''} · type to search`
     if (this.section === 'versions') return this.list.query ? 'Enter version actions · Esc clear' : 'Enter version actions · type to search'
     if (this.section === 'refinements') return this.list.query ? 'Enter review · Esc clear' : 'Enter review · r start refinement · type to search'
     return this.list.query ? 'Enter inspect experience · Esc clear' : 'Enter inspect experience · type to search'
@@ -89,10 +102,12 @@ export class VariantPage implements TerminalPage {
         this.versions = lineage.entries
         this.refinements = refinements.refinements
         this.library = library
+        this.files = await this.options.call<FilesInfo>('terminal.variant.files').catch(() => null)
       } else {
         this.versions = []
         this.refinements = []
         this.library = []
+        this.files = null
       }
       this.error = undefined
     } catch (error) {
@@ -107,10 +122,11 @@ export class VariantPage implements TerminalPage {
     const state = this.state
     if (this.section === 'components') return PI_SURFACE.components.map(component => {
       const current = state?.pinned && state.pinned === state.head ? 'Current version' : state?.pinned ? 'Pinned for this chat' : 'No saved version'
+      const fileState = this.files?.space ? ` · ${componentState(this.files.files, component.id)}` : ''
       return {
         id: component.id,
         label: `c${component.index} · ${component.title}`,
-        detail: `${component.reach === 'always' ? 'Every request' : component.reach === 'onDemand' ? 'On demand' : component.reach === 'ownContext' ? 'Its own context' : 'Tool loop'} · ${current}`,
+        detail: `${component.reach === 'always' ? 'Every request' : component.reach === 'onDemand' ? 'On demand' : component.reach === 'ownContext' ? 'Its own context' : 'Tool loop'} · ${current}${fileState}`,
         group: component.group,
         searchText: `${component.title} ${component.description} ${component.path} c${component.index}`,
         data: { id: component.id, label: component.title, detail: component.path, description: component.description, kind: 'component', value: component }
@@ -199,6 +215,22 @@ export class VariantPage implements TerminalPage {
     await this.options.showText(`${row.label} · ${row.detail}`, contents.join('\n\n'))
   }
 
+  /** Makes the selected component's Foundation files inherit their default again, after a confirm (fv-08). */
+  private async resetToFoundation(): Promise<void> {
+    const row = this.list.selected?.data
+    if (!row || row.kind !== 'component' || !this.files) return
+    const paths = this.files.files.filter(file => file.component === row.id && file.state !== 'inherited' && file.state !== 'injected').map(file => file.path)
+    if (!paths.length) { this.options.ui.notify(`${row.label} already follows the Foundation.`, 'info'); return }
+    if (!await this.options.ui.confirm(`Reset ${row.label} to the Foundation?`, `${paths.join(', ')} will take the Foundation default again, as a new version. Restore the current version to undo.`)) return
+    try {
+      await this.options.call('terminal.variant.reset', { paths })
+      this.options.ui.notify(`${row.label} now follows the Foundation. New conversations use it; this one keeps its version until you switch.`, 'info')
+    } catch (error) {
+      this.options.ui.notify(error instanceof Error ? error.message : String(error), 'error')
+    }
+    await this.load()
+  }
+
   handleMouse(event: TerminalMouseInput) { return this.list.handleMouse(event) }
 
   handleInput(data: string): boolean {
@@ -213,6 +245,9 @@ export class VariantPage implements TerminalPage {
     if (!this.list.query && this.section === 'components' && matchesKey(data, 'v')) {
       this.section = 'versions'; this.fill(); this.options.changed(); return true
     }
+    if (!this.list.query && this.section === 'components' && this.files?.space && matchesKey(data, 'f')) {
+      void this.resetToFoundation(); return true
+    }
     if (!this.list.query && matchesKey(data, 'r')) {
       void this.options.refine(''); return true
     }
@@ -223,7 +258,8 @@ export class VariantPage implements TerminalPage {
     const theme = this.options.theme()
     if (width < 1 || rows < 1) return []
     if (!this.state) return [theme.fg(this.error ? 'error' : 'dim', this.error ? `Could not load Variant: ${this.error}` : 'Loading Variant…')]
-    const heading = `${this.state.pinned?.slice(0, 8) ?? 'none'} running · ${this.state.head?.slice(0, 8) ?? 'no saved version'} latest`
+    const rebase = this.files?.needsRebase ? ' · needs rebase: the head no longer builds with this Foundation' : ''
+    const heading = `${this.state.pinned?.slice(0, 8) ?? 'none'} running · ${this.state.head?.slice(0, 8) ?? 'no saved version'} latest${rebase}`
     const header = wrapTextWithAnsi(safeText(heading), width).slice(0, 1)
     const lines = this.list.render(width, Math.max(1, rows - header.length - 1))
     if (this.section === 'components') lines.unshift(...header)

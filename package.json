@@ -1,8 +1,8 @@
 {
   "name": "@xingular/harness",
-  "version": "2.3.22-unstable",
+  "version": "2.3.27-unstable",
   "type": "module",
-  "description": "Xingular Harness \u2014 a Pi agent harness built on recursive harnessing (Harness\u00b2): versioned eight-component variants, refinement from evidence, multi-account sessions, a compiled prompt, project notes, tools, and MCP",
+  "description": "Xingular Harness — a Pi agent harness built on recursive harnessing (Harness²): versioned eight-component variants, refinement from evidence, multi-account sessions, a compiled prompt, project notes, tools, and MCP",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/tanntnny/xingular-harness.git"
@@ -25,7 +25,8 @@
     "xagent": "dist/cli.js"
   },
   "scripts": {
-    "build": "npm run build:sdk && npm run build:cli && npm run build:tui",
+    "build": "npm run build:sdk && npm run build:cli && npm run build:tui && npm run build:obscura",
+    "build:obscura": "bash vendor/obscura/build.sh",
     "build:cli": "esbuild src/cli.ts --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=dist/cli.js && esbuild src/terminal/piExtension.ts --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=dist/terminal-pi.js",
     "build:tui": "node scripts/build-opentui.mjs",
     "dev": "npm run build && node scripts/dev.mjs",
@@ -56,6 +57,7 @@
     "@opentui/solid": "^0.6.6",
     "@xingular/open-pencil-headless": "file:vendor/open-pencil/xingular-open-pencil-headless-0.17.0-xingular.2.tgz",
     "linkedom": "^0.18.14",
+    "parse5": "^7.3.0",
     "playwright-core": "^1.64.1",
     "pptxgenjs": "^4.0.0",
     "solid-js": "^1.9.12",

@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { HarnessError } from '../core/errors'
+import { PROTOCOL_VERSION, RpcPeer } from '../server/rpc'
 import { writeJson } from '../core/fs'
 import { filesMethods } from './methods'
 import { MAX_TEXT_BYTES, createEntry, deleteEntry, listDirectory, projectFolder, readFile, renameEntry, searchNames, writeFile } from './projectFiles'
@@ -93,6 +94,72 @@ describe('changes', () => {
     expect(() => writeFile(project, 'big.txt', 'a'.repeat(MAX_TEXT_BYTES + 1))).toThrow(/2 MiB/)
   })
 
+  it('returns a fresh revision matching the next read and preserves executable permissions', () => {
+    const { project } = fixture()
+    const path = 'script.sh'
+    const original = writeFile(project, path, 'one')
+    if (process.platform !== 'win32') chmodSync(join(project, path), 0o754)
+    const read = readFile(project, path)
+    expect(read).toMatchObject({ kind: 'text', revision: expect.any(String) })
+    if (read.kind !== 'text') throw new Error('Expected text')
+    if (process.platform !== 'win32') expect(read.revision).not.toBe(original.revision)
+    const saved = writeFile(project, path, 'two', read.revision)
+    expect(saved).toMatchObject({ path, kind: 'file', size: 3 })
+    expect(saved.revision).not.toBe(read.revision)
+    expect(readFile(project, path)).toMatchObject({ text: 'two', revision: saved.revision })
+    const sameBytes = writeFile(project, path, 'two', saved.revision)
+    expect(sameBytes.revision).not.toBe(saved.revision)
+    expect(readFile(project, path)).toMatchObject({ revision: sameBytes.revision })
+    if (process.platform !== 'win32') expect(statSync(join(project, path)).mode & 0o777).toBe(0o754)
+    expect(listDirectory(project).map(entry => entry.name)).toEqual([path])
+  })
+
+  it('rejects in-place changes and same-content replacements without overwriting them', () => {
+    const { project } = fixture()
+    const path = 'a.txt'
+    const { revision } = writeFile(project, path, 'old')
+    writeFileSync(join(project, path), 'new')
+    expect(() => writeFile(project, path, 'draft', revision)).toThrow(expect.objectContaining({ code: 'file_conflict_changed' }))
+    expect(readFileSync(join(project, path), 'utf8')).toBe('new')
+    const { revision: next } = writeFile(project, path, 'same')
+    writeFileSync(join(project, 'replacement'), 'same')
+    renameSync(join(project, 'replacement'), join(project, path))
+    expect(() => writeFile(project, path, 'draft', next)).toThrow(expect.objectContaining({ code: 'file_conflict_changed' }))
+    expect(readFileSync(join(project, path), 'utf8')).toBe('same')
+  })
+
+  it('does not recreate a deleted file, including through an unchanged dangling symlink', () => {
+    const { project } = fixture()
+    const { revision } = writeFile(project, 'a.txt', 'original')
+    symlinkSync('a.txt', join(project, 'alias.txt'))
+    const read = readFile(project, 'alias.txt')
+    if (read.kind !== 'text') throw new Error('Expected text')
+    rmSync(join(project, 'a.txt'))
+    expect(() => writeFile(project, 'a.txt', 'draft', revision)).toThrow(expect.objectContaining({ code: 'file_conflict_deleted' }))
+    expect(() => writeFile(project, 'alias.txt', 'draft', read.revision)).toThrow(expect.objectContaining({ code: 'file_conflict_deleted' }))
+    expect(listDirectory(project)).toMatchObject([{ path: 'alias.txt', kind: 'symlink' }])
+  })
+
+  it('binds revisions to the requested path and destination, including symlink redirections outside the project', () => {
+    const { project, outside } = fixture()
+    writeFile(project, 'a.txt', 'same')
+    writeFile(project, 'b.txt', 'same')
+    symlinkSync('a.txt', join(project, 'alias.txt'))
+    const read = readFile(project, 'alias.txt')
+    if (read.kind !== 'text') throw new Error('Expected text')
+    const saved = writeFile(project, 'alias.txt', 'same', read.revision)
+    expect(readFile(project, 'alias.txt')).toMatchObject({ revision: saved.revision })
+    expect(() => writeFile(project, 'a.txt', 'draft', saved.revision)).toThrow(expect.objectContaining({ code: 'file_conflict_retargeted' }))
+    for (const destination of ['b.txt', 'missing.txt', join(outside, 'secret.txt')]) {
+      rmSync(join(project, 'alias.txt'))
+      symlinkSync(destination, join(project, 'alias.txt'))
+      expect(() => writeFile(project, 'alias.txt', 'draft', saved.revision)).toThrow(expect.objectContaining({ code: 'file_conflict_retargeted' }))
+    }
+    expect(readFileSync(join(project, 'b.txt'), 'utf8')).toBe('same')
+    expect(existsSync(join(project, 'missing.txt'))).toBe(false)
+    expect(readFileSync(join(outside, 'secret.txt'), 'utf8')).toBe('outside text')
+  })
+
   it('creates an empty file or a folder, and never replaces an existing name', () => {
     const { project } = fixture()
     expect(createEntry(project, 'new.md', 'file')).toMatchObject({ path: 'new.md', kind: 'file', size: 0 })
@@ -162,6 +229,23 @@ describe('the project a request names', () => {
     expect(methods['files.create']!({ projectId: 'p1', path: 'b.md', kind: 'file' })).toMatchObject({ path: 'b.md' })
     expect(() => methods['files.create']!({ projectId: 'p1', path: 'c', kind: 'link' })).toThrow(/kind must be/)
     expect(() => methods['files.write']!({ projectId: 'p1', path: 'b.md' })).toThrow(/text is required/)
+    for (const expectedRevision of [null, '', 42]) {
+      expect(() => methods['files.write']!({ projectId: 'p1', path: 'b.md', text: 'x', expectedRevision })).toThrow(/expectedRevision/)
+    }
     expect(() => methods['files.list']!({ projectId: 'missing', path: '' })).toThrow(HarnessError)
+  })
+
+  it('sends a typed conflict over the host RPC', async () => {
+    const { data, project } = fixture()
+    const { revision } = writeFile(project, 'a.md', '# A')
+    writeFileSync(join(project, 'a.md'), '# B')
+    let receive!: (line: string) => void
+    const reply = await new Promise<string>(resolve => {
+      const peer = new RpcPeer({ write: resolve, onLine: listener => { receive = listener } })
+      peer.handle('files.write', filesMethods(() => data)['files.write']!)
+      receive(JSON.stringify({ v: PROTOCOL_VERSION, id: 'save', method: 'files.write', params: { projectId: 'p1', path: 'a.md', text: '# Draft', expectedRevision: revision } }))
+    })
+    expect(JSON.parse(reply)).toMatchObject({ id: 'save', error: { code: 'file_conflict_changed' } })
+    expect(readFileSync(join(project, 'a.md'), 'utf8')).toBe('# B')
   })
 })

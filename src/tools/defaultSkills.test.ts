@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { defaultSkillPath, defaultSkillPaths, readSkillFile, skillFiles, REA_SKILL_ID, TUI_SKILL_ID } from './defaultSkills'
+import { defaultSkillPath, defaultSkillPaths, listSkills, readSkillFile, skillFiles, REA_SKILL_ID, TUI_SKILL_ID } from './defaultSkills'
 import { loadSkill } from './dispatch'
 import '../plugins/builtin'
 
@@ -27,6 +27,8 @@ it('tells the model where a skill is installed and what it must not copy', () =>
   const body = readSkillFile(null, 'plugin-authoring')!.body
   for (const route of ['.agents/skills', '.pi/skills', '~/.agents/skills', '_shared/pi/skills', '.claude/skills']) expect(body).toContain(route)
   expect(body).toContain('plugin_propose')
+  expect(body).toContain('request_skill')
+  for (const folder of ['references/', 'scripts/', 'assets/']) expect(body).toContain(folder)
 })
 
 it('preserves a pinned variant skill with the same name', () => {
@@ -150,4 +152,18 @@ it('ships a plugin\'s skill only with that plugin, by exact contribution id', ()
   // A package that names a skill the same does not switch a shipped one on.
   expect(folders(['someone-else/skill/desktop', 'desktop/skill/other'])).toEqual(['plugin-authoring', 'web-artifacts-builder'])
   expect(loadSkill(null, 'desktop', undefined, ['desktop/skill/desktop'])).toContain('accessibility tree')
+})
+
+it('lists the skills a session can load with their descriptions, as skill_load resolves them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'list-skill-'))
+  const variant = join(dir, 'variant')
+  const found = join(dir, 'plugin-skill')
+  mkdirSync(join(variant, 'skills', 'mine'), { recursive: true })
+  mkdirSync(found, { recursive: true })
+  writeFileSync(join(variant, 'skills', 'mine', 'SKILL.md'), '---\nname: mine\ndescription: Does the mine thing\n---\nBody')
+  writeFileSync(join(found, 'SKILL.md'), '---\nname: from-plugin\ndescription: >-\n  Folded\n  text\n---\nBody')
+  const listing = listSkills(variant, [], [found])
+  expect(listing.find((skill) => skill.name === 'mine')?.description).toBe('Does the mine thing')
+  expect(listing.find((skill) => skill.name === 'from-plugin')?.description).toBe('Folded text')
+  expect(listing.map((skill) => skill.name)).toEqual([...skillFiles(variant, [], [found]).keys()].sort((a, b) => a.localeCompare(b)))
 })

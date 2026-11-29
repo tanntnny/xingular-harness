@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 import { HarnessError } from '../core/errors'
-import { isActiveStatus, runStatusSchema, type RunEvent, type RunRecord, type RunStopCode } from '../sessions/contracts'
+import { isActiveStatus, lineChangesSchema, runStatusSchema, type RunEvent, type RunRecord, type RunStopCode } from '../sessions/contracts'
 import { briefTitle } from '../sessions/subagents'
 import type { ActiveRun, ApprovalDecision, InterruptStop, QuestionAnswer, QuestionInput } from '../sessions/registry'
 import { MAIN_PROFILE, SubagentMonitor, type TerminalSubagentActivity, type TerminalSubagentProfile, type TerminalSubagentRun } from './subagentMonitor'
@@ -53,9 +53,11 @@ export interface ControllerHooks {
   sessionId: string
   nativeSessionId: string | null
   /** Reserves or creates the run for a native turn and starts tracking it. */
-  begin(input: { reservedRunId: string | null; nativeTurnId: string; text: string; model?: string | null; effort?: string | null }): ActiveRun
+  begin(input: { reservedRunId: string | null; nativeTurnId: string; text: string; model?: string | null; effort?: string | null; plan?: boolean; historyId?: string }): ActiveRun
   /** Work that must finish before the native turn starts, such as the workspace snapshot. */
   afterBegin?(run: ActiveRun, text: string): Promise<void>
+  /** Before a settled turn is finished: the end snapshot and change summary. */
+  beforeSettle?(run: ActiveRun): Promise<void>
   /** Whether a native tool call may run. */
   policy(run: ActiveRun, tool: string, args: unknown): Promise<PolicyReply>
   /** The workspace root pinned on the run record. */
@@ -198,7 +200,7 @@ export class TerminalController {
     return createHash('sha256').update(`${this.hooks.sessionId}:${this.run?.runId}:${nativeId}`).digest('hex')
   }
 
-  private begin(nativeTurnId: string, text: string, launch: { model?: string | null; effort?: string | null } = {}): ActiveRun {
+  private begin(nativeTurnId: string, text: string, launch: { model?: string | null; effort?: string | null; plan?: boolean; historyId?: string } = {}): ActiveRun {
     if (this.startupError) throw new Error(this.startupError)
     this.dirty = false
     this.multilineDraft = false
@@ -555,9 +557,11 @@ export class TerminalController {
       return {}
     }
     if (event === 'begin') {
+      const plan = data.plan === true
       const run = this.begin(String(data.turnId ?? randomUUID()), String(data.text ?? ''), {
         model: typeof data.model === 'string' && data.model ? data.model : null,
-        effort: typeof data.effort === 'string' && data.effort ? data.effort : null
+        effort: typeof data.effort === 'string' && data.effort ? data.effort : null,
+        plan, historyId: typeof data.historyId === 'string' ? data.historyId : undefined
       })
       await this.hooks.afterBegin?.(run, String(data.text ?? '')).catch(() => {})
       return { runId: run.runId, workspaceRoot: this.hooks.workspaceRoot(run) }
@@ -569,12 +573,15 @@ export class TerminalController {
     }
     if (event === 'settled') {
       // A reply that stopped at its work-slice boundary is interrupted, not completed: the record
-      // says `slice_complete` (or `stalled`) so a host can continue it (PROP-0041). So is one that
-      // ended with open todo items: `needs_person` or `unfinished` (ADR-0069).
+      // says `slice_complete` (or `stalled`) so a host can continue it (PROP-0041), and so is a /goal
+      // that ended blocked, paused or at a limit (`needs_person`, `unfinished`). An ordinary reply
+      // with open todo items settles `completed` (ADR-0075); its `open_todos` checkpoint, sent
+      // before this, records what is left (PROP-0053).
       const stalled = this.stallRequested !== null && this.stallRequested === this.run?.runId
       const reason = data.error ? undefined : stalled ? 'stalled' : typeof data.reason === 'string' ? data.reason : undefined
       const outcome = data.error ? 'failed' : data.aborted || reason ? 'interrupted' : 'completed'
       const code = data.error ? data.errorCode === 'provider_error' ? 'provider_error' : undefined : stalled ? 'stalled' : SETTLED_CODES.has(data.code) ? data.code as RunStopCode : data.aborted ? 'user_abort' : undefined
+      if (this.run) await this.hooks.beforeSettle?.(this.run).catch(() => {})
       this.finish(outcome, data.error ? String(data.error) : undefined, reason, code)
       return {}
     }
@@ -621,17 +628,20 @@ export class TerminalController {
     else if (event === 'checkpoint') run.emit('checkpoint', data)
     else if (event === 'notice') run.emit('extension.notice', data)
     else if (event === 'file') run.emit('file.changed', data)
+    else if (event === 'next_steps') run.emit('next_steps.offered', { runId: run.runId, steps: data.steps })
+    else if (event === 'planning_file') run.emit('planning.file.saved', data)
     else if (event === 'delta') run.emit('message.delta', { messageId: String(data.id ?? ''), text: String(data.text ?? '') })
     else if (event === 'message') run.emit('message.completed', { messageId: data.id ?? randomUUID(), role: data.role ?? 'assistant', text: String(data.text) })
     else if (event === 'tool') {
       if (data.phase === 'start') this.runningTools.set(String(data.id), { name: String(data.name ?? ''), at: Date.now() })
       else this.runningTools.delete(String(data.id))
+      const counts = data.ok !== false && (data.name === 'edit' || data.name === 'write') ? lineChangesSchema.safeParse(data.lineChanges) : undefined
       run.emit(data.phase === 'start' ? 'tool.started' : 'tool.completed', {
         toolCallId: String(data.id),
         name: String(data.name),
         ...(data.phase === 'start'
           ? { summary: String(data.summary ?? ''), ...(typeof data.input === 'string' ? { input: data.input.slice(0, 24_000) } : {}) }
-          : { ok: data.ok !== false, ...(typeof data.durationMs === 'number' ? { durationMs: data.durationMs } : {}), ...(typeof data.resultChars === 'number' ? { resultChars: data.resultChars } : {}), ...(typeof data.output === 'string' ? { output: data.output.slice(0, 24_000) } : {}), ...(data.outputTruncated === true ? { outputTruncated: true } : {}) })
+          : { ok: data.ok !== false, ...(typeof data.durationMs === 'number' ? { durationMs: data.durationMs } : {}), ...(typeof data.resultChars === 'number' ? { resultChars: data.resultChars } : {}), ...(typeof data.output === 'string' ? { output: data.output.slice(0, 24_000) } : {}), ...(data.outputTruncated === true ? { outputTruncated: true } : {}), ...(counts?.success ? { lineChanges: counts.data } : {}) })
       })
     }
     return {}

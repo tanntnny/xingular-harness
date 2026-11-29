@@ -2,11 +2,43 @@
 
 ## Unreleased
 
+- Successful Edit and Write calls record exact added and deleted line counts when the text diff can be measured. The terminal run log shows the counts per call, including for overwrites and work outside Git.
+
+- **Plans are files; decisions are messages.** Plan Mode writes only the planning folder
+  `<cwd>/.xagent/plan/<slug>/` (`plan.md`, `sketches/*.html`, `designs/*.fig`), a real folder kept out
+  of git through `info/exclude`; a write over a planning file needs a fresh read. Each write emits
+  `planning.file.saved`, and the run record keeps `planFiles`, `planOutcome` (`plan_ready` on the last
+  `plan.md` written, or `no_plan`) and `planFile`. **Breaking:** the plan-draft store is removed: `src/plans/*`,
+  the `PlanDraftStore` export, `plans.*`, `plans.changed`, `plan.draft.saved`, `plan_draft_*`,
+  `SessionRunInput.planDraft` and `disablePlanningDrafts`, the `<proposed_plan>` repair turn,
+  `terminal.planning.*` and `/plan review`. Old `<data root>/plans/` data is left on disk and no longer
+  read. Design tools take a `.fig` `file` target with `expected_hash`. See `specs/planning/spec.md`.
+- **Next steps.** The `next_steps` tool offers one to four reply or open steps under a reply
+  (`next_steps.offered`, `RunRecord.nextSteps`), in every space and in Plan mode, never to subagents. A
+  reply step is an ordinary message. The terminal shows them as a numbered strip. See
+  `specs/next-steps/spec.md`.
+- **Changes.** `changes.status` and `changes.diff` read the uncommitted work, one turn (start and end
+  snapshots, `workspaceSnapshotEnd`) or the branch, with board frame summaries; a person's turn records
+  `changeSummary`; both runners emit `file.changed` as `added` or `modified`. `reviewComments` on
+  `sessions.run`, `sessions.followUp` and `runs.steer` add line comments to the message. The terminal
+  has `/changes`. See `specs/changes/spec.md`.
+- **`ask_user` links files.** A question takes `files` (up to six) and a choice `sketchFile`; with
+  `uiSketch: true` a choice needs a `sketch` or a `sketchFile`. See `specs/ask-user/spec.md`.
+- **Spec approval is a commit.** `xagent specs check` checks a spec root, and `xagent specs commit
+  <capability>` commits only that capability's spec paths with `Spec-Approved: <capability>`, through
+  a temporary index and without hooks. `plan-spec` ends with Next steps to review in Changes and
+  approve in the chat; `to-ticket` reads the `Spec-Approved` commit and falls back to
+  `refs/xingular/visual-spec/approved`. **Breaking:** Spec Review and `visualSpec.*` are removed. See
+  `specs/spec-workflow/spec.md`.
+
+- **Share an artifact on the network.** A person can share one artifact as a link a phone or iPad on the same Wi-Fi, LAN or Tailscale network opens (`artifacts.share.create|list|stop|networks`; the terminal Artifacts page's **Share on network**, with a QR code, and `/artifacts:share`). Anyone with the link can open it; stopping the share, or removing the artifact, kills it at once. The link serves the head revision: a web page runs sandboxed in an opaque origin with no network access, other types show a read-only page, and `_files` lists every file. The page server listens only on one private or Tailscale address, checks the Host, path and token before reading anything, and slows down guessed tokens. Shares and their port are kept owner-only in `<stateDir>/artifact-shares.json` and survive a restart; the record's `sharedWith` mirrors them as `link:<shareId>`. No model tool can share. See `specs/artifact-sharing/spec.md`.
+
+- **Plan Mode drafts:** A completed plan is saved as a versioned draft kept with its conversation in the data root (`plans/<conversation>/`), never in the checkout and not in Artifacts. A planning run can also save mockups beside it (documents, HTML pages, designs, whiteboards) with `plan_draft_write`, `design_import_html` and `design_render`. The person edits and comments on drafts (`plans.*` methods, `/plan` review in the terminal), and implementation uses the exact revision they reviewed. Deleting the conversation removes its drafts (`plans.removeConversation`). Revisions and comments for artifacts and drafts share one store core (`src/reviewable/folder.ts`); the artifact store format is unchanged. Workspace writes still require leaving Plan Mode.
+
 - **Blocked replies end with numbered steps.** The reporting guidance now closes any reply that
   leaves the person an action, a blocker or a choice with a bold-labelled block (**Next steps**,
   **What to do**, **Decisions for you**) holding a numbered list. Each item is the exact command or
   screen, or the options with a recommendation, and names only screens and commands that exist.
-- Add the built-in Visual Spec workflow: `$plan-spec`, `$to-ticket`, product-wide Excalidraw boards, and Git-backed Spec Review in `/files` with confirmed draft restoration.
 - **Spec Review reads a project kept below the Git root.** When the checkout root has no `specs/`,
   Spec Review uses the one top-level folder that has one (such as `v1/specs/`) and refuses to guess
   between two. Approved snapshots keep paths relative to that folder, so `specs/<capability>/spec.md`
@@ -31,9 +63,177 @@
   now validate, summarise and template asynchronously, and the store makes one change to an
   artifact at a time.
 
+- `request_skill` can propose edits to an existing Yours skill. Review the exact file changes in Proposals before applying; a changed skill requires a fresh proposal.
+
+- **Edit project text in `/files` with Ctrl+E.** The terminal opens a private copy in `VISUAL` or
+  `EDITOR` and saves only if the file still matches the revision it read. If the source changed,
+  was deleted or points to a different destination, the terminal shows where it kept your draft.
+  Hosts can pass the same `expectedRevision` to `files.write` and receive the next revision.
+
+- **The composer holds only what the person typed.** Switching to Plan mode no longer writes
+  `/plan ` at the front of the draft in the terminal or the App, and leaving it no longer strips a
+  prefix. The mode still applies to every plain message, and the terminal names it in the composer's
+  gutter (`plan ❯`, in the plan blue) so it stays visible once the draft has text. A typed command
+  now wins for its own message: `/btw`, `/new`, `/stop`, `/goal`, `/preset` and a one-off
+  `/plan <brief>` or `/super <brief>` run once and leave the mode alone, while `/plan on|off|toggle`
+  and `/super on|off|toggle` switch it (Plan and Super Agent stay exclusive). The terminal accepts
+  `/plan on|off|toggle`; a one-off `/super <brief>` no longer leaves Super Agent on. Drafts, history
+  recall, host-supplied text, dequeue and the dirty indicator all carry the raw text.
+
+## 2.3.27-unstable
+
+- **Hovering a link no longer moves the screen.** The status bar keeps the rows its figures took: the
+  hovered link's destination takes the first row and the rows below keep the figures. A wrapped bar
+  used to shrink by a row on hover, which shifted the transcript under the pointer and made the frame
+  oscillate.
+
+- Live annotation supports local dev pages with a static HTML Content Security Policy. The injector temporarily permits the session’s loopback bridge and removes its changes on cleanup. Server-sent policies still apply.
+
+- Documentation: the family routing names `agent-harness` (this repository, the `xagent` terminal) and
+  `agent-app-electron` (the App); the Tauri `agent-app` checkout is retired, and the prompt-cache probe
+  is noted as Tauri-only.
+
+- **The annotation toolbar shows the agent working as blue orbiting dots.** The bottom bar of the
+  page-injected annotator no longer carries a coloured status circle (green ready, yellow working,
+  grey review). While the agent works, the bar leads with the app's thinking orbit: four blue dots
+  circling a shared vertical axis, each bobbing and fading with its own phase. The dots sit still
+  under reduced motion and follow the system colour in forced-colours mode; nothing is drawn while
+  the toolbar is idle or waiting on a review, where the review group already says so.
+
+- **The annotate toolbar now moves as one tool.** A motion pass across the page-injected annotator:
+  - **The components being changed show the work.** While the agent is on a batch, every component
+    in it gets a blue outline with a scan band moving inside it on the product's 2.4s scan and 2.6s
+    glow cadences. The boxes are drawn on the overlay only; no page element or style is touched.
+    Targets beyond the first six keep a still border, and the boxes leave with a stagger when the
+    batch is handed back for review.
+  - **The tray morphs between its controls.** Review and 3-option controls glide the tray to their
+    own width, measured once per mode change, and the new controls rise into place. Send answers on
+    the same frame with the working orbit, a single edge sweep, and the queued pins flying into the
+    tray instead of disappearing. The tray and drawer also enter and exit instead of popping.
+  - **Queued work animates in place.** Pins drop onto their targets with a ripple, drawer rows
+    stagger in, removal collapses, and Before/After and variant switches darken the page for one
+    beat so the change lands as one edit.
+  - **Reduced motion keeps the meaning.** The scan, sweep, veil, flyers and shake are removed, the
+    orbit rests, and the tray snaps to its new width; state colours and the review controls carry
+    the same information. Loops pause while the tab is hidden, and forced-colours uses Highlight.
+  - The toolbar polls its state every 300ms, so pins, rows and boxes are now keyed by note id and
+    animate only when they appear, not on every render.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.26-unstable
+
+- Centered terminal dialogs use one blank row of padding at the top and bottom, no top divider, and a blank row before the keyboard hints.
+
+- Add the built-in Visual Spec workflow: `$plan-spec`, `$to-ticket`, product-wide Excalidraw boards, and Git-backed Spec Review in `/files` with confirmed draft restoration.
+
+- **An account's model list can fetch the newest provider catalogues.** `accounts.refreshModels`
+  (the terminal's model picker already refreshed this way) asks pi.dev for each signed-in
+  provider's current catalogue, bounded to 12 seconds, then returns `accounts.models`' list with
+  any newly released model. A failed or slow fetch returns the cached list, and the overlay is
+  persisted for later offline reads. The App calls it behind the composer's model list once a
+  session, so a model released after the installed Pi appears without updating Pi.
+
+- **Links, file mentions and images in the terminal now act like links.**
+  - **Hover feedback.** A link under the pointer is shown as one solid block, the pointer turns
+    into a hand where the terminal supports OSC 22, and the status line shows where the link goes
+    (`↗ src/core/links.ts:40 · click to open`).
+  - **Opening.** A plain click opens the link on every platform, including macOS Terminal.app.
+    Dragging still selects text, and Ctrl+click still works. A toast confirms what was opened.
+  - **More things are clickable.** File paths in replies (bare, in code spans, with
+    `:line(:col)`), URLs and `@path` mentions in your messages, and the path or URL in a tool row
+    are links when the file exists. Image results and `[Image #N]` labels open full size in the
+    system viewer.
+  - **Shared detection.** `findTextLinks` (`@xingular/harness/core/textLinks`) and `linkLocation`
+    (`core/links`) find the same spans for every front end.
+
+- **A host can read a saved session's name.** `sessions.name` returns the latest Pi
+  `session_info` name for a history (null while unnamed), so an interface shows the name the
+  assistant and the provisional namer set without reading the history file itself.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.25-unstable
+
+- **Agent presence: a person sees the agent work in a browser or on the desktop, in blue.**
+  - **One page overlay** (`src/presence/overlayScript.ts`, `PRESENCE_SCRIPT` and `PRESENCE_VERSION`)
+    draws an edge glow, an "Agent is browsing" pill, and the agent's cursor gliding to the element.
+    It also draws a highlight box, a click ripple, a typing shimmer, a scroll chevron and a sweep
+    along the top edge on navigation.
+  - **Every backend shows it.** The isolated browser draws it when its window is visible (headed or
+    attached over CDP), and hides it for `browser_screenshot`. The Brave extension ships it as the
+    generated `browser-extension/presence.js` (a test keeps it in sync), which replaces the green
+    click pulse; the extension also no longer counts the agent's own layers as page changes. A
+    host's browser receives it once through the new `presence.install` operation.
+  - **The desktop:** the `desktop_*` tools switch on agent-desktop's own click-through
+    `cursor-overlay` in the same blue.
+  - **Cues and settings:** browser and desktop tools emit `presence.cue` notices (start and end;
+    never written to a run record), and `presence.config` / `presence.configure` keep the
+    `browser`, `desktop` and `terminal` switches in `<state dir>/presence.json`.
+  - **The terminal:** running browser and desktop tools breathe blue instead of yellow, their rows
+    summarise arguments in words instead of JSON, and a line above the composer says what the
+    agent is doing ("◉ Clicking button “Go” · example.com"), read through `terminal.presence`.
+    `/settings` → Appearance → Agent effects switches each surface.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
+
+## 2.3.24-unstable
+
+- **The fixed prompt is under 20k tokens (ADR-0118).** The system prompt plus the tool schemas of a
+  session fell from about 23.4k to 19.7k tokens (o200k) in a project with small AGENTS.md files.
+  A model session's Pi loader takes `piPromptOverrides()` (`prompt/piPrompt.ts`): a one-line
+  preamble replaces Pi's own identity, tool list, rules and documentation pointers, and the skill
+  list cuts each description to 200 characters. Guidance that the prompt and a tool description
+  both carried is said once (Progress, Session, Capabilities), and the reporting, autonomy,
+  permission, steering, writing and tools-section text is condensed. `REPORTING_GUIDANCE` keeps one
+  example. A test holds the compiled system text under 17,800 characters. The stable prefix changes,
+  so a resumed session pays one cache miss.
+
+- **Waiting on a running job, and checking its own work, are not reasons to stop.** The `autonomy`
+  section says to keep a reply open while a job the next step depends on runs, watching it with
+  `monitor` and re-arming it on a timeout, and to check its own work with tests, an end-to-end suite
+  or the browser before asking the person; "remote data" in the stop list reads "changing remote
+  data". The `monitor` and `monitor_wait` descriptions say to call again or start a new monitor when
+  one times out (2026-11-17 case sweep, groups A and C).
+
+- **A completed reply with open todo items records them and says so once (ADR-0119, PROP-0053).**
+  It still settles `completed` (ADR-0075). Before it settles, the run emits a `checkpoint` with
+  `reason: 'open_todos'` and `open`, and one notice, `N todo items left open · next: …. Send
+  "continue" to resume.`, which the model never sees. `RunRecord.openTodos`,
+  `SessionStatusEntry.openTodos` and the terminal's `/session` badge (`○ N todos open`) carry the
+  count. The stale ADR-0069 comment in `terminal/controller.ts` is corrected.
+
+- **The tools section keeps the variant's tool guidance (PROP-0054).** The variant's `How to use
+  your tools` now follows the approval rule, and an over-budget section shortens the tool-group
+  paragraphs to their first sentence, last first, before anything is cut.
+
+- **A person's own skills are a plugin source, and an agent can request one (ADR-0117).** The
+  library under `<data root>/registry/skills/` is now the `yours` plugin: its skills load on demand
+  by default, are listed in `plugins.list` with `ownership: 'yours'`, and follow the existing
+  per-agent, per-project and global switches. `variants.writeComponent` and
+  `variants.removeComponent` edit and trash a library item against the hash the editor loaded;
+  `variants.importSkillFolder` copies a bounded, symlink-free skill folder; `skills.read` returns one
+  skill's text. The terminal's `/skills` groups every skill as Yours, Third-party or Built-in, edits
+  a Yours skill in `$EDITOR`, deletes it and opens the editor after Create. `request_skill` saves a
+  pending skill proposal (`plugins.proposals.*` now carries `target: 'skill'`); accepting it writes
+  `registry/skills/<name>/SKILL.md`, not a package, and grants no trust or permission. A required
+  `builtin-skills` plugin lists the two skills every session starts with. A proposal now records
+  the `sessionId` and `runId` that asked for it, so a conversation can show the request beside its
+  run; the origin is metadata and is not part of the review hash.
+
+- **A question's choice cannot land in another question's draft.** The dock's view carried the live
+  selected-label array, and the terminal reconciles each view into a Solid store, which writes changed
+  array entries in place. The array the store held from the first question therefore took the second
+  question's choice, and the dock refused a valid answer as belonging to the wrong question. The view
+  now serves a copy, so switching tabs only changes what the store shows.
+
+- **A host's own browser works in the daemon, and a page action can leave a preview for the run's record.** `host.register { browser: true }` makes the browser tools of the sessions that host started drive its browser through the reverse call `browser.operation` (`server/hostHub.ts`, `terminal/daemon.ts`); until now only an in-process host's browser was used and a daemon run always fell back to the isolated browser. With nothing saved, the host's browser is chosen only for a session whose host has one. A remote browser may also answer `page.preview` with a stored image reference; after navigate, click, type, select, press and scroll the tool result carries it as an attachment (never the bytes, never given to the model), and a remote that has none (Brave) is asked once.
+
 - **Each preset has its own role, and a person can inspect what a preset tells the model (ADR-0116).** Chat, Code and Workbench now open the Role section with their own line and share one tail about carrying the work out (`presets/prompts/`); each seeds its own c1, c2 and c4. `presets.inspect { preset }` returns the exact system prompt a new session in that preset starts with, split into sections with the owner of each (shared base, preset role, variant, application, plugin), the variant version it is pinned to, its tools and the plugins reaching it. The terminal shows it with `/preset inspect [chat|workbench|code] [prompt]`. `presets.reset { preset }` puts a preset's c1, c2 and c4 back as a new version (`variants.restore` undoes it), and `presets.seed` brings a preset up to the new prompts only when its head is still the untouched seed. The role is in the stable prefix, so a resumed session pays one cache miss after the upgrade.
 
 - **`subagents.activity { parentRunId }`: a host can show the subagent roster.** The projection behind the terminal's live rows and `/subagents` page moved from `terminal/subagentMonitor.ts` to `sessions/subagentActivity.ts` (the terminal module re-exports it unchanged). The new read-only method folds each descendant's saved record and events into a row with its current activity, `n of m` todo counts and cumulative usage, active children first, so a host gets the same roster the terminal draws, live or after a restart.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
 
 ## 2.3.23-unstable
 
@@ -45,6 +245,8 @@
 
 - **Session cases in the terminal:** Fix `/session-meta:save` reporting an error after saving, and restore listing and reading saved cases through the terminal's structured case routes.
 - **SDK build:** Export the existing `VaultFileRef` type instead of the nonexistent `VaultFileRevision`, so package builds complete.
+
+- Automated tests, CI jobs, release smoke checks and OIDC provenance were skipped for this fast local publish. No GitHub tag or release was created.
 
 ## 2.3.22-unstable
 

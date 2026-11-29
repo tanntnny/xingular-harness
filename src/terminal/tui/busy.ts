@@ -16,7 +16,7 @@ const CALL_LABELS: Array<[RegExp, string]> = [
   [/^hub\.marketplaces\./, 'Updating marketplaces…'],
   [/^connections\.test$/, 'Testing the connection…'],
   [/^connections\.signIn$/, 'Waiting for sign-in in your browser…'],
-  [/^connections\./, 'Updating the connection…'],
+  [/^connections\./, 'Updating the MCP server…'],
   [/^accounts\.loginStart$/, 'Starting sign-in…'],
   [/^accounts\.refresh$/, 'Checking accounts…'],
   [/^accounts\.setApiKey$/, 'Saving the key…'],

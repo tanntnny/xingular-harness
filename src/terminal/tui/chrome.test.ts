@@ -92,19 +92,15 @@ describe('terminal surface chrome', () => {
     expect(pageBodyRows(12)).toBe(8)
   })
 
-  it('frames a centered dialog with the page vocabulary and no vertical padding', () => {
+  it('frames a centered dialog with equal vertical padding and a gap before the hint', () => {
     const header = pageHeader({ title: 'Settings', tabs: [], activeId: '', width: 36, theme })
     const lines = plain(centerDialogFrame({ header, body: ['Search', 'Choice'], footer: 'Esc close', width: 40, rows: 16, theme }))
-    // ADR-0101: the accent rule, the title, a blank row, the body, and the hint at the foot.
-    expect(lines[0]).toMatch(/^─+$/)
-    expect(lines.slice(1, 4)).toEqual(['  Settings', '', '  Search'])
-    expect(lines).toEqual(['─'.repeat(40), '  Settings', '', '  Search', '  Choice', '  Esc close'])
-    expect(lines.at(-1)).toBe('  Esc close')
+    expect(lines).toEqual(['', '  Settings', '', '  Search', '  Choice', '', '  Esc close', ''])
     expect(CENTER_DIALOG_PAD).toBe(2)
     expect(lines.join('\n')).not.toMatch(BOX)
     const constrained = plain(centerDialogFrame({ header, body: Array.from({ length: 20 }, (_, i) => `row ${i}`), footer: 'Esc close', width: 40, rows: 12, theme }))
     expect(constrained).toHaveLength(12)
-    expect(constrained.slice(-2)).toEqual(['  row 7', '  Esc close'])
+    expect(constrained.slice(-4)).toEqual(['  row 5', '', '  Esc close', ''])
   })
 
   it('drops body rows that do not fit instead of growing past the terminal', () => {

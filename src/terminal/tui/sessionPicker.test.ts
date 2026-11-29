@@ -112,6 +112,9 @@ describe('resume session picker', () => {
     expect(sessionStatusBadge(entry('a', { status: 'paused' }))?.text).toBe('‖ paused')
     expect(sessionStatusBadge(entry('a', { status: 'interrupted' }))?.text).toBe('! interrupted')
     expect(sessionStatusBadge(entry('a', { status: 'failed' }))).toEqual({ text: '✗ failed', tone: 'error' })
+    // A finished reply that left todo items open says so, even while its session is open (PROP-0053).
+    expect(sessionStatusBadge(entry('a', { openTodos: 3 }))).toEqual({ text: '○ 3 todos open', tone: 'accent' })
+    expect(sessionStatusBadge(entry('a', { openTodos: 1, live: true }))?.text).toBe('○ 1 todo open')
   })
 
   async function pickerWith(statuses: SessionStatusEntry[], extra: Partial<ConstructorParameters<typeof ResumeSessionsPage>[0]> = {}) {

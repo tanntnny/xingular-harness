@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it } from 'vitest'
 
-import { clone, exportJsonl, fork, lastReply, navigate, rename, tree } from './control'
+import { clone, exportJsonl, fork, lastReply, navigate, rename, sessionName, tree } from './control'
 
 const user = (text: string) => ({ role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() }) as never
 const assistant = (text: string) => ({ role: 'assistant', content: [{ type: 'text', text }], api: 'x', provider: 'p', model: 'm', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: Date.now() }) as never
@@ -46,13 +46,16 @@ describe('session control', () => {
     expect(lastReply({ sessionDir: join(root, 'clone'), sessionFile: cloned.sessionFile }).text).toBe('second answer')
   })
 
-  it('names a session and exports its branch', () => {
+  it('names a session, reads the latest name, and exports its branch', () => {
     const { root, sessionDir } = conversation()
+    expect(sessionName({ sessionDir })).toEqual({ name: null })
     rename({ sessionDir, name: 'Review' })
-    expect(tree({ sessionDir }).entries.some((entry) => entry.type === 'session_info' && entry.text === 'Review')).toBe(true)
+    rename({ sessionDir, name: 'Second review' })
+    expect(sessionName({ sessionDir })).toEqual({ name: 'Second review' })
+    expect(tree({ sessionDir }).entries.some((entry) => entry.type === 'session_info' && entry.text === 'Second review')).toBe(true)
     const path = join(root, 'out.jsonl')
     exportJsonl({ sessionDir, path })
-    expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(6)
+    expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(7)
   })
 
   it('refuses a history outside the session folder', () => {

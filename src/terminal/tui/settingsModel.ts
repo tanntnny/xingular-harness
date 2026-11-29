@@ -27,16 +27,31 @@ interface WorkSliceSettings {
   maxCompactions: number
 }
 
+interface PresenceSettings {
+  browser: boolean
+  desktop: boolean
+  terminal: boolean
+}
+
+/** The agent-presence switches: where a person sees the agent work. */
+const PRESENCE_ROWS: readonly { key: keyof PresenceSettings; label: string; description: string }[] = [
+  { key: 'browser', label: 'Browser overlay', description: 'While the agent works in a page you can see, show a blue edge glow, its cursor gliding to each element, a highlight on the element and a ripple on clicks. Never in screenshots the agent takes.' },
+  { key: 'desktop', label: 'Desktop cursor', description: 'While the agent operates a desktop app, draw its cursor, a ripple and an outline on the element in a click-through layer. Your own pointer never moves.' },
+  { key: 'terminal', label: 'Terminal glow', description: 'Give running browser and desktop tools a blue glow here, with a line saying what the agent is doing.' }
+]
+const presenceId = (key: keyof PresenceSettings): string => `presence.${key}`
+
 const COMPACTION_LIMIT_ID = 'workSlice.maxCompactions'
 const BROWSER_BACKEND_ID = 'browser.backend'
 const BROWSER_CONNECTION_ID = 'browser.connection'
 const PRIVATE_ACCESS_ID = 'browser.allowPrivate'
-const GROUP_ORDER = ['Theme', 'Display', 'Images', 'Thinking', 'Recovery', 'Editor', 'Queues', 'Commands', 'Terminal', 'Keyboard', 'Compaction', 'Connection', 'Network']
+const GROUP_ORDER = ['Theme', 'Agent effects', 'Display', 'Images', 'Thinking', 'Recovery', 'Editor', 'Queues', 'Commands', 'Terminal', 'Keyboard', 'Compaction', 'Connection', 'Network']
 
 export function createSettingsModel(host: SettingsModelHost) {
   let browserSettings: BrowserSettings | null = null
   let extensionSettings: ExtensionSettings | null = null
   let workSliceSettings: WorkSliceSettings | null = null
+  let presenceSettings: PresenceSettings | null = null
   let pairingCode: string | null = null
 
   const booleans = (session: AgentSession) => {
@@ -122,14 +137,21 @@ export function createSettingsModel(host: SettingsModelHost) {
         description: 'This device-wide setting lets agent browsing reach localhost and private networks.'
       })
     }
+    if (presenceSettings) {
+      for (const row of PRESENCE_ROWS) {
+        result.push({ id: presenceId(row.key), tab: 'Appearance', group: 'Agent effects', label: row.label, value: presenceSettings[row.key] ? 'On' : 'Off', description: row.description })
+      }
+    }
     return result.sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group))
   }
 
   async function load(): Promise<void> {
-    const [config, extension, workSlice] = await Promise.all([
+    const [config, extension, workSlice, presence] = await Promise.all([
       host.control<BrowserSettings>('terminal.browser.config'),
       host.control<ExtensionSettings>('terminal.browser.extension.status'),
-      host.control<WorkSliceSettings>('terminal.workSlice.settings.get')
+      host.control<WorkSliceSettings>('terminal.workSlice.settings.get'),
+      // An older harness has no presence settings: the page shows the rest.
+      host.control<{ config?: PresenceSettings }>('terminal.presence').catch(() => null)
     ])
     if (!config || typeof config.allowPrivate !== 'boolean' || !['isolated', 'brave'].includes(config.backend)) throw new Error('The Harness returned invalid browser settings.')
     if (!extension || typeof extension.connected !== 'boolean' || typeof extension.paired !== 'boolean' || !['stopped', 'pairing', 'waiting', 'connected', 'paused'].includes(extension.state)) throw new Error('The Harness returned invalid Brave extension status.')
@@ -137,6 +159,7 @@ export function createSettingsModel(host: SettingsModelHost) {
     browserSettings = { backend: config.backend, allowPrivate: config.allowPrivate }
     extensionSettings = extension
     workSliceSettings = { maxCompactions: workSlice.maxCompactions }
+    presenceSettings = validPresence(presence?.config)
     if (extension.paired) pairingCode = null
   }
 
@@ -150,6 +173,16 @@ export function createSettingsModel(host: SettingsModelHost) {
       const saved = await host.control<WorkSliceSettings>('terminal.workSlice.settings.update', { maxCompactions })
       if (!saved || !Number.isSafeInteger(saved.maxCompactions) || saved.maxCompactions < 0) throw new Error('The Harness returned invalid compaction guard settings.')
       workSliceSettings = { maxCompactions: saved.maxCompactions }
+      host.refresh()
+      return
+    }
+
+    const presenceRow = PRESENCE_ROWS.find(row => presenceId(row.key) === id)
+    if (presenceRow) {
+      if (!presenceSettings) return
+      const saved = validPresence(await host.control<PresenceSettings>('terminal.presence.configure', { [presenceRow.key]: !presenceSettings[presenceRow.key] }))
+      if (!saved) throw new Error('The Harness returned invalid agent effect settings.')
+      presenceSettings = saved
       host.refresh()
       return
     }
@@ -239,4 +272,11 @@ export function createSettingsModel(host: SettingsModelHost) {
   }
 
   return { items, apply, load }
+}
+
+function validPresence(value: unknown): PresenceSettings | null {
+  const record = value as Partial<PresenceSettings> | null | undefined
+  return record && typeof record.browser === 'boolean' && typeof record.desktop === 'boolean' && typeof record.terminal === 'boolean'
+    ? { browser: record.browser, desktop: record.desktop, terminal: record.terminal }
+    : null
 }

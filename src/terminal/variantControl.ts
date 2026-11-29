@@ -7,6 +7,7 @@ import { HarnessError, invalid } from '../core/errors'
 import type { Bus } from '../core/bus'
 import type { Refinements } from '../refine/service'
 import { readSummary } from '../refine/runner'
+import { foundationVariant } from '../spaces/foundation'
 import * as store from '../variant/store'
 
 export interface VariantControlContext {
@@ -86,6 +87,28 @@ export function variantCall(ctx: VariantControlContext, call: string, params: Re
       const from = store.resolveRef(root, scope, textParam(params, 'from'))
       const components = Array.isArray(params.components) ? params.components.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim()) : []
       const record = store.revertComponents(root, scope, from, components)
+      changed()
+      return record
+    }
+    case 'files': {
+      // Each file's state, as the Variant page and Bench show it (fv-08).
+      const version = store.resolveRef(root, scope, typeof params.version === 'string' && params.version.trim() ? params.version.trim() : ctx.pinned ?? 'head')
+      return { version, space: store.spaceOf(root, scope), files: store.fileStates(root, scope, version), ...store.rebaseStatus(root, scope) }
+    }
+    case 'reset': {
+      // Reset to Foundation: the named paths (or every Foundation file) inherit their default again.
+      const space = store.spaceOf(root, scope)
+      if (!space) throw invalid('Only a space\'s agent has a Foundation to reset to.')
+      const current = store.headVariant(root, scope)
+      if (!current) throw invalid(`The variant '${scope}' has no version yet.`)
+      const defaults = foundationVariant(space)
+      const paths = Array.isArray(params.paths) && params.paths.length ? params.paths.filter((entry): entry is string => typeof entry === 'string') : Object.keys(defaults)
+      const next = { ...current.variant }
+      for (const rel of paths) {
+        if (defaults[rel] === undefined) throw invalid(`${rel} has no Foundation default.`)
+        next[rel] = defaults[rel]!
+      }
+      const record = store.commit(root, scope, next, { kind: 'edit', note: `Reset ${paths.join(', ')} to the Foundation`, components: paths })
       changed()
       return record
     }

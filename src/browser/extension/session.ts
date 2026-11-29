@@ -1,7 +1,9 @@
 import type { NetworkPolicy } from '../network'
 import type { Download } from '../session'
+import { toolAttachmentRefSchema, type ToolAttachmentRef } from '../../sessions/contracts'
 import type { BrowserToolElement, BrowserToolLocator, BrowserToolPage, BrowserToolSession, BrowserToolTab } from '../tools'
 import type { BrowserExtensionBridge } from './bridge'
+import { PRESENCE_SCRIPT, PRESENCE_VERSION } from '../../presence/overlayScript'
 
 /** What a browser that answers named operations looks like: the Brave extension's bridge, or a host application's own browser. */
 export interface RemoteBrowser {
@@ -21,6 +23,11 @@ export interface RemoteBrowserSessionOptions {
   remoteName?: string
   /** Names a tab in errors: "Brave tab b7 is no longer available." */
   tabName?: string
+  /**
+   * Whether the person wants the in-page presence overlay now. The remote draws it as part of each
+   * operation; it is told once (`presence.install`, with the script) and again whenever this changes.
+   */
+  presence?: () => boolean
 }
 
 interface RemoteTab {
@@ -54,6 +61,8 @@ export class RemoteBrowserSession implements BrowserToolSession {
   private idle: NodeJS.Timeout | null = null
   private readonly idleMs: number
   readonly downloads: Download[] = []
+  /** Whether the remote keeps a stored image of the page for the run's record; cleared once it says it does not. */
+  previews = true
   readonly profileNote: string | null
   private readonly remoteName: string
   private readonly tabName: string
@@ -78,7 +87,20 @@ export class RemoteBrowserSession implements BrowserToolSession {
     this.idle.unref?.()
   }
 
+  private presenceSent: string | null = null
+
+  /** Hands the remote the overlay and whether to draw it. A remote that does not know the operation keeps working without it. */
+  private async sendPresence(): Promise<void> {
+    if (!this.options.presence) return
+    const enabled = this.options.presence()
+    const key = `${PRESENCE_VERSION}:${enabled}`
+    if (this.presenceSent === key) return
+    this.presenceSent = key
+    await this.options.bridge.request({ op: 'presence.install', version: PRESENCE_VERSION, enabled, script: PRESENCE_SCRIPT }).catch(() => undefined)
+  }
+
   async invoke<T>(operation: Record<string, unknown>): Promise<T> {
+    await this.sendPresence()
     const response = await this.options.bridge.request(operation)
     if (!isRecord(response) || typeof response.ok !== 'boolean') throw new Error(`The ${this.remoteName} returned an invalid response.`)
     if (!response.ok) throw new Error(typeof response.error === 'string' ? response.error : `The ${this.remoteName} could not complete the operation.`)
@@ -93,7 +115,10 @@ export class RemoteBrowserSession implements BrowserToolSession {
     const remote = await this.invoke<RemoteTab[]>({ op: 'tabs.list' })
     if (!Array.isArray(remote)) throw new Error(`The ${this.remoteName} returned an invalid tab list.`)
     const live = new Set<string>()
-    this.current = null
+    // The tab the agent is on stays its tab: the person bringing another one to the front does not move the agent's
+    // next call that names no tab onto theirs. A session with no tab yet starts on the one the person is reading.
+    const previous = this.current
+    let active: string | null = null
     for (const entry of remote) {
       if (!isRecord(entry) || !Number.isInteger(entry.tabId) || typeof entry.url !== 'string' || typeof entry.title !== 'string' || !Number.isInteger(entry.generation)) continue
       if (await this.options.network.refusal(entry.url)) continue
@@ -112,10 +137,10 @@ export class RemoteBrowserSession implements BrowserToolSession {
           page: new BravePage(this, id)
         })
       }
-      if (entry.active === true) this.current = id
+      if (entry.active === true) active = id
     }
     for (const id of this.tabs.keys()) if (!live.has(id)) this.tabs.delete(id)
-    if (this.current && !this.tabs.has(this.current)) this.current = null
+    this.current = previous && live.has(previous) ? previous : active && live.has(active) ? active : null
   }
 
   async refresh(): Promise<void> {
@@ -187,7 +212,7 @@ const BRAVE_NOTE = 'Brave is using your existing profile. Only normal tabs on si
 
 /** The person's own Brave, through the extension. */
 export class BraveBrowserSession extends RemoteBrowserSession {
-  constructor(options: { bridge: BrowserExtensionBridge; network: NetworkPolicy; idleMs: number; onIdle: () => void }) {
+  constructor(options: { bridge: BrowserExtensionBridge; network: NetworkPolicy; idleMs: number; onIdle: () => void; presence?: () => boolean }) {
     super({ ...options, profileNote: BRAVE_NOTE, idPrefix: 'b', remoteName: 'Brave extension', tabName: 'Brave tab' })
   }
 }
@@ -291,6 +316,18 @@ class BravePage implements BrowserToolPage {
 
   async screenshot(options: { type: 'jpeg'; quality: number }): Promise<Buffer> {
     return this.capture(options)
+  }
+
+  /** Asks the host for its stored image of the page. A remote that keeps none (Brave) answers with an error, once. */
+  async preview(): Promise<ToolAttachmentRef | null> {
+    if (!this.session.previews) return null
+    try {
+      const parsed = toolAttachmentRefSchema.safeParse(await this.session.invoke<unknown>({ op: 'page.preview', tabId: this.tab.remote.tabId }))
+      return parsed.success ? parsed.data : null
+    } catch {
+      this.session.previews = false
+      return null
+    }
   }
 
   getByRef(ref: string): BrowserToolLocator {

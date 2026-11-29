@@ -1,6 +1,7 @@
 // Everything a host process can ask of the harness, by name. Each method takes one JSON object
 // and returns JSON; the in-process API these call is the same one a Node application uses
 // directly. Methods are grouped by the part of the harness they belong to.
+import { parseReviewComments, withReviewComments } from '../changes/reviewComments'
 import { ensureSharedDir, nativeConfig } from '../accounts/env'
 import { audit, readAudit, summaryAuthentication } from '../accounts/store'
 import type { Effort } from '../core/effort'
@@ -27,22 +28,27 @@ import { selectHistory } from '../sessions/history'
 import { endSession, pauseSession } from '../sessions/sessionControl'
 import { sessionStatuses } from '../sessions/sessionStatus'
 import { runsSince } from '../sessions/runIndex'
-import { findRun, listRuns, loadRun, pendingDecisions, readEvents, runFamily, snapshot } from '../sessions/runStore'
+import { findRun, listRuns, loadRun, pendingDecisions, readEvents, runFamily, snapshot, updateRun } from '../sessions/runStore'
 import type { SubagentInput } from '../sessions/subagents'
 import type { SessionRunInput } from '../sessions/sessions'
 import type { RemoteInterfaceChoice } from '../remote/addresses'
 import type { TerminalPrepareInput } from '../terminal/terminals'
 import { todoOf } from '../tools/todo'
 import { dispatch } from '../tools/dispatch'
+import { listSkills } from '../tools/defaultSkills'
 import * as components from '../variant/components'
 import { materialise, type VariantChoice } from '../variant/materialise'
-import { ALL_PRESET_IDS, parsePresetId, PRESET_IDS, PRESETS, resolvePreset } from '../presets/presets'
+import { ALL_PRESET_IDS, parsePresetId, PRESETS, resolvePreset } from '../presets/presets'
 import { inspectPreset } from '../presets/inspect'
-import { resetPresetVariant, seedPresetVariants, seedVariant, upgradeUntouchedPresets } from '../variant/seed'
+import { inspectAgent } from '../spaces/inspect'
+import { migrateSpaceScopes, resetPresetVariant, seedPresetVariants, seedVariant } from '../variant/seed'
+import { foundationId, foundationVariant, normalizeSpaceId, SPACE_IDS, type SpaceId } from '../spaces/foundation'
 import * as variants from '../variant/store'
 import { PI_SURFACE, type Variant } from '../variant/surface'
 import { applyEdit, autotrigger, VariantError, validate } from '../variant/variant'
 import { optional, text, type Params } from './params'
+import { questionOptionSchema } from '../sessions/contracts'
+import type { QuestionInput } from '../sessions/registry'
 import type { Handler } from './rpc'
 import { filesMethods } from '../files/methods'
 const questionAnswer = (value: unknown): { selected: string[]; text?: string; notes?: Record<string, string> } => {
@@ -53,6 +59,25 @@ const questionAnswer = (value: unknown): { selected: string[]; text?: string; no
     ...(answer.notes && typeof answer.notes === 'object' && !Array.isArray(answer.notes)
       ? { notes: Object.fromEntries(Object.entries(answer.notes).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }
       : {})
+  }
+}
+/**
+ * A question an application's tool asks the person in a live run (`runs.requestAnswer`): the same shape a Harness
+ * tool asks with, minus anything only the Harness's own `ask_user` may set.
+ */
+export const questionRequest = (params: Params): QuestionInput => {
+  if (!Array.isArray(params.options)) throw invalid('options must be an array.')
+  return {
+    question: text(params, 'question'),
+    ...(typeof params.summary === 'string' && params.summary.trim() ? { summary: params.summary.trim() } : {}),
+    options: params.options.map((option: unknown) => {
+      const parsed = questionOptionSchema.omit({ sketch: true }).safeParse(option)
+      if (!parsed.success) throw invalid('Each option needs a label.')
+      return parsed.data
+    }),
+    multiSelect: params.multiSelect === true,
+    allowText: params.allowText === true,
+    userOnly: params.userOnly === true
   }
 }
 const sessionRef = (params: Params): control.SessionRef => ({ sessionDir: text(params, 'sessionDir'), sessionFile: optional(params, 'sessionFile'), cwd: optional(params, 'cwd') })
@@ -75,6 +100,25 @@ function check(variant: Variant): { ok: true; census: ReturnType<typeof validate
   } catch (error) {
     return { ok: false, problems: error instanceof VariantError ? error.problems : [error instanceof Error ? error.message : String(error)] }
   }
+}
+
+/** A space as `spaces.list` reports it: its registry entry and the Foundation its agent builds on. */
+function spaceSummary(space: SpaceId): typeof PRESETS[SpaceId] & { foundation: ReturnType<typeof foundationId> } {
+  return { ...PRESETS[space], foundation: foundationId(space) }
+}
+
+/** The space a request names, by `space` or the old `preset`, mapped to its id (bench → workbench, office → chat). */
+function spaceParam(params: Params, required: false): SpaceId | null
+function spaceParam(params: Params, required: true): SpaceId
+function spaceParam(params: Params, required: boolean): SpaceId | null {
+  const value = optional(params, 'space') ?? optional(params, 'preset')
+  if (!value) {
+    if (required) throw invalid('Name a space: chat, code or bench.')
+    return null
+  }
+  const space = normalizeSpaceId(value)
+  if (!space) throw invalid(`Unknown space '${value}'. Choose one of: chat, code, bench.`)
+  return space
 }
 
 export function methods(harness: Harness): Record<string, Handler> {
@@ -114,9 +158,17 @@ export function methods(harness: Harness): Record<string, Handler> {
     'personalShell.write': (params: Params) => harness.personalShells.write(text(params, 'id'), params.data),
     'personalShell.resize': (params: Params) => harness.personalShells.resize(text(params, 'id'), params as any),
     'personalShell.close': (params: Params) => harness.personalShells.close(text(params, 'id')),
+    // Every shell the caller's host owns, for showing which are open and running. `personalShell.changed` says to read it again.
+    'personalShell.list': () => harness.personalShells.list(),
+    // The host saw a shell change on its own (one exited); listeners are told to read the list again.
+    'personalShell.reportChanged': () => harness.personalShells.reportChanged(),
 
     // A person's file browsing of a project: a host action, never a model tool, and paths stay inside the project.
     ...filesMethods(root),
+
+    // Which agent-presence effects a person wants: the browser overlay, the desktop overlay, the terminal glow.
+    'presence.config': () => harness.presence.config(),
+    'presence.configure': (params: Params) => harness.presence.configure(params),
 
     // ---- Accounts --------------------------------------------------------------------------------
     'accounts.list': () => accounts.overview(),
@@ -144,6 +196,8 @@ export function methods(harness: Harness): Record<string, Handler> {
     'accounts.signOut': (params: Params) => accounts.signOut(text(params, 'accountId')),
     'accounts.providers': () => accounts.providers(),
     'accounts.models': (params: Params) => accounts.models(optional(params, 'accountId')),
+    // The same list after fetching the newest provider catalogues, so a recently released model appears.
+    'accounts.refreshModels': (params: Params) => accounts.refreshModels(optional(params, 'accountId')),
     'accounts.defaultModel': (params: Params) => accounts.defaultModel(optional(params, 'accountId')),
     'accounts.selection': (params: Params) => accounts.selection(text(params, 'accountId')),
     'accounts.select': (params: Params) => accounts.select(text(params, 'accountId'), {
@@ -170,25 +224,63 @@ export function methods(harness: Harness): Record<string, Handler> {
     'approvals.forget': (params: Params) => approvals.forget(text(params, 'sessionId'), text(params, 'target')),
     'approvals.forgetSession': (params: Params) => approvals.forgetSession(text(params, 'sessionId')),
 
-    // ---- Presets: domain profiles (chat, workbench, code; office is legacy) -----------------
-    'presets.list': () => PRESET_IDS.map((id) => PRESETS[id]),
-    'presets.get': (params: Params) => resolvePreset(optional(params, 'preset')),
-    'presets.seed': (params: Params) => {
-      const requested = optional(params, 'preset')
+    // ---- Spaces: Chat, Code and Bench (specs/spaces). `presets.*` are the same methods. ----------
+    'spaces.list': () => SPACE_IDS.map(spaceSummary),
+    'spaces.get': (params: Params) => spaceSummary(spaceParam(params, true)),
+    'spaces.seed': (params: Params) => {
+      const requested = optional(params, 'space') ?? optional(params, 'preset')
       if (requested) {
-        const preset = parsePresetId(requested)
-        if (!variants.head(root(), preset)) {
-          variants.seed(root(), preset, seedVariant(root(), { agentId: preset }), `Initial ${preset} preset variant`)
-          variantsChanged(preset)
+        const space = spaceParam(params, true)
+        if (!variants.head(root(), space)) {
+          variants.seed(root(), space, seedVariant(root(), { agentId: space }), `Initial ${space} agent`)
+          variantsChanged(space)
         }
       } else {
         seedPresetVariants(root())
+        for (const migrated of migrateSpaceScopes(root())) variantsChanged(migrated)
       }
-        for (const upgraded of upgradeUntouchedPresets(root())) variantsChanged(upgraded)
-      return { seeded: Object.fromEntries(ALL_PRESET_IDS.map((preset) => [preset, variants.head(root(), preset)?.fingerprint ?? ''])) }
+      return { seeded: Object.fromEntries(ALL_PRESET_IDS.map((preset) => [preset, variants.head(root(), PRESETS[preset].defaultVariantScope)?.fingerprint ?? ''])) }
     },
+    // A space's agents (its own and forks), and making or removing a fork (spaces-06).
+    'spaces.agents': (params: Params) => {
+      const space = spaceParam(params, true)
+      return variants.agentsOf(root(), space, PRESETS[space].defaultAgent)
+    },
+    'spaces.fork': (params: Params) => {
+      const space = spaceParam(params, true)
+      const agent = variants.fork(root(), space, optional(params, 'from') ?? space, text(params, 'name'))
+      variantsChanged(agent.scope)
+      return agent
+    },
+    'spaces.removeAgent': (params: Params) => {
+      const scope = text(params, 'scope')
+      variants.removeFork(root(), scope)
+      variantsChanged(scope)
+      return { removed: scope }
+    },
+    'presets.list': () => SPACE_IDS.map(spaceSummary),
+    'presets.get': (params: Params) => resolvePreset(optional(params, 'preset')),
+    'presets.seed': (params: Params) => foundation['spaces.seed']!(params),
+    'spaces.reset': (params: Params) => foundation['presets.reset']!({ preset: spaceParam(params, true) }),
+    'spaces.inspect': (params: Params) => foundation['agents.inspect']!({ ...params, space: spaceParam(params, true) }),
+    // What any agent (a space's own, a fork, or a subagent profile) gives the model, for any build (specs/agent-inspection).
+    'agents.inspect': (params: Params) => inspectAgent(harness, {
+      space: optional(params, 'space') ?? optional(params, 'preset'),
+      scope: optional(params, 'scope'),
+      version: optional(params, 'version'),
+      defaults: optional(params, 'defaults'),
+      profile: optional(params, 'profile'),
+      cwd: optional(params, 'cwd'),
+      accountId: optional(params, 'accountId'),
+      projectId: optional(params, 'projectId'),
+      agentId: optional(params, 'agentId'),
+      model: optional(params, 'model'),
+      context: params.context as CallerContext | undefined,
+      launch: params.launch as Launch | undefined,
+      tools: Array.isArray(params.tools) ? params.tools.filter((item): item is string => typeof item === 'string') : undefined,
+      connections: params.connections !== false
+    }),
 
-    // ---- Variants: the eight components that shape an agent ---------------------------------
     // What a preset tells the model, section by section, with who owns each part. Read-only.
     'presets.inspect': (params: Params) => inspectPreset(harness, {
       preset: text(params, 'preset'),
@@ -204,12 +296,13 @@ export function methods(harness: Harness): Record<string, Handler> {
     }),
     // Puts the preset's own c1, c2 and c4 back as a new version; `variants.restore` undoes it.
     'presets.reset': (params: Params) => {
-      const preset = parsePresetId(text(params, 'preset'))
-      const result = resetPresetVariant(root(), preset)
-      if (result.changed) variantsChanged(preset)
+      const space = normalizeSpaceId(parsePresetId(text(params, 'preset')))!
+      const result = resetPresetVariant(root(), space)
+      if (result.changed) variantsChanged(space)
       return result
     },
 
+    // ---- Variants: the eight components that shape an agent ---------------------------------
     'variants.surface': () => PI_SURFACE,
     'variants.list': () => variants.scopes(root()).map((scope) => {
       const head = variants.head(root(), scope)
@@ -221,7 +314,33 @@ export function methods(harness: Harness): Record<string, Handler> {
       const fp = optional(params, 'version') ?? head?.fingerprint ?? null
       if (!fp) return { scope, head: null, version: null, variant: null, plugins: [] }
       const variant = variants.readVersion(root(), scope, fp)
-      return { scope, head, version: variants.versionRecord(root(), scope, fp), variant, plugins: harness.trust.review(variant), probeCode: harness.trust.probeCode(scope) }
+      return {
+        scope, head, version: variants.versionRecord(root(), scope, fp), variant, plugins: harness.trust.review(variant), probeCode: harness.trust.probeCode(scope),
+        // What Bench shows per file, and whether a release left the head unable to build (fv-04, fv-05).
+        space: variants.spaceOf(root(), scope), foundation: variants.foundationOf(root(), scope),
+        files: variants.fileStates(root(), scope, fp), ...variants.rebaseStatus(root(), scope),
+        drafts: variants.drafts(root(), scope)
+      }
+    },
+    // The three texts of a pinned file: the base it was edited from, today's Foundation default, and its own.
+    'variants.baseCompare': (params: Params) => {
+      const scope = text(params, 'scope')
+      return variants.baseComparison(root(), scope, variants.resolveRef(root(), scope, optional(params, 'version') ?? 'head'), text(params, 'path'))
+    },
+    'variants.drafts': (params: Params) => variants.drafts(root(), text(params, 'scope')),
+    // Makes a draft (or any version) the head. Plugin code in it must be trusted first.
+    'variants.adopt': (params: Params) => {
+      const scope = text(params, 'scope')
+      const fp = variants.resolveRef(root(), scope, text(params, 'version'))
+      const head = variants.adopt(root(), scope, fp, (variant) => harness.trust.review(variant).filter((plugin) => !plugin.trusted).map((plugin) => plugin.path), optional(params, 'note') ?? undefined)
+      variantsChanged(scope)
+      return head
+    },
+    'variants.reject': (params: Params) => {
+      const scope = text(params, 'scope')
+      const draft = variants.reject(root(), scope, variants.resolveRef(root(), scope, text(params, 'version')))
+      variantsChanged(scope)
+      return draft
     },
     'variants.lineage': (params: Params) => variants.lineage(root(), text(params, 'scope')),
     'variants.compare': (params: Params) => variants.compare(root(), text(params, 'scope'), text(params, 'from'), text(params, 'to')),
@@ -231,12 +350,32 @@ export function methods(harness: Harness): Record<string, Handler> {
       return { ...check(variant), repaired, variant }
     },
     // A whole variant, or an edit of the head that names only the files it changes (null removes one).
+    // `inherit` names Foundation files to take the default for again; `rebase` keeps pinned text on the
+    // new default ("keep mine"); `draft: true` saves without moving the head (fv-02, fv-04, fv-07).
     'variants.save': (params: Params) => {
       const scope = text(params, 'scope')
-      const base = variants.headVariant(root(), scope)?.variant ?? {}
+      const from = optional(params, 'from')
+      const base = from ? variants.readVersion(root(), scope, variants.resolveRef(root(), scope, from)) : variants.headVariant(root(), scope)?.variant ?? {}
       const variant = params.variant !== undefined ? variantOf(params.variant) : applyEdit(base, (params.edit ?? {}) as Record<string, string | null>)
+      const names = (value: unknown): string[] => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+      const space = variants.spaceOf(root(), scope)
+      if (names(params.inherit).length) {
+        if (!space) throw invalid('Only a space\'s agent inherits from a Foundation.')
+        const defaults = foundationVariant(space)
+        for (const rel of names(params.inherit)) {
+          if (defaults[rel] === undefined) throw invalid(`${rel} has no Foundation default.`)
+          variant[rel] = defaults[rel]!
+        }
+      }
       if (params.repair === true) autotrigger(PI_SURFACE, variant)
-      const record = variants.commit(root(), scope, variant, { kind: params.source === 'import' ? 'import' : 'edit', note: optional(params, 'note') ?? undefined, components: Array.isArray(params.components) ? params.components : undefined })
+      const source = { kind: params.source === 'import' ? 'import' as const : 'edit' as const, note: optional(params, 'note') ?? undefined, components: Array.isArray(params.components) ? params.components : undefined }
+      const options = { rebase: names(params.rebase) }
+      if (params.draft === true) {
+        const saved = variants.saveDraft(root(), scope, variant, source, options)
+        variantsChanged(scope)
+        return { ...saved.record, draft: saved.draft }
+      }
+      const record = variants.commit(root(), scope, variant, source, options)
       variantsChanged(scope)
       return record
     },
@@ -306,8 +445,45 @@ export function methods(harness: Harness): Record<string, Handler> {
     // The component library (skills, rules and prompts kept as files), and adding one to a variant.
     'variants.components': () => components.list(root()),
     'variants.readComponent': (params: Params) => components.read(root(), text(params, 'id')),
-    'variants.createComponent': (params: Params) => components.create(root(), text(params, 'kind') as components.ComponentKind, text(params, 'name')),
-    'variants.importComponents': (params: Params) => components.importItems(root(), (optional(params, 'kind') ?? 'skills') as components.ComponentKind, Array.isArray(params.items) ? params.items : []),
+    'variants.writeComponent': (params: Params) => {
+      const saved = components.write(root(), text(params, 'id'), text(params, 'content'), text(params, 'hash'))
+      harness.bus.emit({ type: 'plugins.changed' })
+      return saved
+    },
+    'variants.removeComponent': (params: Params) => {
+      const id = text(params, 'id')
+      const result = components.remove(root(), id, typeof params.hash === 'string' ? params.hash : null)
+      if (id.startsWith('skills/')) plugins.forgetSkill(harness, id.slice('skills/'.length))
+      harness.bus.emit({ type: 'plugins.changed' })
+      return result
+    },
+    'variants.createComponent': async (params: Params) => {
+      const kind = text(params, 'kind') as components.ComponentKind
+      const name = text(params, 'name')
+      if (kind === 'skills') await plugins.assertSkillNamesFree(harness, [components.componentSlug(name)], pluginScope(params))
+      const items = components.create(root(), kind, name)
+      harness.bus.emit({ type: 'plugins.changed' })
+      return items
+    },
+    'variants.importComponents': async (params: Params) => {
+      const kind = (optional(params, 'kind') ?? 'skills') as components.ComponentKind
+      const items = Array.isArray(params.items) ? params.items : []
+      if (kind === 'skills') {
+        const names = items.flatMap((item) => item && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string' ? [components.componentSlug((item as { name: string }).name)] : [])
+        await plugins.assertSkillNamesFree(harness, names, pluginScope(params))
+      }
+      const result = components.importItems(root(), kind, items)
+      harness.bus.emit({ type: 'plugins.changed' })
+      return result
+    },
+    'variants.importSkillFolder': async (params: Params) => {
+      const path = text(params, 'path')
+      const { name } = components.skillFolderOf(path)
+      await plugins.assertSkillNamesFree(harness, [name], pluginScope(params))
+      const items = components.importSkillFolder(root(), path)
+      harness.bus.emit({ type: 'plugins.changed' })
+      return items
+    },
     'variants.addComponent': (params: Params) => {
       const scope = text(params, 'scope')
       const base = params.variant !== undefined ? variantOf(params.variant) : variants.headVariant(root(), scope)?.variant ?? {}
@@ -414,7 +590,11 @@ export function methods(harness: Harness): Record<string, Handler> {
     // A hidden steer is the harness's own text, saved as a hidden message instead (ADR-0089).
     'runs.steer': async (params: Params) => {
       const runId = text(params, 'runId')
-      await runs.steer(runId, text(params, 'text'), params.hidden === true ? { hidden: true } : undefined)
+      const comments = params.hidden === true ? undefined : parseReviewComments(params.reviewComments)
+      const message = typeof params.text === 'string' ? params.text : ''
+      if (!message.trim() && !comments) throw invalid('text is required.')
+      await runs.steer(runId, withReviewComments(message, comments), params.hidden === true ? { hidden: true } : undefined)
+      if (comments) updateRun(root(), runId, (record) => { record.reviewComments = [...(record.reviewComments ?? []), ...comments] })
       return { runId }
     },
     // What the application reports into a live run, and an approval it asks a person for.
@@ -435,6 +615,11 @@ export function methods(harness: Harness): Record<string, Handler> {
         ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {})
       })
       return { decision }
+    },
+    'runs.requestAnswer': async (params: Params) => {
+      const run = runs.active(text(params, 'runId'))
+      if (!run) throw new HarnessError('run_not_active', 'The asking run has ended.')
+      return run.requestAnswer(questionRequest(params))
     },
     'runs.resolveApproval': (params: Params) => runs.resolveApproval(text(params, 'runId'), text(params, 'approvalId'), params.decision),
     'runs.answerQuestion': (params: Params) => runs.answerQuestion(text(params, 'runId'), text(params, 'questionId'), questionAnswer(params.answer)),
@@ -457,7 +642,7 @@ export function methods(harness: Harness): Record<string, Handler> {
     },
     'sessions.pause': (params: Params) => pauseSession({ runs, sessions, terminals }, text(params, 'sessionId')),
     'sessions.end': (params: Params) => endSession({ runs, sessions, terminals }, text(params, 'sessionId')),
-    'sessions.followUp': (params: Params) => sessions.followUp(text(params, 'sessionId'), text(params, 'text'), params.context),
+    'sessions.followUp': (params: Params) => sessions.followUp(text(params, 'sessionId'), typeof params.text === 'string' ? params.text : '', params.context, params.reviewComments),
     // Remote control of a host's live session from a phone (page 15). These are host calls: starting a
     // pairing and allowing a device are decisions of the person at the host's screen (INV-RC-7).
     'sessions.share.grant': (params: Params) => harness.sessionSharing.grant(text(params, 'sessionId')),
@@ -483,6 +668,8 @@ export function methods(harness: Harness): Record<string, Handler> {
     'sessions.fork': (params: Params) => control.fork({ ...sessionRef(params), entryId: text(params, 'entryId'), targetDir: text(params, 'targetDir') }),
     'sessions.clone': (params: Params) => control.clone({ ...sessionRef(params), targetDir: text(params, 'targetDir') }),
     'sessions.rename': (params: Params) => { sessions.live.yieldHistory({ sessionDir: sessionRef(params).sessionDir }); return control.rename({ ...sessionRef(params), name: text(params, 'name') }) },
+    // The name Pi holds for a saved history, for a host that shows it without reading the file.
+    'sessions.name': (params: Params) => control.sessionName(sessionRef(params)),
     'sessions.lastReply': (params: Params) => control.lastReply(sessionRef(params)),
     'sessions.export': (params: Params) => control.exportJsonl({ ...sessionRef(params), path: text(params, 'path') }),
     // Each structured turn loads its resources fresh; this reloads what lives between turns.
@@ -493,6 +680,27 @@ export function methods(harness: Harness): Record<string, Handler> {
 
     // ---- Commands ----------------------------------------------------------------------------------
     'commands.list': async (params: Params) => listCommands(await plugins.list(harness, pluginScope(params))),
+
+    // The skills a session for this account, folder and agent can load: what the terminal's `$` lists.
+    'skills.list': async (params: Params) => {
+      const scope = pluginScope(params)
+      const [listed, loading] = await Promise.all([plugins.list(harness, scope), plugins.loadingFor(harness, scope)])
+      const contributions = listed.flatMap((plugin) => plugin.contributions.filter((item) => item.state === 'on').map((item) => item.id))
+      const head = scope.agentId ? variants.head(root(), scope.agentId) : null
+      const variantDir = head && scope.agentId ? variants.versionPath(root(), scope.agentId, head.fingerprint) : null
+      return listSkills(variantDir, contributions, loading?.skillPaths ?? [])
+    },
+
+    // One skill's text for a person reading it. The path comes from the plugin list, never from the caller.
+    'skills.read': async (params: Params) => {
+      const scope = pluginScope(params)
+      const pluginId = text(params, 'pluginId')
+      const name = text(params, 'name')
+      const plugin = (await plugins.list(harness, scope)).find((candidate) => candidate.id === pluginId)
+      const item = plugin?.contributions.find((entry) => entry.kind === 'skill' && entry.name === name)
+      if (!plugin || !item?.path) throw invalid('That skill is not part of this plugin.')
+      return { name: item.name, description: item.description, path: item.path, content: components.readSkillText(item.path) }
+    },
 
     // ---- Terminal sessions -------------------------------------------------------------------------
     'terminal.prepare': (params: Params) => terminals.prepare(params as TerminalPrepareInput),

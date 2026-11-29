@@ -12,6 +12,7 @@ import { BUILT_IN_DYNAMIC, compile, toolGroups, type Launch } from '../prompt/co
 import type { Materialised } from '../variant/materialise'
 import { ASK_USER } from '../tools/askUser'
 import { TODO_WRITE } from '../tools/todo'
+import { NEXT_STEPS } from '../tools/nextSteps'
 import { DEFAULT_TOOL_NAMES } from '../tools/definitions'
 import { VARIANT_PLUGIN } from './builtin'
 import type { Contribution, Inventory, InventoryItem, Plugin, PluginDescriptor } from './types'
@@ -89,7 +90,7 @@ export function inventory(input: InventoryInput): Inventory {
 
   const names = [...input.tools]
   const extensionToolNames = new Set(input.plugins.filter((plugin) => ['project', 'package', 'shared', 'home'].includes(plugin.source)).flatMap((plugin) => plugin.contributions.filter((entry) => entry.kind === 'tool' && entry.state === 'on').map((entry) => entry.name)))
-  for (const name of [ASK_USER, TODO_WRITE, ...DEFAULT_TOOL_NAMES, ...(input.connections ? ['mcp_list_tools', 'mcp_call_tool'] : [])]) if (!names.includes(name)) names.push(name)
+  for (const name of [ASK_USER, TODO_WRITE, NEXT_STEPS, ...DEFAULT_TOOL_NAMES, ...(input.connections ? ['mcp_list_tools', 'mcp_call_tool'] : [])]) if (!names.includes(name)) names.push(name)
   for (const name of names) {
     if (extensionToolNames.has(name)) continue
     const plugin = descriptors.find((descriptor) => descriptor.tools?.some((tool) => tool.name === name))

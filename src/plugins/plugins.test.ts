@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { Bus } from '../core/bus'
 import type { Attachments } from './attachments'
 import { loadResources, type TurnParams } from '../sessions/runner'
+import { PI_PREAMBLE } from '../prompt/piPrompt'
 import { piResolver, type Found } from './discover'
 import { Plugins } from './plugins'
 import { projectCode } from './trust'
@@ -170,6 +171,8 @@ describe('a Pi session loader', () => {
     expect(ran(markers)).toEqual({ shared: true, project: false, packaged: true })
     expect(loader.getSkills().skills.map((skill) => skill.name).sort()).toEqual(['alpha', 'beta', 'gamma'])
     expect(loader.getPrompts().prompts.map((prompt) => prompt.name)).toEqual(['review'])
+    // The compiler's preamble replaces Pi's own text, so the prompt carries no Pi docs or tool list (ADR-0118).
+    expect(loader.getSystemPrompt()).toBe(PI_PREAMBLE)
     expect(Object.values(plugins.registered()).map((entry) => [entry.commands, entry.hooks])).toEqual([
       [['shared'], ['tool_call']],
       [['packaged'], ['tool_call']]

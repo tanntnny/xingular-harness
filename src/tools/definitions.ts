@@ -7,7 +7,7 @@ export type HarnessCall =
   | 'trajectory.search' | 'trajectory.read'
   | 'wiki.search' | 'wiki.read' | 'wiki.list' | 'wiki.write'
   | 'case.save' | 'cases.list' | 'cases.read'
-  | 'skill.load' | 'plugin.propose'
+  | 'skill.load' | 'plugin.propose' | 'plugin.requestSkill'
 
 /** A JSON Schema object, kept loose so TypeBox, MCP, and the CLI can all use it. */
 export type JsonSchema = { type: string; properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown }
@@ -151,6 +151,27 @@ export const PLUGIN_PROPOSAL_TOOLS: HarnessToolDefinition[] = [{
       files: { type: 'object', additionalProperties: { type: 'string' }, description: 'Relative file paths and complete UTF-8 text contents; omit package.json' }
     },
     required: ['name', 'description', 'files']
+  }
+}, {
+  name: 'request_skill',
+  call: 'plugin.requestSkill',
+  label: 'Request a skill',
+  description: 'Propose creating or editing a reusable skill in the person’s library (Yours). Use action edit only when the person asks to update an existing Yours skill. Omitted fields and files stay as they are; deletions and renames are not supported. Use it whenever the person asks you to create, make or save a skill, and when the work showed a repeatable procedure they would want again. Never write a skill into a skills folder yourself, and never propose one as a plugin. ' +
+    'This does not create, enable or load it: it saves a proposal the person reviews, then accepts or rejects. ' +
+    'A skill is a folder. Give the complete SKILL.md body as instructions (the harness writes the name and description frontmatter), and put supporting files in files: long reference material under references/, deterministic helper scripts under scripts/, templates and data under assets/. ' +
+    'Link each supporting file from the instructions by its relative path, such as references/api.md, and tell the reader to run scripts through an interpreter (python3 scripts/check.py); they are not executable.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['create', 'edit'], description: 'Default create; edit proposes an update to an existing Yours skill.' },
+      name: text('Lowercase skill name: letters, numbers, hyphens or underscores'),
+      description: text('One line for the skill frontmatter: when this skill applies'),
+      instructions: text('The full Markdown body of SKILL.md, after the frontmatter'),
+      files: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional supporting files: paths inside the skill folder under references/, scripts/ or assets/, to their complete UTF-8 text. Do not include SKILL.md.' }
+    },
+    required: ['name'],
+    if: { properties: { action: { const: 'edit' } }, required: ['action'] },
+    else: { required: ['description', 'instructions'] }
   }
 }]
 

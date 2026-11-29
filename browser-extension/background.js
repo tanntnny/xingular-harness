@@ -44,6 +44,40 @@ async function listTabs() {
   return result
 }
 
+// The agent-presence overlay (presence.js, generated from the Harness): an edge glow, the agent's
+// cursor, a highlight on the element acted on and a click ripple. The Harness says whether the
+// person wants it (`presence.install`); it is drawn only in tabs the agent already operates.
+async function presenceEnabled() {
+  const { presenceEnabled: enabled } = await chrome.storage.local.get(['presenceEnabled'])
+  return enabled !== false
+}
+
+async function present(tabId, method, ...args) {
+  if (!await presenceEnabled()) return
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['presence.js'] })
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [method, args],
+      func: (name, values) => {
+        const api = window[Symbol.for('xagent.presence')]
+        return api && typeof api[name] === 'function' ? api[name](...values) : undefined
+      }
+    })
+    await result?.result
+  } catch {}
+}
+
+/** Glides the agent cursor to an element's box (from boxFor: its centre and size) and waits for it to arrive. */
+async function presentAt(tabId, box, kind) {
+  if (!box) return present(tabId, 'note', kind)
+  await present(tabId, 'point', { x: box.x - box.width / 2, y: box.y - box.height / 2, width: box.width, height: box.height }, kind)
+}
+
+async function boxOrNull(tabId, backendDOMNodeId) {
+  try { return await boxFor(tabId, backendDOMNodeId) } catch { return null }
+}
+
 async function tellTab(tabId, message) {
   try {
     await chrome.tabs.sendMessage(tabId, message)
@@ -278,14 +312,15 @@ async function executeElement(tabId, operation) {
   const method = operation.method
   if (method === 'click') {
     const button = ['right', 'middle'].includes(operation.button) ? operation.button : 'left'
-    const { x, y } = await boxFor(tabId, backendDOMNodeId)
+    const box = await boxFor(tabId, backendDOMNodeId)
+    const { x, y } = box
+    await presentAt(tabId, box, 'click')
     const count = operation.double === true ? 2 : 1
     for (let index = 1; index <= count; index++) {
       await send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button })
       await send(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: index })
       await send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: index })
     }
-    await tellTab(tabId, { type: 'pulse', x, y })
     return null
   }
   if (method === 'evaluate') {
@@ -307,6 +342,7 @@ async function executeElement(tabId, operation) {
       return true;
     }`)
     if (!accepted) throw new Error('That ref is not a text field.')
+    await presentAt(tabId, await boxOrNull(tabId, backendDOMNodeId), 'type')
     await send(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 })
     await send(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 })
     await send(tabId, 'Input.insertText', { text: String(operation.text || '') })
@@ -314,11 +350,13 @@ async function executeElement(tabId, operation) {
   }
   if (method === 'press') {
     if (Number.isInteger(backendDOMNodeId)) await callOnNode(tabId, backendDOMNodeId, 'function(){ this.focus(); return true; }')
+    await presentAt(tabId, await boxOrNull(tabId, backendDOMNodeId), 'press')
     await pressKey(tabId, String(operation.key || ''))
     return null
   }
   if (method === 'select') {
     const values = Array.isArray(operation.values) ? operation.values.filter(value => typeof value === 'string').slice(0, 100) : []
+    await presentAt(tabId, await boxOrNull(tabId, backendDOMNodeId), 'select')
     const result = await callOnNode(tabId, backendDOMNodeId, `function(values){
       if (!(this instanceof HTMLSelectElement)) return null;
       const wanted=new Set(values);
@@ -332,6 +370,7 @@ async function executeElement(tabId, operation) {
   }
   if (method === 'scrollIntoView') {
     await callOnNode(tabId, backendDOMNodeId, 'function(){ this.scrollIntoView({block:"center",inline:"center"}); return true; }')
+    await presentAt(tabId, await boxOrNull(tabId, backendDOMNodeId), 'scroll')
     return null
   }
   throw new Error('Brave does not support that element operation.')
@@ -341,6 +380,11 @@ async function execute(operation) {
   if (!operation || typeof operation !== 'object' || Array.isArray(operation)) throw new Error('Invalid browser request.')
   const op = operation.op
   if (op === 'tabs.list') return listTabs()
+  if (op === 'presence.install') {
+    // The script travels for hosts that inject it themselves; this extension ships its own copy.
+    await chrome.storage.local.set({ presenceEnabled: operation.enabled !== false })
+    return { version: 'presence.js' }
+  }
   if (op === 'tabs.create') {
     const tab = await chrome.tabs.create({ url: 'about:blank', active: true })
     agentCreatedTabs.add(tab.id)
@@ -364,7 +408,11 @@ async function execute(operation) {
   if (!Number.isInteger(tabId)) throw new Error('The browser request did not name a tab.')
   await currentTab(tabId)
   await attach(tabId)
-  if (op === 'page.navigate') return navigate(tabId, String(operation.url || ''))
+  if (op === 'page.navigate') {
+    await navigate(tabId, String(operation.url || ''))
+    await present(tabId, 'navigate')
+    return null
+  }
   if (op === 'page.back' || op === 'page.forward') {
     const history = await send(tabId, 'Page.getNavigationHistory')
     const offset = op === 'page.back' ? -1 : 1
@@ -412,8 +460,14 @@ async function execute(operation) {
       const box = await boxFor(tabId, Number(operation.backendDOMNodeId))
       params.clip = { x: Math.max(0, box.x - box.width / 2), y: Math.max(0, box.y - box.height / 2), width: box.width, height: box.height, scale: 1 }
     }
-    const result = await send(tabId, 'Page.captureScreenshot', params)
-    return { data: result.data }
+    // The overlay is for the person; the model's picture never shows it.
+    await present(tabId, 'hide')
+    try {
+      const result = await send(tabId, 'Page.captureScreenshot', params)
+      return { data: result.data }
+    } finally {
+      await present(tabId, 'show')
+    }
   }
   if (op === 'page.press') {
     await pressKey(tabId, String(operation.key || ''))

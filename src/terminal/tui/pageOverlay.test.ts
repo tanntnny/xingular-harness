@@ -84,15 +84,14 @@ describe('independent terminal page overlays', () => {
     expect(outsideSearchBox(rows).join('\n')).not.toMatch(/[╭╮╰╯│├┤]/)
   })
 
-  it('renders a centered dialog with the accent rule, the title, and the hint at its foot', () => {
+  it('renders a centered dialog with padding and a gap before the hint', () => {
     const { plain } = setup({ columns: 80, rows: 24, centered: true })
     const rows = plain(64)
-    expect(rows[0]).toBe('─'.repeat(64))
-    expect(rows[1]).toBe('   Overview   Tools')
-    expect(rows[2]).toBe('')
-    expect(rows.at(-1)).toContain('Esc close')
-    expect(rows[3]).toContain('body 60x15')
-    expect(rows.slice(1).join('\n')).not.toContain('─')
+    expect(rows.slice(0, 4)).toEqual(['', '   Overview   Tools', '', '  body 60x13'])
+    expect(rows.at(-3)).toBe('')
+    expect(rows.at(-2)).toContain('Esc close')
+    expect(rows.at(-1)).toBe('')
+    expect(rows.join('\n')).not.toContain('─')
   })
 
   it('keeps Escape and section navigation visible in a compact page footer', () => {

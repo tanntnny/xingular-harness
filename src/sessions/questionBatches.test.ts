@@ -133,7 +133,7 @@ test('question sketches are validated, persisted literally, and excluded from an
 test('invalid sketch mode, missing choice sketches, and unsupported text fail before emitting', () => {
   const { root, run } = fixture()
   const base = { question: 'Which?', options: [{ label: 'Plan A', recommended: true }], multiSelect: false, allowText: true }
-  expect(() => run.requestAnswer({ ...base, uiSketch: true })).toThrow(/sketch for every choice/)
+  expect(() => run.requestAnswer({ ...base, uiSketch: true })).toThrow(/sketch or a sketchFile for every choice/)
   expect(() => run.requestAnswer({ ...base, options: [{ ...base.options[0]!, sketch: 'diagram' }] })).toThrow(/uiSketch: true/)
   expect(() => run.requestAnswer({ ...base, uiSketch: true, options: [{ ...base.options[0]!, sketch: 'café' }] })).toThrow(/printable ASCII/)
   expect(() => run.requestAnswer({ ...base, uiSketch: true, options: [{ ...base.options[0]!, sketch: 'x'.repeat(81) }] })).toThrow(/80 printable ASCII/)

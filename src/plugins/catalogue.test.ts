@@ -59,6 +59,21 @@ function setup() {
 const summary = (plugins: Plugin[]) => plugins.map((plugin) => [plugin.id, plugin.source, plugin.contributions.map((entry) => `${entry.kind}:${entry.name}:${entry.state}`)])
 
 describe('the plugin list', () => {
+  it("lists the person's own skills as the Yours plugin, on by default and switchable", async () => {
+    const { call, cwd, harness, root } = setup()
+    const agentDir = harness.accounts.context(harness.accounts.resolve(null, null)).configDir
+    const plugins = await call<Plugin[]>('plugins.list', { cwd })
+    const yours = plugins.find((plugin) => plugin.id === 'yours')!
+    expect(yours).toMatchObject({ title: 'Your skills', source: 'yours', ownership: 'yours', runsCode: false, required: null, manage: 'registry' })
+    expect(yours.contributions).toContainEqual(expect.objectContaining({ id: 'yours/skill/Release notes', name: 'Release notes', path: join(root, 'registry/skills/release/SKILL.md'), state: 'on' }))
+    const before = await harness.plugins.loading({ cwd, agentDir })
+    expect(before.skillPaths).toContain(join(root, 'registry/skills/release/SKILL.md'))
+    await call('plugins.detach', { id: 'yours/skill/Release notes', cwd })
+    const after = await harness.plugins.loading({ cwd, agentDir })
+    expect(after.skillPaths).not.toContain(join(root, 'registry/skills/release/SKILL.md'))
+    expect((await call<Plugin[]>('plugins.list', { cwd })).find((plugin) => plugin.id === 'yours')!.contributions.find((entry) => entry.name === 'Release notes')?.state).toBe('off')
+  })
+
   it('has every source as bundles, with what each contributes and who it is on for', async () => {
     const { call, cwd, base, harness } = setup()
     const loading = await harness.plugins.loading({ cwd, agentDir: harness.accounts.context(harness.accounts.resolve(null, null)).configDir })
@@ -68,10 +83,11 @@ describe('the plugin list', () => {
       ['project', 'project', ['code:local.ts:untrusted', 'instruction:AGENTS.md:on']],
       ['package:review-kit', 'package', ['code:guard.ts:on', 'command:guard:on', 'skill:audit:on']],
       ['home', 'home', ['skill:deploy:on']],
+      ['yours', 'yours', ['skill:Release notes:on']],
       ['app-identity', 'application', ['instruction:Identity line:on']],
       ['app-tasks', 'application', ['tool:start_task:on']]
     ])
-    expect(plugins.filter((plugin) => plugin.source === 'builtin').map((plugin) => plugin.id)).toEqual(['annotations', 'artifacts', 'ask-user', 'browser', 'budget-guard', 'capabilities', 'capability-requests', 'connected-apps', 'desktop', 'doctor', 'history', 'hub', 'lessons', 'monitor', 'office-suite', 'openui', 'output-trim', 'plugin-authoring', 'rea', 'session-meta', 'side-questions', 'subagents', 'tui-inspection', 'todo', 'usage', 'variant', 'variant-management', 'visual-spec', 'web', 'wiki', 'worktrees', 'tldraw'])
+    expect(plugins.filter((plugin) => plugin.source === 'builtin').map((plugin) => plugin.id)).toEqual(['annotations', 'artifacts', 'ask-user', 'plugin-authoring', 'browser', 'budget-guard', 'builtin-skills', 'capabilities', 'capability-requests', 'changes', 'connected-apps', 'desktop', 'doctor', 'openui', 'history', 'hub', 'lessons', 'monitor', 'next-steps', 'office-suite', 'output-trim', 'rea', 'session-meta', 'side-questions', 'subagents', 'tui-inspection', 'todo', 'usage', 'variant', 'variant-management', 'visual-spec', 'web', 'wiki', 'worktrees', 'tldraw'])
     // An application that still describes the web tools is ignored: they are the harness's own now.
     expect(plugins.find((plugin) => plugin.id === 'web')?.source).toBe('builtin')
 

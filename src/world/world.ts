@@ -12,11 +12,13 @@ import { findRun } from '../sessions/runStore'
 import type { ToolProvider, ToolSession, ToolSpec } from '../tools/types'
 import type { BrowserExtensionStart, BrowserExtensionStatus } from '../browser/extension/bridge'
 import { KEYLESS_SEARCH, WEB_PLUGIN, WEB_SETTINGS } from '../web/tools'
+import { HeadlessEngine, type HeadlessEngineOptions } from '../web/headless'
 import type { WebRequest } from '../web/safeRequest'
 import { SEARCH_PROVIDERS } from '../web/search'
 import { invalid } from '../core/errors'
 import { readBrowserConfig, writeBrowserConfig, type BrowserConfig } from '../browser/config'
 import { BROWSER_PLUGIN, createBrowserEngine, type BrowserEngine, type BrowserPartOptions } from '../browser/index'
+import type { PresenceSink } from '../presence/presence'
 
 /** What a world tool knows about the session calling it. */
 export interface WorldContext {
@@ -30,6 +32,8 @@ export interface WorldContext {
   /** One key per live session: its browser, its pages. */
   sessionKey: string
   cwd: string
+  /** Where a tool says what it is doing in a browser or on the desktop, so a person can see it. */
+  presence?: PresenceSink
 }
 
 export interface WorldOptions {
@@ -40,6 +44,10 @@ export interface WorldOptions {
   request?: WebRequest
   /** Replaces the browser's launcher and address check in tests. */
   browser?: Omit<BrowserPartOptions, 'stateDir'> | false
+  /** Replaces the Tier 2 headless engine in tests, or `false` to disable it. */
+  headless?: Omit<HeadlessEngineOptions, 'config'> | false
+  /** Receives presence cues from the browser and desktop tools. */
+  presence?: PresenceSink
   /** A host that supplies its own computer tools turns the generic desktop control off. */
   desktop?: false
   /** Enables the loopback extension bridge even when the host supplies its own isolated browser. */
@@ -68,6 +76,7 @@ const UNATTENDED = new Set(['probe', 'improver', 'reflection'])
 export class World {
   readonly parts: WorldPart[] = []
   private readonly browserEngine: BrowserEngine | null
+  private readonly headlessEngine: HeadlessEngine | null
 
   constructor(private readonly options: WorldOptions) {
     const disabled = options.browser === false
@@ -75,9 +84,14 @@ export class World {
       stateDir: options.stateDir,
       ...(disabled ? {} : options.browser),
       extensionPort: options.browserExtension?.port,
-      host: options.browserHost
+      host: options.browserHost,
+      ...(options.presence ? { presence: options.presence } : {})
     })
-    this.parts.push(...BUILTIN_PLUGIN_REGISTRY.worldParts({ options, setting: (pluginId, key) => this.setting(pluginId, key), browserEngine: disabled ? null : this.browserEngine }).filter((part) => !(options.desktop === false && part.plugin.id === 'desktop')))
+    this.headlessEngine = options.headless === false ? null : new HeadlessEngine({
+      config: () => readBrowserConfig(options.stateDir),
+      ...(options.headless ?? {})
+    })
+    this.parts.push(...BUILTIN_PLUGIN_REGISTRY.worldParts({ options, setting: (pluginId, key) => this.setting(pluginId, key), browserEngine: disabled ? null : this.browserEngine, headlessEngine: this.headlessEngine }).filter((part) => !(options.desktop === false && part.plugin.id === 'desktop')))
   }
 
   add(part: WorldPart): void {
@@ -97,7 +111,8 @@ export class World {
 
   /** Every world tool for a context, with the plugin each belongs to. */
   tools(context: WorldContext, on: (pluginId: string, tool: string) => boolean): ToolSpec[] {
-    return this.parts.flatMap((part) => part.tools(context).filter((tool) => on(part.plugin.id, tool.name)))
+    const withPresence = context.presence || !this.options.presence ? context : { ...context, presence: this.options.presence }
+    return this.parts.flatMap((part) => part.tools(withPresence).filter((tool) => on(part.plugin.id, tool.name)))
   }
 
   /**
@@ -179,16 +194,17 @@ export class World {
       attended: !UNATTENDED.has(record?.trigger ?? ''),
       subagent: session.depth > 0 || record?.relation === 'subagent',
       sessionKey: session.run.sessionId,
-      cwd: session.cwd
+      cwd: session.cwd,
+      ...(this.options.presence ? { presence: this.options.presence } : {})
     }).filter((tool) => allowed(BROWSER_PLUGIN.id, tool.name))
   }
 
   async release(sessionKey: string): Promise<void> {
-    await Promise.all([...this.parts.map((part) => part.release?.(sessionKey)), this.browserEngine?.release(sessionKey)])
+    await Promise.all([...this.parts.map((part) => part.release?.(sessionKey)), this.browserEngine?.release(sessionKey), this.headlessEngine?.release(sessionKey)])
   }
 
   async close(): Promise<void> {
-    await Promise.all([...this.parts.map((part) => part.close?.()), this.browserEngine?.close()])
+    await Promise.all([...this.parts.map((part) => part.close?.()), this.browserEngine?.close(), this.headlessEngine?.close()])
   }
 }
 

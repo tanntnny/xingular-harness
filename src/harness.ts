@@ -2,7 +2,7 @@
 // them, refinement that improves those variants from evidence, a compiled prompt, project notes,
 // tools, and connected apps. An application embeds one of these and adds its own prompt
 // sections, tools, and policy; nothing here knows what that application is.
-import { inspectPreset } from './presets/inspect'
+import { inspectAgent } from './spaces/inspect'
 import { Subagents } from './sessions/subagentService'
 import { Monitors } from './monitor/monitors'
 import { mkdirSync } from 'node:fs'
@@ -31,6 +31,7 @@ import type { RefineHost } from './refine/host'
 import { Refinements } from './refine/service'
 import { configureBuiltins } from './variant/components'
 import { migrateVariantLayout } from './variant/migrate'
+import { migrateSpaceScopes } from './variant/seed'
 import { VariantTrust } from './variant/trust'
 import * as notes from './wiki/notes'
 import * as pluginApi from './plugins/api'
@@ -40,6 +41,7 @@ import * as attachments from './plugins/attachments'
 import { BUILTIN_PLUGIN_REGISTRY, HARNESS_PLUGINS } from './plugins/builtin'
 import { createCapabilityRequests } from './plugins/capabilityRequests'
 import { World } from './world/world'
+import { Presence } from './presence/presence'
 import { Doctor } from './doctor/service'
 import { builtinChecks } from './doctor/checks'
 import { diagnosticProbe } from './doctor/probe'
@@ -58,6 +60,7 @@ import { SideQuestions } from './sessions/sideQuestions'
 import { Terminals, type TerminalAssets } from './terminal/terminals'
 import { RemoteSessions } from './remote/sessionRemotes'
 import { SessionSharing } from './server/sessionSharing'
+import { ArtifactSharing, type ArtifactSharingOptions } from './artifacts/share/service'
 import type { RemoteControlOptions } from './remote/service'
 import { Worktrees } from './worktrees/service'
 import { Usage } from './usage/service'
@@ -85,6 +88,8 @@ export interface HarnessOptions {
   hub?: HubOptions
   /** Where remote control listens; tests bind loopback here (page 15). */
   remoteControl?: RemoteControlOptions
+  /** Where share links listen; the computer's own addresses by default. */
+  artifactSharing?: ArtifactSharingOptions
   /** Where knowledge and history live. May be set later with `open`. */
   dataRoot?: string | null
   /** Device-local state that never belongs in the data root: accounts, approvals, connections, sockets. */
@@ -203,6 +208,8 @@ export class Harness {
   readonly sideQuestions: SideQuestions
   /** Web, browser and computer tools (page 13). */
   readonly world: World
+  /** What the agent is doing in a browser or on the desktop, said as it happens, and which surfaces show it. */
+  readonly presence: Presence
   /** Which plugin code in variants a person trusted. */
   readonly trust: VariantTrust
   /** Refinement: improving a variant from evidence of how it ran. */
@@ -214,6 +221,7 @@ export class Harness {
   /** The remote-control pairings, one per conversation: a terminal's and a host's live session's (page 15). */
   readonly remotes: RemoteSessions
   readonly sessionSharing: SessionSharing
+  readonly artifactSharing: ArtifactSharing
   readonly doctor: Doctor
   /** Usage analytics over the derived ledger, and the provider limits last reported. */
   readonly usage: Usage
@@ -242,7 +250,7 @@ export class Harness {
     this.hub = new Hub(this, options.hub)
     this.policy = options.policy ?? {}
     this.linkOpener = options.linkOpener ?? openWithSystem
-    this.personalShells = new PersonalShells(options.personalShell)
+    this.personalShells = new PersonalShells(options.personalShell, () => this.bus.emit({ type: 'personalShell.changed' }))
     configureBuiltins(options.builtins ?? [])
     this.trust = new VariantTrust(this.stateDir)
     this.refineHost = options.refineHost ?? null
@@ -275,7 +283,7 @@ export class Harness {
     })
     this.monitors.onChange = (runId) => this.bus.emit({ type: 'monitors.changed', runId })
     this.apps = new ConnectedApps({ env: this.env, stateDir: this.stateDir, secrets, bus: this.bus, runs: this.runs, policy: this.policy, oauthClients: options.oauthClients })
-    this.plugins = new Plugins({ stateDir: this.stateDir, bus: this.bus, resolver: options.resolver, attachments: () => (this.env.dataRoot ? attachments.load(this.env.dataRoot) : null), packagesDir: () => (this.env.dataRoot ? join(this.env.dataRoot, 'plugins') : null) })
+    this.plugins = new Plugins({ stateDir: this.stateDir, bus: this.bus, resolver: options.resolver, attachments: () => (this.env.dataRoot ? attachments.load(this.env.dataRoot) : null), packagesDir: () => (this.env.dataRoot ? join(this.env.dataRoot, 'plugins') : null), libraryDir: () => (this.env.dataRoot ? join(this.env.dataRoot, 'registry') : null) })
     this.hooks = new Hooks({
       stateDir: this.stateDir,
       bus: this.bus,
@@ -308,7 +316,12 @@ export class Harness {
     this.noteCapture = new AnnotationCapture({ stateDir: this.stateDir })
     this.liveAnnotate = new LiveAnnotate({ stateDir: this.stateDir, capture: this.noteCapture, legacyRoot: () => this.env.root, onChange: (sessionId) => this.bus.emit({ type: 'annotations.changed', sessionId, ids: [] }) })
     this.subagents = new Subagents(this.env, this.runs, (input) => this.sessions.run(input), { descriptors: () => HARNESS_PLUGINS })
-    this.artifacts = new LocalArtifactStore(() => this.env.root, (id) => this.bus.emit({ type: 'artifacts.changed', id }))
+    this.artifacts = new LocalArtifactStore(() => this.env.root, (id) => {
+      this.bus.emit({ type: 'artifacts.changed', id })
+      void this.artifactSharing?.artifactChanged(id)
+    })
+    this.artifactSharing = new ArtifactSharing({ stateDir: this.stateDir, store: () => this.artifacts, options: options.artifactSharing })
+    void this.artifactSharing.resume().catch(() => undefined)
     this.sessions = new Sessions({
       subagents: this.subagents,
       monitors: this.monitors,
@@ -319,16 +332,18 @@ export class Harness {
       policy: this.policy,
       broker: this.apps,
       plugins: this.plugins,
-      resolveCapabilities: (caller, tools, cwd) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools }),
+      resolveCapabilities: (caller, tools, cwd, choices) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools, choices: choices ?? null }),
       capabilityRequests: createCapabilityRequests(this, BUILTIN_PLUGIN_REGISTRY),
       fullPermission: (run) => this.approvals.isAuto(approvalKey(run)),
       factory: options.sessionFactory,
       trust: this.trust,
       worktrees: this.worktrees,
-      workSliceSettings: this.workSliceSettings
+      workSliceSettings: this.workSliceSettings,
+      redactSecrets: () => this.apps.connections.knownSecrets()
     })
     this.sideQuestions = new SideQuestions({ env: this.env, sessions: this.sessions, runs: this.runs })
-    this.world = new World({ root: () => this.env.root, stateDir: this.stateDir, secrets, browser: this.browserEnabled ? undefined : false, desktop: this.desktopEnabled ? undefined : false, browserExtension: options.browserExtension, browserHost: options.browserHost, annotations: { live: () => this.liveAnnotate, bridge: () => this.noteCapture.bridge } })
+    this.presence = new Presence({ stateDir: this.stateDir, bus: this.bus })
+    this.world = new World({ root: () => this.env.root, stateDir: this.stateDir, secrets, presence: this.presence, browser: this.browserEnabled ? undefined : false, desktop: this.desktopEnabled ? undefined : false, browserExtension: options.browserExtension, browserHost: options.browserHost, annotations: { live: () => this.liveAnnotate, bridge: () => this.noteCapture.bridge } })
     // The harness's own world tools come first; a tool an application provides under the same name is not added again.
     this.sessions.provide(this.world.provider())
     this.doctor = new Doctor({
@@ -340,7 +355,7 @@ export class Harness {
     this.lessons = new Lessons({ root: () => this.env.root, runtime: refineRuntime })
     this.remotes = new RemoteSessions({ root: () => this.env.root, runs: this.runs, sessions: this.sessions, productName: this.env.productName, allowTool: (target) => { this.approvals.allowTool('pi', target) }, ...(options.remoteControl ? { remoteControl: options.remoteControl } : {}) })
     this.sessionSharing = new SessionSharing({ live: (id) => !!this.sessions.live.status(id), makePort: (id) => this.remotes.livePort(id), onEnd: (listener) => this.sessions.live.onEnd(listener) })
-    this.terminals = new Terminals({ remotes: this.remotes, sessionSharing: this.sessionSharing, trust: this.trust, monitors: this.monitors, artifacts: this.artifacts, subagents: this.subagents, sideQuestions: this.sideQuestions, resolveCapabilities: (caller, tools, cwd) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools }), env: this.env, stateDir: this.stateDir, workSliceSettings: this.workSliceSettings, accounts: this.accounts, runs: this.runs, approvals: this.approvals, apps: this.apps, policy: this.policy, bus: this.bus, plugins: this.plugins, usage: this.usage, usageLimits: this.usageLimits, presetInspect: (params) => inspectPreset(this, params), pluginControl: { list: (scope) => pluginApi.list(this, scope), attach: (params, on) => pluginApi.attach(this, params, on), trust: (scope) => pluginApi.trust(this, scope), untrust: (scope) => pluginApi.untrust(this, scope), configure: (params) => pluginApi.configure(this, params), install: params => pluginInstall.install(this, params), remove: params => pluginInstall.remove(this, params), proposals: { list: () => pluginProposals.list(this.env.root), preview: id => pluginProposals.preview(this.env.root, id), accept: (id, hash) => pluginProposals.accept(this, id, hash), reject: (id, hash) => pluginProposals.reject(this.env.root, id, hash) } }, assets: options.assets, hub: this.hub, world: this.world, doctor: this.doctor, worktrees: this.worktrees, noteCapture: this.noteCapture, liveAnnotate: this.liveAnnotate, refine: this.refine, sessionService: this.sessions })
+    this.terminals = new Terminals({ presence: this.presence, remotes: this.remotes, sessionSharing: this.sessionSharing, trust: this.trust, monitors: this.monitors, artifacts: this.artifacts, artifactSharing: this.artifactSharing, subagents: this.subagents, sideQuestions: this.sideQuestions, resolveCapabilities: (caller, tools, cwd, choices) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools, choices: choices ?? null }), env: this.env, stateDir: this.stateDir, workSliceSettings: this.workSliceSettings, accounts: this.accounts, runs: this.runs, approvals: this.approvals, apps: this.apps, policy: this.policy, bus: this.bus, plugins: this.plugins, usage: this.usage, usageLimits: this.usageLimits, presetInspect: (params) => inspectAgent(this, { ...params, space: params.preset }), pluginControl: { list: (scope) => pluginApi.list(this, scope), attach: (params, on) => pluginApi.attach(this, params, on), trust: (scope) => pluginApi.trust(this, scope), untrust: (scope) => pluginApi.untrust(this, scope), configure: (params) => pluginApi.configure(this, params), install: params => pluginInstall.install(this, params), remove: params => pluginInstall.remove(this, params), forgetSkill: name => pluginApi.forgetSkill(this, name), proposals: { list: () => pluginProposals.list(this.env.root), preview: id => pluginProposals.preview(this.env.root, id), accept: (id, hash) => pluginProposals.accept(this, id, hash), reject: (id, hash) => pluginProposals.reject(this.env.root, id, hash) } }, assets: options.assets, hub: this.hub, world: this.world, doctor: this.doctor, worktrees: this.worktrees, noteCapture: this.noteCapture, liveAnnotate: this.liveAnnotate, refine: this.refine, sessionService: this.sessions })
     this.ready = this.apps.start().catch((error) => log('connected apps', error instanceof Error ? error.message : String(error)))
     this.runs.listen((event, run) => {
       this.accounts.onRunEvent(event, run)
@@ -392,6 +407,8 @@ export class Harness {
     try {
       const moved = migrateVariantLayout(root)
       if (moved.length) log(`renamed ${moved.length} earlier harness folders to variants`)
+      const migrated = migrateSpaceScopes(root)
+      if (migrated.length) log(`migrated ${migrated.length} space scopes to Foundation overlays`)
     } catch (error) {
       migrationError = error instanceof Error ? error.message : String(error)
       log('variant layout', migrationError)
@@ -475,6 +492,7 @@ export class Harness {
     await this.terminals.close()
     await this.remotes.close()
     await this.sessionSharing.close()
+    await this.artifactSharing.close()
     this.sessions.close()
     await this.liveAnnotate.closeAll()
     await this.noteCapture.close()

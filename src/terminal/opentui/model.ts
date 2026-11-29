@@ -4,6 +4,7 @@ import { parseProposedPlan } from '../tui/planMode'
 import type { TerminalCommandHelpGroup } from '../commandHelp'
 import { toolDisplayName } from '../toolName'
 import { ansiLabel, ansiPlain } from './ansi'
+import { presenceToolSummary } from './presenceLine'
 
 export type ToolStatus = 'running' | 'ok' | 'error' | 'pending'
 
@@ -12,6 +13,8 @@ export interface UserItem {
   id: string
   text: string
   images: number
+  /** The images themselves, in label order, so a click on `[Image #N]` can open one. */
+  imageData?: { data: string; mimeType: string }[]
   timestamp: number
 }
 
@@ -216,6 +219,8 @@ function clip(text: string, limit = MAX_TOOL_OUTPUT): string {
 }
 
 function argumentSummary(name: string, args: unknown): string {
+  const presence = presenceToolSummary(name, args)
+  if (presence !== undefined) return presence
   const value = (args ?? {}) as Record<string, unknown>
   const pick = (...names: string[]) => {
     for (const key of names) {
@@ -547,7 +552,8 @@ export class TranscriptModel {
       const text = contentText(message.content)
       const images = imageCount(message.content)
       if (!text && !images) return items
-      items.push({ kind: 'user', id: `m${index}`, text, images, timestamp: numberField(message, 'timestamp') ?? 0 })
+      const imageData = images ? imageContents(message.content) : []
+      items.push({ kind: 'user', id: `m${index}`, text, images, ...(imageData.length ? { imageData } : {}), timestamp: numberField(message, 'timestamp') ?? 0 })
       return items
     }
     if (role === 'assistant') {

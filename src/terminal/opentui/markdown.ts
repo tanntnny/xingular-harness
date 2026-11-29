@@ -1,5 +1,10 @@
 import { BoxRenderable, CodeRenderable, type MarkdownOptions, type SimpleHighlight, type StyleDefinitionInput, type SyntaxStyle } from '@opentui/core'
 
+import { existsSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+
+import { formatLinkLocation, formatPathLabel, isPathLikeLabel, linkLocation, linkTarget, resolvePathInBases, type LinkLocation } from '../../core/links'
+import { linkifyMarkdownPaths, type TextLink } from '../../core/textLinks'
 import { installMarkdownListLayout } from './markdownLists'
 import type { OpenTuiTheme } from './theme'
 
@@ -218,4 +223,96 @@ export function markdownSyntaxStyles(theme: OpenTuiTheme): Record<string, StyleD
     'function': { fg: theme.accent },
     'type': { fg: theme.cyan }
   }
+}
+
+/** Whether a path exists, remembered for a few seconds so a streamed reply does not stat on every delta. */
+export function cachedPathExists(ttlMs = 5000, limit = 2000): (path: string) => boolean {
+  const known = new Map<string, { exists: boolean; at: number }>()
+  return path => {
+    const now = Date.now()
+    const hit = known.get(path)
+    if (hit && now - hit.at < ttlMs) return hit.exists
+    if (known.size >= limit) known.clear()
+    const exists = existsSync(path)
+    known.set(path, { exists, at: now })
+    return exists
+  }
+}
+
+/** Resolves a path (including stripped folder prefixes and unambiguous subfolders) with a short TTL cache. */
+export function cachedPathResolver(ttlMs = 5000, limit = 2000): (raw: string, base?: string | null) => string | null {
+  const known = new Map<string, { resolved: string | null; at: number }>()
+  return (raw, base) => {
+    const key = `${base ?? ''}\u0000${raw}`
+    const now = Date.now()
+    const hit = known.get(key)
+    if (hit && now - hit.at < ttlMs) return hit.resolved
+    if (known.size >= limit) known.clear()
+    const resolved = resolvePathInBases(raw, base ? [base] : [])
+    known.set(key, { resolved, at: now })
+    return resolved
+  }
+}
+
+/** The address a path link is given: a file URL that keeps a `:line` suffix after the path. */
+export function fileLinkUrl(link: TextLink | string, location?: LinkLocation | null): string {
+  if (typeof link === 'string') {
+    return `${pathToFileURL(link).href}${formatLinkLocation(location)}`
+  }
+  if (link.target.kind !== 'path') return link.raw
+  return `${pathToFileURL(link.target.path).href}${formatLinkLocation(link.location)}`
+}
+
+/**
+ * Turns the file paths a reply mentions into links (see `linkifyMarkdownPaths`), normalizes
+ * displayed paths against `base`, and fixes existing markdown links whose hrefs are subfolder-relative
+ * or whose labels are raw unnormalized paths. Only paths that exist become links.
+ */
+export function linkifyMarkdown(
+  content: string,
+  options: {
+    base?: string | null
+    exists?: (path: string) => boolean
+    resolve?: (raw: string, base?: string | null) => string | null
+  }
+): string {
+  const resolveRaw = (raw: string): string | null => {
+    if (options.resolve) return options.resolve(raw, options.base)
+    if (options.exists) {
+      return resolvePathInBases(raw, options.base ? [options.base] : [], { exists: options.exists, searchSubdirs: false })
+    }
+    return null
+  }
+  return linkifyMarkdownPaths(content, {
+    base: options.base,
+    href: link => {
+      if (link.target.kind !== 'path') return null
+      const resolved = resolveRaw(link.raw)
+      return resolved ? fileLinkUrl(resolved, link.location) : null
+    },
+    label: link => {
+      if (link.target.kind !== 'path') return null
+      const resolved = resolveRaw(link.raw)
+      return resolved ? formatPathLabel(resolved, { base: options.base, location: link.location }) : null
+    },
+    rewriteLink: ({ label, href }) => {
+      const resolved = resolveRaw(href)
+      if (!resolved) return null
+      const loc = linkLocation(href) ?? linkLocation(label)
+      const direct = linkTarget(href, { base: options.base })
+      const directMatches = direct?.kind === 'path' && direct.path === resolved
+      const pathLabel = isPathLikeLabel(label, resolved, options.base)
+      let nextLabel = label
+      if (pathLabel) {
+        const trimmed = label.trim()
+        const codeWrapped = trimmed.startsWith('`') && trimmed.endsWith('`') && trimmed.length > 2
+        const normalized = formatPathLabel(resolved, { base: options.base, location: loc })
+        nextLabel = codeWrapped ? `\`${normalized}\`` : normalized
+      }
+      if (directMatches && nextLabel === label) return null
+      const url = fileLinkUrl(resolved, loc)
+      const dest = /[\s()]/u.test(url) ? `<${url}>` : url
+      return `[${nextLabel}](${dest})`
+    }
+  })
 }

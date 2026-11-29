@@ -22,17 +22,29 @@ describe('slash command highlighting', () => {
     expect(splitUserMessageText('/review inspect [Image #2]', names)).toEqual([
       { kind: 'command', text: '/review' },
       { kind: 'text', text: ' inspect ' },
-      { kind: 'attachment', text: '[Image #2]' }
+      { kind: 'attachment', text: '[Image #2]', image: 2 }
     ])
   })
 
   it('leaves unknown command-like text and image-label styling independent', () => {
     expect(splitUserMessageText('/typo [Image #1]', names)).toEqual([
       { kind: 'text', text: '/typo ' },
-      { kind: 'attachment', text: '[Image #1]' }
+      { kind: 'attachment', text: '[Image #1]', image: 1 }
     ])
     expect(splitUserMessageText('/skill:diagnose trace', names)[0]).toEqual({
       kind: 'command', text: '/skill:diagnose'
     })
+  })
+
+  it('links web addresses, mentions and existing paths in a user message', () => {
+    const parts = splitUserMessageText('Read @src/a.ts and https://example.test/x, skip nope/x.ts', [], { base: '/work/app', exists: path => path === '/work/app/src/a.ts' })
+    expect(parts.filter(part => part.kind === 'link')).toEqual([
+      { kind: 'link', text: '@src/a.ts', url: 'file:///work/app/src/a.ts' },
+      { kind: 'link', text: 'https://example.test/x', url: 'https://example.test/x' }
+    ])
+  })
+
+  it('numbers image labels so a click can open the image', () => {
+    expect(splitUserMessageText('see [Image #2]', [])).toContainEqual({ kind: 'attachment', text: '[Image #2]', image: 2 })
   })
 })

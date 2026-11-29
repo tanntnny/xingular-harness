@@ -10,6 +10,7 @@ import { SessionManager, type SessionEntry, type SessionTreeNode } from '@earend
 
 import { invalid, notFound } from '../core/errors'
 import { sessionFile as newestSessionFile } from '../prompt/compile'
+import { latestSessionName } from './sessionState'
 
 /** Which saved history a command acts on: one file in the folder, or the newest there. */
 export interface SessionRef {
@@ -159,6 +160,11 @@ export function rename(ref: SessionRef & { name: string }): { name: string } {
   if (!name) throw invalid('A session name cannot be empty.')
   open(ref).manager.appendSessionInfo(name)
   return { name }
+}
+
+/** The name Pi holds for this history, or null while it is unnamed. */
+export function sessionName(ref: SessionRef): { name: string | null } {
+  return { name: latestSessionName(resolveFile(ref)) }
 }
 
 /** The text of the last reply on the current branch, or null before the first. */

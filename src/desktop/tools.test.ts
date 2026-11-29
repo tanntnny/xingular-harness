@@ -353,3 +353,48 @@ describe('when the program reports a problem', () => {
     expect(await text('desktop_snapshot', { app: 'TextEdit' })).toContain('app that runs the Harness')
   })
 })
+
+describe('desktop presence', () => {
+  const sink = (enabled = true) => {
+    const cues: Record<string, unknown>[] = []
+    let on = enabled
+    const presence = { enabled: () => on, begin: (action: Record<string, unknown>) => { cues.push({ ...action, phase: 'start' }); return (ok: boolean) => { cues.push({ kind: action.kind, phase: 'end', ok }) } } }
+    return { cues, presence: presence as unknown as NonNullable<WorldContext['presence']>, set: (value: boolean) => { on = value } }
+  }
+
+  it('says what it does and whether it worked, and has the program draw its cursor in blue', async () => {
+    const { cues, presence } = sink()
+    const { text, calls } = setup({ answers: [ALLOW_ONCE], context: { presence } })
+    await text('desktop_snapshot', { app: 'TextEdit' })
+    expect(await text('desktop_click', { ref: '@s1a:e2' })).toContain('Clicked button “Save”')
+    await text('desktop_click', { ref: '@s1a:e2' })
+    const overlay = calls.filter((entry) => entry.args[0] === 'cursor-overlay')
+    expect(overlay.map((entry) => entry.args)).toEqual([['cursor-overlay', 'enable', '--accent', '#3b82f6', '--fill', '#2563eb', '--rim', '#1e3a8a']])
+    expect(calls.findIndex((entry) => entry.args[0] === 'cursor-overlay')).toBeLessThan(calls.findIndex((entry) => entry.args[0] === 'click'))
+    expect(cues.slice(0, 2)).toEqual([
+      { sessionId: 's1', runId: 'r1', surface: 'desktop', kind: 'click', label: 'button “Save”', where: 'TextEdit', phase: 'start' },
+      { kind: 'click', phase: 'end', ok: true }
+    ])
+  })
+
+  it('switches the cursor off when the person does, and still says the action', async () => {
+    const { cues, presence, set } = sink()
+    const { text, calls } = setup({ answers: [ALLOW_ONCE], context: { presence } })
+    await text('desktop_snapshot', { app: 'TextEdit' })
+    await text('desktop_type', { ref: '@s1a:e1', text: 'hi' })
+    set(false)
+    await text('desktop_type', { ref: '@s1a:e1', text: 'again' })
+    expect(calls.filter((entry) => entry.args[0] === 'cursor-overlay').map((entry) => entry.args[1])).toEqual(['enable', 'disable'])
+    expect(cues.filter((cue) => cue.phase === 'start').map((cue) => cue.label)).toEqual(['textfield “Body”', 'textfield “Body”'])
+  })
+
+  it('reports a failed action as not done', async () => {
+    const { cues, presence } = sink()
+    const respond = (args: readonly string[]): Envelope => args[0] === 'list-apps' ? ok(APPS) : args[0] === 'snapshot' ? ok(tree('s1a'))
+      : args[0] === 'toggle' ? { ok: false, command: 'toggle', data: null, error: { code: 'ACTION_FAILED', message: 'no' } } as unknown as Envelope : ok({ done: true })
+    const { text } = setup({ answers: [ALLOW_ONCE], context: { presence }, respond })
+    await text('desktop_snapshot', { app: 'TextEdit' })
+    await text('desktop_toggle', { ref: '@s1a:e2' })
+    expect(cues.at(-1)).toEqual({ kind: 'toggle', phase: 'end', ok: false })
+  })
+})

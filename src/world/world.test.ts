@@ -32,6 +32,15 @@ describe('screenshot pruning', () => {
     const pruned = pruneToolImages([user, ...[1, 2, 3, 4, 5, 6, 7].map(shot)])
     expect(pruned[0]).toBe(user)
   })
+
+  it('replaces an image with no bytes, which every provider rejects, so a session that saved one can go on', () => {
+    const empty = { role: 'toolResult', content: [{ type: 'text', text: 'shot' }, { type: 'image', data: '', mimeType: 'image/jpeg' }] }
+    const first = shot(1)
+    const pruned = pruneToolImages([first, empty, shot(2)])
+    expect(pruned[1].content).toEqual([{ type: 'text', text: 'shot' }, { type: 'text', text: '[screenshot not captured: the image was empty]' }])
+    expect(pruned[0]).toBe(first)
+    expect((pruned[2].content as { type: string }[]).some((block) => block.type === 'image')).toBe(true)
+  })
 })
 
 describe('world tools', () => {
@@ -58,7 +67,8 @@ describe('world tools', () => {
     // A resolved set with nothing on offers nothing (INV-CAP-1): an empty list is not "no filter".
     expect((await world.provider()(session([]))).map((tool) => tool.name)).toEqual([])
     // Only a host that resolves no contributions, and says so, gets them all.
-    expect((await world.provider()(session([], true))).map((tool) => tool.name).slice(0, 3)).toEqual(['web_search', 'web_fetch', 'browser_navigate'])
+    expect((await world.provider()(session([], true))).map((tool) => tool.name).slice(0, 4)).toEqual(['web_search', 'web_fetch', 'web_browse', 'browser_navigate'])
+    await world.close()
   })
   it('lets an embedding host disable the generic browser without disabling web tools or page notes', async () => {
     const root = mkdtempSync(join(tmpdir(), 'world-host-browser-'))

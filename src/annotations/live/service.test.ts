@@ -12,6 +12,7 @@ import type { RestoreResult } from './restore'
 
 let dir: string
 let commands: Partial<InspectState>[]
+let syncs: unknown[]
 let discoveredPages: LivePageTarget[]
 let selectedWindows: string[]
 let toasts: string[]
@@ -36,10 +37,11 @@ function service(stateDir = dir): LiveAnnotate {
       pages: () => discoveredPages,
       waitForPages: async () => discoveredPages,
       selectWindow: async (_key: string, id: string) => { selectedWindows.push(id) },
-      inspect: async () => ({ captureId: 'c' }),
+      inspect: async (_key: string, input?: { sync?: unknown }) => { syncs.push(input?.sync); return { captureId: 'c' } },
       stopInspect: async () => undefined,
       toast: async (_key: string, text: string) => { toasts.push(text) },
-      next: async () => {
+      next: async (_key: string, sync?: unknown) => {
+        syncs.push(sync)
         const next = commands.shift()
         return { active: true, url: 'http://localhost:5173/', title: 'Dev', documentId: 'd', result: null, command: null, trusted: false, app: null, ...next } as InspectState
       }
@@ -64,6 +66,7 @@ async function until(check: () => boolean, ms = 2000): Promise<void> {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'annotate-live-'))
   commands = []
+  syncs = []
   discoveredPages = []
   selectedWindows = []
   toasts = []
@@ -138,6 +141,21 @@ describe('LiveAnnotate', () => {
     state = live.status('s1')
     expect(state.outbox.map(entry => entry.event.type === 'batch' && entry.event.batchId)).toEqual(['b2'])
     expect(state.outbox[0].event).toMatchObject({ previous: [{ batchId: 'b1', decision: 'applied' }] })
+    await live.closeAll()
+  })
+
+  it('tells the toolbar which notes the working batch is changing', async () => {
+    const live = service()
+    await started(live)
+    commands.push(comment('a'), send())
+    await until(() => live.status('s1').outbox.length === 1)
+    await live.begin('s1', live.status('s1').outbox[0].eventId)
+    await until(() => syncs.some(sync => Array.isArray((sync as { active?: unknown[] } | null)?.active) && (sync as { active: unknown[] }).active.length === 1))
+    const working = [...syncs].reverse().find(sync => (sync as { active?: unknown[] } | null)?.active?.length === 1)
+    expect(working).toMatchObject({ active: [{ body: 'a', target: { kind: 'page' } }] })
+    // Once the agent hands the batch over, the components stop being marked as working.
+    await live.ready('s1', 'b1', { summary: 'done' })
+    await until(() => (syncs[syncs.length - 1] as { active?: unknown } | null)?.active === null)
     await live.closeAll()
   })
 

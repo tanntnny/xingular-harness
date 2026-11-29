@@ -5,6 +5,7 @@ import { render, RendererContext } from '@opentui/solid'
 
 import { TERMINAL_PRODUCT_NAME } from '../../core/env'
 import { OpenTuiApplication } from './app'
+import { paintLinkHover } from './linkHover'
 import { OpenTuiRoot } from './root'
 
 const app = new OpenTuiApplication(process.argv.slice(2))
@@ -35,18 +36,30 @@ const renderer = await createCliRenderer({
   openConsoleOnError: false,
   backgroundColor: 'transparent'
 })
-// The Harness handles link clicks itself, so Markdown should conceal destinations even when the
-// terminal does not advertise OSC 8 support. OSC 8 metadata is still emitted where available.
+// The Harness opens a clicked link itself on every platform and shows where a hovered link goes, so
+// Markdown may conceal destinations even when the terminal does not advertise OSC 8 support.
 const enableMarkdownHyperlinks = (capabilities: NonNullable<typeof renderer.capabilities>) => {
   capabilities.hyperlinks = true
 }
 if (renderer.capabilities) enableMarkdownHyperlinks(renderer.capabilities)
 renderer.on('capabilities', enableMarkdownHyperlinks)
+// The hovered link is drawn as one block over the finished frame. When the cell no longer holds
+// that link, the transcript moved under the pointer and the hover ends.
+renderer.addPostProcessFn(buffer => {
+  const hovered = app.hoveredLink()
+  if (!hovered) return
+  if (!paintLinkHover({ width: buffer.width, height: buffer.height, attributes: buffer.buffers.attributes }, hovered.x, hovered.y, hovered.id)) {
+    queueMicrotask(() => app.clearHover())
+  }
+})
 app.attachRenderer({
   suspend: () => renderer.suspend(),
   resume: () => renderer.resume(),
   setTitle: title => renderer.setTerminalTitle(title),
   getLinkAt: (x, y) => renderer.getLinkAt(x, y),
+  getLinkIdAt: (x, y) => renderer.getLinkIdAt(x, y),
+  setMousePointer: shape => renderer.setMousePointer(shape),
+  requestRender: () => renderer.requestRender(),
   destroy: () => renderer.destroy()
 })
 app.setStopHandler(() => renderer.destroy())

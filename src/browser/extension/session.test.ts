@@ -9,7 +9,7 @@ import { browserTools } from '../tools'
 import type { BrowserExtensionBridge } from './bridge'
 import { BraveBrowserSession } from './session'
 
-function setup(options: { connected?: boolean; tabs?: Record<string, unknown>[]; networkConfig?: typeof DEFAULT_BROWSER_CONFIG } = {}) {
+function setup(options: { connected?: boolean; tabs?: Record<string, unknown>[]; networkConfig?: typeof DEFAULT_BROWSER_CONFIG; preview?: unknown } = {}) {
   let generation = 0
   const operations: Record<string, unknown>[] = []
   const bridge = {
@@ -27,9 +27,13 @@ function setup(options: { connected?: boolean; tabs?: Record<string, unknown>[];
             { nodeId: 'button', parentId: 'ignored-wrapper', role: 'button', name: 'Continue', backendDOMNodeId: 101, childIds: [] },
             { nodeId: 'password', parentId: 'ignored-wrapper', role: 'textbox', name: 'Password', backendDOMNodeId: 102, childIds: [] }
           ] } }
+        case 'tabs.activate': return { ok: true, value: null }
         case 'page.text': return { ok: true, value: { title: 'Example', text: 'Visible page text' } }
         case 'page.element': return { ok: true, value: null }
         case 'page.containsText': return { ok: true, value: true }
+        case 'page.preview':
+          if (options.preview === undefined) return { ok: false, error: 'Unknown browser operation.' }
+          return { ok: true, value: options.preview }
         default: throw new Error(`Unexpected browser operation: ${String(operation.op)}`)
       }
     })
@@ -43,7 +47,8 @@ function setup(options: { connected?: boolean; tabs?: Record<string, unknown>[];
     const result = await tools.find((tool: ToolSpec) => tool.name === name)!.execute(input)
     return typeof result === 'string' ? result : result.text
   }
-  return { bridge, call, operations, session, setGeneration: (value: number) => { generation = value } }
+  const raw = (name: string, input: Record<string, unknown> = {}) => tools.find((tool: ToolSpec) => tool.name === name)!.execute(input)
+  return { bridge, call, raw, operations, session, setGeneration: (value: number) => { generation = value } }
 }
 
 const ref = (snapshot: string, name: string): string => {
@@ -64,6 +69,35 @@ describe('Brave browser session adapter', () => {
     await session.close()
   })
 
+  it('attaches the host\'s stored image of the page to an action that changed it, never the bytes', async () => {
+    const preview = { id: '2f0b1c9e-6a3c-4d57-9b7e-0a1b2c3d4e5f', name: 'Page', mimeType: 'image/jpeg' }
+    const { call, raw, operations, session } = setup({ preview })
+    const button = ref(await call('browser_snapshot'), 'Continue')
+    const result = await raw('browser_click', { ref: button })
+    expect(typeof result === 'string' ? '' : result.attachments).toEqual([preview])
+    expect(JSON.stringify(result)).not.toContain('base64')
+    // A read changes nothing, so it asks for no image.
+    const before = operations.filter(operation => operation.op === 'page.preview').length
+    await call('browser_read')
+    expect(operations.filter(operation => operation.op === 'page.preview').length).toBe(before)
+    await session.close()
+  })
+
+  it('drops a preview the host describes wrongly, and stops asking a host that keeps none', async () => {
+    const wrong = setup({ preview: { id: '', name: 'Page' } })
+    const wrongButton = ref(await wrong.call('browser_snapshot'), 'Continue')
+    const wrongResult = await wrong.raw('browser_click', { ref: wrongButton })
+    expect(typeof wrongResult).toBe('string')
+    await wrong.session.close()
+
+    const none = setup()
+    const button = ref(await none.call('browser_snapshot'), 'Continue')
+    await none.call('browser_click', { ref: button })
+    await none.call('browser_click', { ref: button }).catch(() => undefined)
+    expect(none.operations.filter(operation => operation.op === 'page.preview').length).toBe(1)
+    await none.session.close()
+  })
+
   it('rejects refs after another snapshot generation and never fills sensitive fields', async () => {
     const { call, operations, setGeneration, session } = setup()
     const snapshot = await call('browser_snapshot')
@@ -74,6 +108,23 @@ describe('Brave browser session adapter', () => {
     const password = ref(fresh, 'Password')
     expect(await call('browser_type', { ref: password, text: 'not-a-secret' })).toContain('Ask the user to fill it themselves')
     expect(operations.some(operation => operation.op === 'page.element')).toBe(false)
+    await session.close()
+  })
+
+  it('keeps the agent on its own tab when the person brings another one to the front', async () => {
+    const tabs = [
+      { tabId: 7, url: 'https://example.org/', title: 'Example', generation: 0, active: false },
+      { tabId: 8, url: 'https://example.org/two', title: 'Second', generation: 0, active: true }
+    ]
+    const { call, operations, session } = setup({ tabs })
+    await session.refresh()
+    // The agent works in tab 7 while the person has tab 8 in front.
+    await session.select('b7')
+    // The person reads tab 8 again; the agent's next call that names no tab still acts on 7.
+    tabs[0].active = true
+    tabs[1].active = false
+    await call('browser_read')
+    expect(operations.filter(operation => operation.op === 'page.text').at(-1)?.tabId).toBe(7)
     await session.close()
   })
 

@@ -157,7 +157,9 @@ test('trajectory_read keeps account identifiers and credential fields out of eve
   save(root, run('safe-run'), [
     event('safe-run', 0, 'account.status', { accountId: 'private-account-id', category: 'quota', message: 'Limit reached for sk-abcdefghijklmnopqrstuvwxyz012345' }),
     event('safe-run', 1, 'tool.started', { toolCallId: 't1', name: 'login', input: '{"username":"ada","password":"private-password"}' }),
-    event('safe-run', 2, 'usage.updated', { inputTokens: 10, request: { index: 1, reasoningSummary: 'private reasoning summary' } })
+    event('safe-run', 2, 'usage.updated', { inputTokens: 10, request: { index: 1, reasoningSummary: 'private reasoning summary' } }),
+    event('safe-run', 3, 'reasoning.delta', { messageId: 'm', blockIndex: 0, text: 'private thinking delta' }),
+    event('safe-run', 4, 'reasoning.completed', { messageId: 'm', blockIndex: 0, text: 'private thinking completed' })
   ])
 
   const result = JSON.parse(readTool(env, agent, { run: 'safe-run' }))
@@ -168,6 +170,9 @@ test('trajectory_read keeps account identifiers and credential fields out of eve
   expect(result.events[1].payload.input).not.toContain('password')
   expect(result.events[2].omittedFields).toContain('payload.request.reasoningSummary')
   expect(JSON.stringify(result)).not.toContain('private reasoning summary')
+  expect(result.events[3].omittedFields).toContain('payload.text')
+  expect(result.events[4].omittedFields).toContain('payload.text')
+  expect(JSON.stringify(result)).not.toContain('private thinking')
 })
 
 test('trajectory calls reject malformed filters and missing current runs', () => {

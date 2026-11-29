@@ -296,7 +296,7 @@ describe('plan-mode research subagents', () => {
     expect(await gates.get('planned')!.check('spawn_subagent', { agent: 'explorer' })).toBeNull()
     expect(await gates.get('planned')!.check('spawn_subagent', { agent: 'worker' })).toContain('Plan mode is research-only')
     expect(await gates.get('planned')!.check('spawn_subagent', {})).toContain('Plan mode is research-only')
-    expect(await gates.get('planned')!.check('edit', {})).toContain('Plan mode is research-only')
+    expect(await gates.get('planned')!.check('edit', {})).toContain('.xagent/plan/')
 
     const child = await harness.subagents.spawn({ parentRunId: 'planned', brief: 'Trace the login route', agent: 'explorer' })
     // The parent sees what the child can actually use, so a brief that needs bash is visibly mismatched.

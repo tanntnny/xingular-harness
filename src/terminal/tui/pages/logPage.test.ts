@@ -41,6 +41,21 @@ describe('the Log page', () => {
     expect(text).not.toContain('private')
   })
 
+  it('shows recorded counts only on successful calls with changes', () => {
+    const lineChanges = { additions: 2, deletions: 1 }
+    const text = formatRunEventLog([{
+      run: { id: 'run-1', mode: 'code', goal: null, startedAt: 'start', endedAt: 'end', status: 'completed' },
+      events: [
+        event(0, 'tool.completed', { name: 'write', ok: true, lineChanges }),
+        event(1, 'tool.completed', { name: 'edit', ok: false, lineChanges }),
+        event(2, 'tool.completed', { name: 'edit', ok: true }),
+        event(3, 'tool.completed', { name: 'write', ok: true, lineChanges: { additions: 0, deletions: 0 } })
+      ]
+    }])
+    expect(text).toContain('tool write completed · +2 −1')
+    expect(text.match(/\+\d+ −\d+/g)).toEqual(['+2 −1'])
+  })
+
   it('reads its sources when first shown, says so meanwhile, and asks for a redraw when they arrive', async () => {
     const { page, changed } = setup()
     expect(plain(page)).toContain('Reading logs…')

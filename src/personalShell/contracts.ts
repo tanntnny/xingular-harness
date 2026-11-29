@@ -6,6 +6,26 @@ export interface PersonalShellSize {
 
 export interface PersonalShellCreate extends PersonalShellSize {
   cwd: string
+  /**
+   * An opaque key the host chooses, such as the screen or conversation the shell was opened from.
+   * The harness only stores and returns it, so a host can find its shells again after a reload.
+   */
+  owner?: string | null
+}
+
+/** What a host reports about one of its shells, for listing them; never the shell's output. */
+export interface PersonalShellInfo {
+  id: string
+  owner: string | null
+  cwd: string
+  /** ISO time the shell started. */
+  startedAt: string
+  exited: boolean
+  exitCode: number | null
+  /** The name of the foreground process when the backend can tell, such as `zsh` or `node`. */
+  foreground: string | null
+  /** The shell program's own name, so a caller can tell an idle prompt from a running command. */
+  shell: string | null
 }
 
 export interface PersonalShellAttachment {
@@ -28,4 +48,6 @@ export interface PersonalShellBackend {
   write(id: string, data: string): Promise<void>
   resize(id: string, size: PersonalShellSize): Promise<void>
   close(id: string): Promise<void>
+  /** The host's shells. A backend without it lists none. */
+  list?(): Promise<PersonalShellInfo[]>
 }

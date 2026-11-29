@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import {
-  ErrorBoundary, For, Show, createEffect, createMemo, createSignal, on, onCleanup
+  ErrorBoundary, For, Show, createContext, createEffect, createMemo, createSignal, on, onCleanup, useContext
 } from 'solid-js'
 import { createStore, reconcile } from 'solid-js/store'
 import {
@@ -13,11 +13,12 @@ import { PACKAGE_VERSION } from '../../core/version'
 import { centeredRect } from '../tui/dialogGeometry'
 import { formatTerminalCommandLabel } from '../commandHelp'
 import type { FileCompletionView, OpenTuiApplication, OpenTuiView, PaletteView } from './app'
-import type { PlanChoiceView } from './planChoice'
+import { changesLine, stepsLine, type TurnFooterView } from './turnFooter'
 import { QuestionDock } from './questionDock'
 import type { QuestionDockView } from './questionDockState'
 import { type AnsiLine, type AnsiStyle } from './ansi'
-import { addHeadingOneSpacing, createTranscriptMarkdownRenderer, markdownSyntaxStyles } from './markdown'
+import { opensLinkOnRelease } from './linkClick'
+import { addHeadingOneSpacing, cachedPathExists, cachedPathResolver, createTranscriptMarkdownRenderer, linkifyMarkdown, markdownSyntaxStyles } from './markdown'
 import { type TodoEntry, type CommandHelpItem, type CompactionItem, type ToolItem, type TranscriptItem } from './model'
 import { toolDisplayName } from '../toolName'
 import { commandHelpColumnWidth } from './commandHelpLayout'
@@ -25,9 +26,10 @@ import { terminalSelectionText } from './terminalSelection'
 import { paletteCommandColumnWidth, paletteTextLines } from './palette'
 import { indexForBufferOffset, syncAttachmentMarks, syncSkillInvocationMark, syncSlashCommandMark } from './composerMarks'
 import { splitUserMessageText } from './slashCommandHighlight'
-import { blendHexColor, cacheHitColor, composerRuleColor, opentuiTheme, noticeColor, profileColor, toolColor, type OpenTuiTheme } from './theme'
+import { blendHexColor, cacheHitColor, composerRuleColor, opentuiTheme, noticeColor, presenceColor, profileColor, toolColor, type OpenTuiTheme } from './theme'
+import { isPresenceTool } from './presenceLine'
 import type { SubagentRosterView, SubagentRowView } from './subagentsWidget'
-import { statusBarPieces } from './statusBar'
+import { statusBarPieces, statusBarRows } from './statusBar'
 import { workingLineParts, workingLineText, workingVerbShimmerProfile } from './workingLine'
 import { toastLayout, type ToastLayout } from './toastLayout'
 import { HOME_MASCOT, homeHeaderLayout } from './homeHeader'
@@ -105,6 +107,21 @@ function Span(props: { fg?: string; bg?: string; attributes?: number; children?:
   return <span style={style()}>{props.children as SpanProps['children']}</span>
 }
 
+/** A link inside text: underlined in the accent colour, opened by a click through the application. */
+function LinkSpan(props: { url: string; fg?: string; bold?: boolean; children?: unknown }) {
+  return <a href={props.url} style={{ fg: props.fg ?? theme.accent, underline: true, bold: props.bold ?? false }}>{props.children as SpanProps['children']}</a>
+}
+
+/** What transcript items need to make their paths and images openable. */
+interface TranscriptLinks {
+  app?: OpenTuiApplication
+  cwd(): string | null
+  exists(path: string): boolean
+  resolve(raw: string, base?: string | null): string | null
+}
+
+const TranscriptLinkContext = createContext<TranscriptLinks>({ cwd: () => null, exists: () => false, resolve: () => null })
+
 function AnsiView(props: { lines: readonly AnsiLine[]; fg?: string }) {
   return (
     <box flexDirection='column' flexShrink={0}>
@@ -171,8 +188,11 @@ export function labelledRule(label: string, width: number): string {
 
 function TranscriptMarkdown(props: { content: string; syntax: SyntaxStyle; streaming?: boolean }) {
   const renderNode = createTranscriptMarkdownRenderer(theme, props.syntax)
+  const links = useContext(TranscriptLinkContext)
+  // File paths the reply mentions become links; only paths that exist, so prose stays prose.
+  const content = createMemo(() => linkifyMarkdown(addHeadingOneSpacing(props.content), { base: links.cwd(), exists: links.exists, resolve: links.resolve }))
   // Solid sets props in order after creating the element, so the style goes before the content.
-  return <markdown syntaxStyle={props.syntax} fg={theme.text} bg='transparent' conceal={true} renderNode={renderNode} tableOptions={{ borderColor: theme.dim, cellPaddingX: 1 }} streaming={props.streaming} content={addHeadingOneSpacing(props.content)} />
+  return <markdown syntaxStyle={props.syntax} fg={theme.text} bg='transparent' conceal={true} renderNode={renderNode} tableOptions={{ borderColor: theme.dim, cellPaddingX: 1 }} streaming={props.streaming} content={content()} />
 }
 
 function CompactionTranscriptItem(props: { item: CompactionItem; expanded: boolean; syntax: SyntaxStyle; width: number }) {
@@ -239,16 +259,25 @@ function CommandHelpTranscriptItem(props: { item: CommandHelpItem; width: number
   )
 }
 
-function TranscriptItemView(props: { item: TranscriptItem; expanded: boolean; syntax: SyntaxStyle; width: number; commandNames: readonly string[]; spinner: string }) {
+function TranscriptItemView(props: { item: TranscriptItem; expanded: boolean; syntax: SyntaxStyle; width: number; commandNames: readonly string[]; spinner: string; glow?: number | null }) {
   const item = props.item
   const t: OpenTuiTheme = theme
+  const links = useContext(TranscriptLinkContext)
   if (item.kind === 'user') {
+    const imageUrl = (number: number | undefined) => {
+      const image = number ? item.imageData?.[number - 1] : undefined
+      return image && links.app ? links.app.imageLink(image.data, image.mimeType) : undefined
+    }
     return (
       <box border={['left']} borderColor={t.primary} backgroundColor={t.panel} paddingLeft={1} paddingRight={1} paddingTop={1} paddingBottom={1} flexShrink={0}>
         <text wrapMode='word'>
-          <For each={splitUserMessageText(item.text ?? '', props.commandNames)}>
+          <For each={splitUserMessageText(item.text ?? '', props.commandNames, { base: links.cwd(), exists: links.exists, resolve: links.resolve })}>
             {part => part.kind === 'attachment'
-              ? <Span fg={t.attachment} attributes={TextAttributes.BOLD}>{part.text}</Span>
+              ? (imageUrl(part.image)
+                ? <LinkSpan url={imageUrl(part.image)!} fg={t.attachment} bold={true}>{part.text}</LinkSpan>
+                : <Span fg={t.attachment} attributes={TextAttributes.BOLD}>{part.text}</Span>)
+              : part.kind === 'link' && part.url
+                ? <LinkSpan url={part.url}>{part.text}</LinkSpan>
               : part.kind === 'command'
                 ? <Span fg={t.accent}>{part.text}</Span>
                 : <Span fg={t.text}>{part.text}</Span>}
@@ -340,7 +369,20 @@ function TranscriptItemView(props: { item: TranscriptItem; expanded: boolean; sy
           <TranscriptMarkdown content={item.text} syntax={props.syntax} />
         </Show>
         <For each={item.images}>
-          {image => <image source={Buffer.from(image.data, 'base64')} width='100%' height={12} fit='fit' />}
+          {image => (
+            // A click opens the image full size in the system's viewer; hovering says so.
+            <box
+              flexShrink={0}
+              onMouseOver={() => links.app?.hoverImage(true)}
+              onMouseOut={() => links.app?.hoverImage(false)}
+              onMouseUp={event => {
+                if (event.button !== 0 || !links.app) return
+                links.app.openImage(image.data, image.mimeType)
+              }}
+            >
+              <image source={Buffer.from(image.data, 'base64')} width='100%' height={12} fit='fit' />
+            </box>
+          )}
         </For>
         <Show when={item.imageCount > item.images.length}>
           <text fg={t.muted} wrapMode='word'>
@@ -352,14 +394,24 @@ function TranscriptItemView(props: { item: TranscriptItem; expanded: boolean; sy
   }
   if (item.kind === 'tool') {
     // The item is a store record updated in place, so values derived from it stay functions.
-    const color = () => toolColor(t, item.status)
+    // A browser or desktop tool at work breathes blue, the agent-presence colour, instead of the running yellow.
+    const glowing = () => item.status === 'running' && isPresenceTool(item.name) && typeof props.glow === 'number'
+    const color = () => glowing() ? presenceColor(t, props.glow!) : toolColor(t, item.status)
+    const nameColor = () => glowing() ? presenceColor(t, 0.4 + props.glow! * 0.6) : t.text
     const outputLimit = () => props.expanded ? 30 : item.status === 'error' ? 6 : 2
     return (
       <box flexDirection='column' paddingLeft={1} flexShrink={0}>
         <text wrapMode='none'>
           <Span fg={color()}>{toolStatusIcon(item.status)}</Span>
-          <Span fg={t.text} attributes={TextAttributes.BOLD}> {toolDisplayName(item.name)}</Span>
-          <Show when={item.summary}><Span fg={t.muted}> {item.summary}</Span></Show>
+          <Span fg={nameColor()} attributes={TextAttributes.BOLD}> {toolDisplayName(item.name)}</Span>
+          <Show when={item.summary}>
+            <Span fg={t.muted}> </Span>
+            <For each={splitUserMessageText(item.summary ?? '', [], { base: links.cwd(), exists: links.exists, resolve: links.resolve, normalizePaths: true })}>
+              {part => part.kind === 'link' && part.url
+                ? <LinkSpan url={part.url} fg={t.muted}>{part.text}</LinkSpan>
+                : <Span fg={t.muted}>{part.text}</Span>}
+            </For>
+          </Show>
           <Show when={duration(item.durationMs)}><Span fg={t.dim}> · {duration(item.durationMs)}</Span></Show>
         </text>
         <Show when={item.output && (props.expanded || item.status === 'error')} fallback={<box height={0} flexShrink={0} />}>
@@ -413,7 +465,7 @@ function TranscriptItemView(props: { item: TranscriptItem; expanded: boolean; sy
   )
 }
 
-function TranscriptItems(props: { items: readonly TranscriptItem[]; expanded: boolean; syntax: SyntaxStyle; width: number; commandNames: readonly string[]; spinner: string }) {
+function TranscriptItems(props: { items: readonly TranscriptItem[]; expanded: boolean; syntax: SyntaxStyle; width: number; commandNames: readonly string[]; spinner: string; glow?: number | null }) {
   return (
     <box flexDirection='column' flexShrink={0} paddingX={1} rowGap={1}>
       <For each={props.items}>
@@ -424,7 +476,7 @@ function TranscriptItems(props: { items: readonly TranscriptItem[]; expanded: bo
           <Show when={item.kind} keyed>
             {() => (
               <ErrorBoundary fallback={<text fg={theme.muted}>· This item could not be drawn.</text>}>
-                <TranscriptItemView item={item} expanded={props.expanded} syntax={props.syntax} width={props.width} commandNames={props.commandNames} spinner={props.spinner} />
+                <TranscriptItemView item={item} expanded={props.expanded} syntax={props.syntax} width={props.width} commandNames={props.commandNames} spinner={props.spinner} glow={props.glow} />
               </ErrorBoundary>
             )}
           </Show>
@@ -532,54 +584,55 @@ function FileCompletionList(props: { app: OpenTuiApplication; completion: FileCo
   )
 }
 
-function PlanChoiceBlock(props: { app: OpenTuiApplication; choice: PlanChoiceView }) {
-  const rows = () => [`Implement "${props.choice.title}"`, 'Edit the plan']
+/** Under a reply: the Plan draft as a file, the files it changed, and the numbered Next steps (plan-07, next-05). */
+function TurnFooterBlock(props: { app: OpenTuiApplication; footer: TurnFooterView }) {
+  const hint = () => [props.footer.plan ? 'Enter open plan' : '', props.footer.steps.length ? 'Alt+1–4 send · Alt+Shift edit' : '', 'Esc dismiss'].filter(Boolean).join(' · ')
   return (
-    <box
-      flexDirection='column'
-      backgroundColor={theme.panel}
-      borderColor={theme.dim}
-      border={['top']}
-      paddingX={1}
-      marginTop={0}
-      flexShrink={0}
-    >
-      <text fg={theme.planMode} attributes={TextAttributes.BOLD} wrapMode='none' truncate={true}>Plan ready</text>
-      <box height={1} flexShrink={0} />
-      <For each={rows()}>
-        {(label, index) => {
-          const selected = () => index() === props.choice.index
-          return (
-            <box
-              flexDirection='row'
-              paddingX={1}
-              onMouseUp={event => {
-                if (event.button !== 0) return
-                event.stopPropagation()
-                props.app.activatePlanChoice(index())
-              }}
-            >
-              <text fg={selected() ? theme.accent : theme.text} attributes={selected() ? TextAttributes.BOLD : 0} wrapMode='none' truncate={true}>
-                {selected() ? `${GLYPH.pointer} ` : '  '}{label}
-              </text>
-            </box>
-          )
-        }}
-      </For>
-      <box height={1} flexShrink={0} />
-      <text fg={theme.dim} wrapMode='none' truncate={true}>↑↓ choose · Enter confirm · Esc dismiss</text>
+    <box flexDirection='column' backgroundColor={theme.panel} borderColor={theme.dim} border={['top']} paddingX={1} flexShrink={0}>
+      <Show when={props.footer.plan}>
+        {(plan: () => NonNullable<TurnFooterView['plan']>) => (
+          <box paddingX={1} onMouseUp={event => {
+            if (event.button !== 0) return
+            event.stopPropagation()
+            props.app.activateFooterPlan()
+          }}>
+            <text fg={theme.planMode} wrapMode='none' truncate={true}>{GLYPH.pointer} Plan draft: {plan().title} · {plan().path}</text>
+          </box>
+        )}
+      </Show>
+      <Show when={props.footer.changes}>
+        {(changes: () => NonNullable<TurnFooterView['changes']>) => <text fg={theme.dim} wrapMode='none' truncate={true}>{changesLine(changes())}</text>}
+      </Show>
+      <Show when={props.footer.steps.length}>
+        <text fg={theme.accent} wrapMode='none' truncate={true}>{stepsLine(props.footer.steps)}</text>
+      </Show>
+      <text fg={theme.dim} wrapMode='none' truncate={true}>{hint()}</text>
     </box>
   )
 }
 
-function StatusBar(props: { view: OpenTuiView }) {
+/**
+ * The rows under the composer: the session figures, or the hovered link's destination on the first of
+ * them. The rows come from the figures and the width alone and the box is pinned to their count, so a
+ * hover never changes the layout: the transcript cannot move under the pointer and the frame cannot
+ * oscillate between the hovered and the plain bar.
+ */
+function StatusBar(props: { view: OpenTuiView; width: number }) {
+  const rows = () => statusBarRows(statusBarPieces(props.view), Math.max(1, props.width - 2))
   return (
-    <box paddingX={1} flexShrink={0}>
-      <text fg={theme.muted} wrapMode='word'>
-        <For each={statusBarPieces(props.view)}>{piece => (
-          <Span fg={piece.cacheHit ? cacheHitColor(theme, piece.cacheHit) : theme.muted}>{piece.text}</Span>
-        )}</For>
-      </text>
+    <box paddingX={1} flexShrink={0} flexDirection='column' height={Math.max(1, rows().length)}>
+      <For each={rows()}>{(row, index) => (
+        <text fg={theme.muted} wrapMode='none' truncate={true}>
+          <Show
+            when={index() === 0 ? props.view.linkHint : null}
+            fallback={<For each={row}>{piece => (
+              <Span fg={piece.cacheHit ? cacheHitColor(theme, piece.cacheHit) : theme.muted}>{piece.text}</Span>
+            )}</For>}
+          >
+            {(hint: () => string) => <Span fg={theme.accent}>{hint()}</Span>}
+          </Show>
+        </text>
+      )}</For>
     </box>
   )
 }
@@ -607,6 +660,21 @@ function PendingMessages(props: { messages: readonly PendingMessage[]; width: nu
             </box>
           )
         }}</For>
+      </box>
+    </Show>
+  )
+}
+
+/** What the agent is doing in a browser or on the desktop, with a dot that breathes blue. */
+function PresenceLine(props: { view: OpenTuiView }) {
+  const presence = () => props.view.presence
+  return (
+    <Show when={presence()?.line} fallback={<box height={0} flexShrink={0} />}>
+      <box width='100%' paddingX={1} marginTop={1} flexShrink={0}>
+        <text wrapMode='none' truncate={true}>
+          <Span fg={presenceColor(theme, presence()!.glow)}>◉ </Span>
+          <Span fg={theme.presenceText}>{presence()!.line!}</Span>
+        </text>
       </box>
     </Show>
   )
@@ -770,9 +838,12 @@ function Prompt(props: { app: OpenTuiApplication; view: OpenTuiView; syntax: Syn
   const plan = () => view().planMode
   const composerFocused = () => {
     const current = view()
-    return !current.overlay && !current.customEditor && !current.planChoice
+    return !current.overlay && !current.customEditor && (!current.turnFooter || current.draft !== '')
   }
   const composerColor = () => composerRuleColor(theme, { bash: bash(), plan: plan(), overlay: Boolean(view().overlay) })
+  // Plan mode names itself in the gutter, so the mode stays visible once the draft has text.
+  const promptGutter = () => plan() ? 'plan ❯ ' : bash() ? '! ' : '❯ '
+  const gutterWidth = () => promptGutter().length
   return (
     <box flexDirection='column' flexShrink={0}>
       <Show
@@ -788,15 +859,11 @@ function Prompt(props: { app: OpenTuiApplication; view: OpenTuiView; syntax: Syn
           >
             <box flexDirection='row' width='100%' height={1} flexShrink={0}>
               <box flexGrow={1} minWidth={0} height={1} border={['top']} borderStyle='single' borderColor={composerColor()} backgroundColor='transparent' />
-              <Show when={plan()}>
-                <text fg={composerColor()} attributes={TextAttributes.BOLD} wrapMode='none'> plan mode </text>
-                <box width={1} minWidth={1} height={1} border={['top']} borderStyle='single' borderColor={composerColor()} backgroundColor='transparent' />
-              </Show>
             </box>
             <box flexDirection='row' paddingX={1} alignItems='stretch'>
-              <box width={2} minWidth={2} height={inputHeight()} flexDirection='column' flexShrink={0}>
+              <box width={gutterWidth()} minWidth={gutterWidth()} height={inputHeight()} flexDirection='column' flexShrink={0}>
                 <For each={Array.from({ length: inputHeight() }, (_, index) => index)}>
-                  {(_, index) => <text fg={composerColor()} attributes={TextAttributes.BOLD} wrapMode='none'>{index() === 0 ? (bash() ? '! ' : '❯ ') : '  '}</text>}
+                  {(_, index) => <text fg={composerColor()} attributes={TextAttributes.BOLD} wrapMode='none'>{index() === 0 ? promptGutter() : ' '.repeat(gutterWidth())}</text>}
                 </For>
               </box>
               <textarea
@@ -836,7 +903,7 @@ function Prompt(props: { app: OpenTuiApplication; view: OpenTuiView; syntax: Syn
           </box>
         )}
       </Show>
-      <StatusBar view={view()} />
+      <StatusBar view={view()} width={dimensions().width} />
     </box>
   )
 }
@@ -1081,6 +1148,8 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
   let scroll: ScrollBoxRenderable | undefined
   let suppressComposerFocus = false
   let suppressComposerFocusTimer: ReturnType<typeof setTimeout> | undefined
+  /** The first drag report since the last release; a press with none of them is a click. */
+  let dragStart: { x: number; y: number } | null = null
   const syntax = SyntaxStyle.fromStyles(markdownSyntaxStyles(theme), renderer.nativeScene)
   const composerSyntax = SyntaxStyle.fromStyles({
     [ATTACHMENT_MARK]: { fg: theme.attachment, bold: true },
@@ -1100,6 +1169,7 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
     setState('working', reconcile({ ...animation.working, sessionName: state.working.sessionName }))
     setState('subagents', reconcile(animation.subagents))
     setState('monitors', reconcile(animation.monitors))
+    setState('presence', animation.presence ? reconcile(animation.presence) : null)
   })
   onCleanup(offAnimation)
 
@@ -1140,7 +1210,12 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
     }, 500)
     jumpToLatest()
   }
+  const handleRootMouseDrag = (event: MouseEvent) => {
+    dragStart ??= { x: event.x, y: event.y }
+  }
   const handleRootMouseUp = (event: MouseEvent) => {
+    const draggedFrom = dragStart
+    dragStart = null
     if (suppressComposerFocus) {
       suppressComposerFocus = false
       if (suppressComposerFocusTimer) clearTimeout(suppressComposerFocusTimer)
@@ -1148,7 +1223,7 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
       event.stopPropagation()
       return
     }
-    focusComposerFromChat(event)
+    focusComposerFromChat(event, draggedFrom)
   }
   onCleanup(() => {
     if (scrollStateTimer) clearTimeout(scrollStateTimer)
@@ -1169,10 +1244,13 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
     scheduleTranscriptScrollState()
   })
 
-  const focusComposerFromChat = (event: MouseEvent) => {
-    if (event.button !== 0 || event.isDragging) return
+  const focusComposerFromChat = (event: MouseEvent, draggedFrom: { x: number; y: number } | null) => {
+    if (event.button !== 0) return
+    // A press over the transcript starts a text selection, which OpenTUI reports as dragging even
+    // when the release never left the cell. Only a release that moved is a drag, not a link click.
+    const clicked = opensLinkOnRelease(draggedFrom, event)
     // A click on a link opens it and still leaves the person where they were typing.
-    if (props.app.activateLinkAt(event.x, event.y, event.modifiers)) event.stopPropagation()
+    if (clicked && props.app.activateLinkAt(event.x, event.y, event.modifiers)) event.stopPropagation()
     const current = view()
     if (current.overlay || current.customEditor || current.questionDock) return
     // Let transcript selection finish before changing focus.
@@ -1217,7 +1295,7 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
 
   const composerBlocked = createMemo(() => {
     const current = view()
-    return Boolean(current.overlay || current.customEditor || current.questionDock || current.planChoice)
+    return Boolean(current.overlay || current.customEditor || current.questionDock || (current.turnFooter && current.draft === ''))
   })
   createEffect(on(composerBlocked, blocked => {
     if (!prompt) return
@@ -1274,14 +1352,21 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
     }
   })
 
+  const pathExists = cachedPathExists()
+  const pathResolve = cachedPathResolver()
+  const transcriptLinks: TranscriptLinks = { app: props.app, cwd: () => view().cwd || null, exists: pathExists, resolve: pathResolve }
+
   return (
+    <TranscriptLinkContext.Provider value={transcriptLinks}>
     <box
       position='relative'
       flexDirection='column'
       width='100%'
       height='100%'
       backgroundColor='transparent'
+      onMouseDrag={handleRootMouseDrag}
       onMouseUp={handleRootMouseUp}
+      onMouseMove={(event: MouseEvent) => props.app.hoverAt(event.x, event.y)}
     >
       <box flexDirection='column' flexGrow={1} minHeight={0} paddingX={1}>
         <Show when={view().header} fallback={<box height={0} flexShrink={0} />}>
@@ -1292,7 +1377,7 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
           fallback={(
             <box flexGrow={1} minHeight={0} flexDirection='column'>
               <Home view={view()} width={dimensions().width} />
-              <TranscriptItems items={view().items} expanded={view().toolsExpanded} syntax={syntax} width={Math.max(1, dimensions().width - 4)} commandNames={view().slashCommandNames} spinner={view().working.frame} />
+              <TranscriptItems items={view().items} expanded={view().toolsExpanded} syntax={syntax} width={Math.max(1, dimensions().width - 4)} commandNames={view().slashCommandNames} spinner={view().working.frame} glow={view().presence?.glow ?? null} />
             </box>
           )}
         >
@@ -1308,11 +1393,14 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
               renderAfter={buffer => drawTranscriptScrollbar(buffer, scroll)}
               backgroundColor='transparent'
               paddingBottom={1}
-              onMouseScroll={scheduleTranscriptScrollState}
+              onMouseScroll={() => {
+                props.app.clearHover()
+                scheduleTranscriptScrollState()
+              }}
               onMouseDrag={scheduleTranscriptScrollState}
               onMouseUp={scheduleTranscriptScrollState}
             >
-              <TranscriptItems items={view().items} expanded={view().toolsExpanded} syntax={syntax} width={Math.max(1, dimensions().width - 4)} commandNames={view().slashCommandNames} spinner={view().working.frame} />
+              <TranscriptItems items={view().items} expanded={view().toolsExpanded} syntax={syntax} width={Math.max(1, dimensions().width - 4)} commandNames={view().slashCommandNames} spinner={view().working.frame} glow={view().presence?.glow ?? null} />
             </scrollbox>
             <Show when={showJumpToLatest()}>
               <JumpToLatestBadge activate={activateJumpToLatest} />
@@ -1321,6 +1409,7 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
         </Show>
 
         <PendingMessages messages={(view() as OpenTuiView & { pendingMessages?: readonly PendingMessage[] }).pendingMessages ?? []} width={Math.max(0, dimensions().width - 4)} height={dimensions().height} app={props.app} />
+        <PresenceLine view={view()} />
         <WorkingLine view={view()} width={Math.max(0, dimensions().width - 4)} app={props.app} />
         <For each={view().widgets.above}>
           {lines => <AnsiView lines={lines} fg={theme.text} />}
@@ -1339,8 +1428,8 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
             </box>
           )}
         </Show>
-        <Show when={view().planChoice} fallback={<box height={0} flexShrink={0} />}>
-          {(choice: () => PlanChoiceView) => <PlanChoiceBlock app={props.app} choice={choice()} />}
+        <Show when={view().turnFooter} fallback={<box height={0} flexShrink={0} />}>
+          {(footer: () => TurnFooterView) => <TurnFooterBlock app={props.app} footer={footer()} />}
         </Show>
         <Show when={view().fileCompletion} fallback={<box height={0} flexShrink={0} />}>
           {(completion: () => FileCompletionView) => <FileCompletionList app={props.app} completion={completion()} />}
@@ -1373,5 +1462,6 @@ export function OpenTuiRoot(props: { app: OpenTuiApplication }) {
       <OverlayView app={props.app} view={view()} width={dimensions().width} height={dimensions().height} />
       <Toast message={view().toast} width={dimensions().width} />
     </box>
+    </TranscriptLinkContext.Provider>
   )
 }

@@ -108,8 +108,23 @@ export function dispatch(env: DispatchEnv, context: CallerContext, call: Harness
       return `Removed case ${removed.id}. Its runs are unchanged.`
     }
     case 'plugin.propose': {
-      const proposal = proposals.create(env.root, params.name, params.description, params.files)
+      const proposal = proposals.create(env.root, params.name, params.description, params.files, { sessionId: context.sessionId ?? null, runId: context.runId ?? null })
+      env.bus?.emit({ type: 'plugins.changed' })
       return `Proposed ${proposal.name} (${proposal.id}). A person can review it in the plugin manager; it is not installed or enabled.`
+    }
+    case 'plugin.requestSkill': {
+      if (params.action !== undefined && params.action !== 'create' && params.action !== 'edit') throw invalid('Choose create or edit.')
+      const request = params.action === 'edit' ? proposals.editSkill : proposals.createSkill
+      const proposal = request(env.root, params.name, params.description, params.instructions, { sessionId: context.sessionId ?? null, runId: context.runId ?? null }, params.files)
+      env.bus?.emit({ type: 'plugins.changed' })
+      if (proposal.edit) return `Proposed changes to $${proposal.name} (${proposal.id}). The person can review and apply the diff in Proposals; the skill has not changed.`
+      const prefix = `skills/${proposal.name}/`
+      const support = Object.keys(proposal.files).map((path) => path.slice(prefix.length)).filter((path) => path !== 'SKILL.md').sort()
+      const body = proposal.files[`${prefix}SKILL.md`] ?? ''
+      const unlinked = support.filter((path) => !body.includes(path))
+      const listed = support.length ? ` with ${support.length} supporting file${support.length === 1 ? '' : 's'}: ${support.join(', ')}` : ''
+      const note = unlinked.length ? ` Note: SKILL.md never names ${unlinked.join(', ')}, so a reader may not find ${unlinked.length === 1 ? 'it' : 'them'}; request the skill again with the paths linked if they matter.` : ''
+      return `Requested the skill ${proposal.name} (${proposal.id})${listed}. A person reviews proposals in the plugin manager; it is not created or loaded until they accept it.${note}`
     }
     case 'skill.load':
       return loadSkill(options.variantDir ?? null, str(params, 'name'), (name) => {

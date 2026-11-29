@@ -2,6 +2,7 @@ import type { Harness } from '../harness'
 import type { Handler } from '../server/rpc'
 import type { WorldOptions, WorldPart } from '../world/world'
 import type { BrowserEngine } from '../browser/index'
+import type { HeadlessEngine } from '../web/headless'
 import type { CallerContext } from '../core/caller'
 import type { DispatchEnv } from '../tools/dispatch'
 import type { ToolSpec } from '../tools/types'
@@ -27,6 +28,7 @@ export interface BuiltinWorldContext {
   options: WorldOptions
   setting(pluginId: string, key: string): number
   browserEngine: BrowserEngine | null
+  headlessEngine?: HeadlessEngine | null
 }
 
 export interface BuiltinToolContext {
@@ -38,6 +40,10 @@ export interface BuiltinToolContext {
   skillPaths?: readonly string[]
   run: ActiveRun
   runId: string
+  /** The run's working folder. */
+  cwd?: string
+  /** A tool wrote a file in the working folder (a design file); a plan turn reports planning files. */
+  onFileWritten?: (path: string, existed: boolean) => void | Promise<void>
   allowedTools: readonly string[]
   harnessTools: boolean
   subagents: Subagents
@@ -47,6 +53,8 @@ export interface BuiltinToolContext {
   sessionName: ToolSpec
   /** The shared artifact store; absent in a session built without one. */
   artifacts?: ArtifactStore
+  /** Whether the run is in Plan Mode: a design file target must then be inside the planning folder. */
+  planMode?: boolean
   connectionTools?: () => ToolSpec[]
   /** Present only in an attended top-level run that may ask for a capability that is off. */
   capabilityRequests?: CapabilityRequestPort | null

@@ -1,12 +1,12 @@
 // A person's own file browsing inside a project folder. These are person actions, not model tools:
 // no run, approval or gate applies, and a request can name only a path relative to the project root.
 // Every target is checked against the canonical root, so `..` and symlinks cannot leave it.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { invalid } from '../core/errors'
+import { HarnessError, invalid } from '../core/errors'
 import { findProject, listProjects } from '../core/projects'
-import { atomicWrite } from '../core/fs'
 import { isWithinWorkspace, resolveWorkspaceWritePath } from '../core/workspace'
 
 /** Text larger than this is shown as its size only; the reader never loads it. */
@@ -25,8 +25,11 @@ export interface FileEntry {
   size: number
   modified: string
 }
+export interface FileWriteResult extends FileEntry { revision: string }
+export type FileConflict = 'changed' | 'deleted' | 'retargeted'
+export type FileConflictCode = `file_conflict_${FileConflict}`
 export type FileContent =
-  | { kind: 'text'; path: string; text: string; size: number }
+  | { kind: 'text'; path: string; text: string; size: number; revision: string }
   | { kind: 'binary'; path: string; size: number }
   | { kind: 'too-large'; path: string; size: number }
 
@@ -101,28 +104,131 @@ export function listDirectory(root: string, path = ''): FileEntry[] {
     })
 }
 
-/** A file's text, or only its size when it is binary or larger than the text limit. */
-export function readFile(root: string, path: string): FileContent {
-  const target = existingTarget(root, path)
-  const stat = statSync(target)
-  if (!stat.isFile()) throw invalid('That path is not a file.')
-  const shown = toPath(root, lexicalTarget(root, path))
-  if (stat.size > MAX_TEXT_BYTES) return { kind: 'too-large', path: shown, size: stat.size }
-  const bytes = readFileSync(target)
-  if (bytes.subarray(0, 8192).includes(0)) return { kind: 'binary', path: shown, size: stat.size }
-  return { kind: 'text', path: shown, text: bytes.toString('utf8'), size: stat.size }
+const errno = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code
+const digest = (value: string): string => createHash('sha256').update(value).digest('hex')
+const identity = (stat: BigIntStats): string => `${stat.dev}:${stat.ino}`
+const version = (stat: BigIntStats): string => `${identity(stat)}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.mode}`
+
+function conflict(reason: FileConflict): HarnessError {
+  const detail = { changed: 'changed', deleted: 'was deleted', retargeted: 'now points somewhere else' }[reason]
+  const code: FileConflictCode = `file_conflict_${reason}`
+  return new HarnessError(code, `The file ${detail} since you opened it.`, 'Reopen the file before saving again.')
 }
 
-/** Creates or replaces a text file. Its folder must already exist. */
-export function writeFile(root: string, path: string, text: string): FileEntry {
+// Resolve a missing leaf too, so a deleted symlink target can be distinguished from a new destination.
+function resolveFileTarget(absolute: string, links = 0): string {
+  try { return realpathSync(absolute) } catch (error) { if (errno(error) !== 'ENOENT') throw error }
+  const stat = lstatSync(absolute, { throwIfNoEntry: false })
+  if (stat?.isSymbolicLink()) {
+    if (links >= 40) throw conflict('retargeted')
+    return resolveFileTarget(resolve(dirname(absolute), readlinkSync(absolute)), links + 1)
+  }
+  const parent = dirname(absolute)
+  return parent === absolute ? absolute : join(resolveFileTarget(parent, links), basename(absolute))
+}
+
+const fileRoute = (root: string, requested: string, target: string): string =>
+  digest(JSON.stringify([root, identity(statSync(root, { bigint: true })), requested, target]))
+
+const fileRevision = (route: string, stat: BigIntStats, bytes: Buffer): string =>
+  `${route}.${createHash('sha256').update(`${version(stat)}\0`).update(bytes).digest('hex')}`
+
+type FileSnapshot = { stat: BigIntStats; bytes: Buffer | null }
+
+function snapshot(target: string): FileSnapshot {
+  const file = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const stat = fstatSync(file, { bigint: true })
+    if (!stat.isFile()) throw invalid('That path is not a file.')
+    if (stat.size > MAX_TEXT_BYTES) return { stat, bytes: null }
+    const bytes = Buffer.alloc(Number(stat.size) + 1)
+    let count = 0
+    while (count < bytes.length) {
+      const read = readSync(file, bytes, count, bytes.length - count, null)
+      if (!read) break
+      count += read
+    }
+    if (count !== Number(stat.size) || version(stat) !== version(fstatSync(file, { bigint: true }))) throw conflict('changed')
+    return { stat, bytes: bytes.subarray(0, count) }
+  } finally {
+    closeSync(file)
+  }
+}
+
+const isBinary = (bytes: Buffer): boolean => bytes.subarray(0, 8192).includes(0) || !Buffer.from(bytes.toString('utf8')).equals(bytes)
+
+/** A file's text, or only its size when it is binary or larger than the text limit. */
+export function readFile(root: string, path: string): FileContent {
+  const requested = lexicalTarget(root, path)
+  const target = existingTarget(root, path)
+  const route = fileRoute(root, requested, target)
+  const shown = toPath(root, requested)
+  const { stat, bytes } = snapshot(target)
+  const size = Number(stat.size)
+  if (!bytes) return { kind: 'too-large', path: shown, size }
+  if (isBinary(bytes)) return { kind: 'binary', path: shown, size }
+  return { kind: 'text', path: shown, text: bytes.toString('utf8'), size, revision: fileRevision(route, stat, bytes) }
+}
+
+function checkedTarget(root: string, requested: string, expected: string): { target: string; route: string; stat: BigIntStats } {
+  let target: string
+  try { target = resolveFileTarget(requested) } catch (error) {
+    if (errno(error) === 'ELOOP' || errno(error) === 'ENOTDIR') throw conflict('retargeted')
+    if (errno(error) === 'ENOENT') throw conflict('deleted')
+    throw error
+  }
+  if (!isWithinWorkspace(root, target)) throw conflict('retargeted')
+  const route = fileRoute(root, requested, target)
+  if (!expected.startsWith(`${route}.`)) throw conflict('retargeted')
+  const entry = lstatSync(target, { bigint: true, throwIfNoEntry: false })
+  if (!entry) throw conflict('deleted')
+  if (entry.isSymbolicLink()) throw conflict('retargeted')
+  if (!entry.isFile()) throw conflict('changed')
+  try {
+    const { bytes, stat } = snapshot(target)
+    if (!bytes || isBinary(bytes) || fileRevision(route, stat, bytes) !== expected) throw conflict('changed')
+    return { target, route, stat }
+  } catch (error) {
+    if (errno(error) === 'ENOENT') throw conflict('deleted')
+    if (errno(error) === 'ELOOP' || errno(error) === 'ENOTDIR') throw conflict('retargeted')
+    throw error
+  }
+}
+
+/** Creates or replaces a text file. A checked write only replaces the text snapshot it was given. */
+export function writeFile(root: string, path: string, text: string, expectedRevision?: string): FileWriteResult {
   if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) throw invalid('The file is larger than the 2 MiB text limit.')
-  lexicalTarget(root, path)
-  const target = resolveWorkspaceWritePath(root, path)
-  if (exists(target) && statSync(target).isDirectory()) throw invalid('That path is a folder.')
+  const bytes = Buffer.from(text, 'utf8')
+  const requested = lexicalTarget(root, path)
+  const checked = expectedRevision === undefined ? null : checkedTarget(root, requested, expectedRevision)
+  const target = checked?.target ?? resolveWorkspaceWritePath(root, requested)
+  const route = checked?.route ?? fileRoute(root, requested, target)
+  const stat = checked?.stat ?? lstatSync(target, { bigint: true, throwIfNoEntry: false })
+  if (stat?.isDirectory()) throw invalid('That path is a folder.')
+  if (stat && !stat.isFile()) throw invalid('That path is not a file.')
   const parent = dirname(target)
   if (!existsSync(parent) || !statSync(parent).isDirectory()) throw invalid('The folder for that file does not exist.')
-  atomicWrite(target, text)
-  return entryFor(root, target)
+  const temporary = join(parent, `.xagent-file-${randomUUID()}.tmp`)
+  const file = openSync(temporary, 'wx', stat ? 0o600 : 0o666)
+  let renamed = false
+  try {
+    writeFileSync(file, bytes)
+    if (stat) fchmodSync(file, Number(stat.mode & 0o777n))
+    fsyncSync(file)
+    // Recheck after staging, as close to the rename as the filesystem API allows.
+    if (expectedRevision !== undefined) checkedTarget(root, requested, expectedRevision)
+    else if (resolveWorkspaceWritePath(root, requested) !== target) throw conflict('retargeted')
+    renameSync(temporary, target)
+    renamed = true
+    const saved = fstatSync(file, { bigint: true })
+    return {
+      name: basename(target), path: toPath(root, target), kind: 'file', size: Number(saved.size),
+      modified: saved.mtime.toISOString(), revision: fileRevision(route, saved, bytes)
+    }
+  } finally {
+    closeSync(file)
+    if (!renamed) rmSync(temporary, { force: true })
+  }
 }
 
 /** Creates an empty file or a folder. An existing name is never replaced. */

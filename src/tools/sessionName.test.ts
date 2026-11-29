@@ -40,8 +40,9 @@ describe('session naming', () => {
     await expect(sessionNameTool(() => undefined).execute({ name: 'Inspect browser tools' })).rejects.toThrow('native session is unavailable')
   })
 
-  it('keeps naming available in plan mode without permitting file writes', () => {
-    expect(planModeTools(['read', 'session_name', 'write'])).toEqual(['read', 'session_name'])
+  it('keeps naming available in plan mode, with writes only for the planning folder', () => {
+    // write stays listed: the gate admits it only inside .xagent/plan/ (specs/planning, plan-01).
+    expect(planModeTools(['read', 'session_name', 'write'])).toEqual(['read', 'session_name', 'write'])
     expect(planRefusal('session_name', new Set())).toBeNull()
     expect(planRefusal('write', new Set())).toContain('research-only')
   })

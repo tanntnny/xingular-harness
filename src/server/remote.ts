@@ -19,7 +19,8 @@ export function remotePersonalShell(peer: RpcPeer): PersonalShellBackend {
     attach: (id, cursor) => peer.callHost('personalShell.attach', { id, cursor }),
     write: async (id, data) => { await peer.callHost('personalShell.write', { id, data }) },
     resize: async (id, size) => { await peer.callHost('personalShell.resize', { id, ...size }) },
-    close: async id => { await peer.callHost('personalShell.close', { id }) }
+    close: async id => { await peer.callHost('personalShell.close', { id }) },
+    list: () => peer.callHost('personalShell.list', {})
   }
 }
 

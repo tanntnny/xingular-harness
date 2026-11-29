@@ -17,7 +17,7 @@ import { packageManifest } from './manifest'
 export type FoundKind = 'extension' | 'skill' | 'prompt' | 'theme' | 'context' | 'hook' | 'agent' | 'diagnostic'
 
 /** Where a found item comes from. `builtin` is one of the Pi command's own extensions. */
-export type FoundOrigin = 'shared' | 'package' | 'project' | 'home' | 'builtin'
+export type FoundOrigin = 'shared' | 'package' | 'project' | 'home' | 'builtin' | 'yours'
 
 export interface Found {
   kind: FoundKind

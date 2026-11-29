@@ -298,7 +298,7 @@ class LocalProvider(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
                 return
             else:
-                if 'implement the plan' in probe:
+                if 'implement the reviewed plan' in probe:
                     texts = ['LOCAL_IMPLEMENTED: ', 'the plan was carried out.\n']
                 elif 'verify-markdown' in probe:
                     numbered_items = []
@@ -2309,13 +2309,21 @@ def main():
                     terminal.snapshot('composer-plan-mode')
                     if terminal.screen is not None:
                         display = '\n'.join(terminal.screen.display)
-                        assert 'plan mode' in display and 'Describe a plan…' in display, f'Plan mode did not replace the normal composer: {terminal.screen.display!r}'
+                        assert 'plan ❯' in display and 'Describe a plan…' in display, f'Plan mode did not replace the normal composer: {terminal.screen.display!r}'
+                    terminal.send('plan-draft')
+                    terminal.read(0.2)
+                    terminal.snapshot('composer-plan-draft')
+                    if terminal.screen is not None:
+                        display = '\n'.join(terminal.screen.display)
+                        assert 'plan ❯ plan-draft' in display, f'Plan mode did not keep its marker with a draft, or it inserted text: {terminal.screen.display!r}'
+                    terminal.send('\x15')
+                    terminal.read(0.1)
                     terminal.send('!')
                     terminal.read(0.2)
                     terminal.snapshot('composer-bash-from-plan')
                     if terminal.screen is not None:
                         display = '\n'.join(terminal.screen.display)
-                        assert 'Run a shell command…' in display and 'plan mode' not in display, f'Bash mode did not replace plan mode: {terminal.screen.display!r}'
+                        assert 'Run a shell command…' in display and 'plan ❯' not in display, f'Bash mode did not replace plan mode: {terminal.screen.display!r}'
                     terminal.send('cmd')
                     terminal.read(0.1)
                     terminal.send('\x1b[Z')
@@ -2323,16 +2331,16 @@ def main():
                     terminal.snapshot('composer-plan-from-bash')
                     if terminal.screen is not None:
                         display = '\n'.join(terminal.screen.display)
-                        assert 'plan mode' in display and 'cmd' in display and 'Run a shell command…' not in display, f'Shift+Tab did not switch Bash to plan while preserving the draft: {terminal.screen.display!r}'
-                    terminal.send('\x1b[Z')
-                    terminal.read(0.2)
-                    terminal.snapshot('composer-normal-mode')
+                        assert 'plan ❯ cmd' in display and 'Run a shell command…' not in display, f'Shift+Tab did not switch Bash to plan while preserving the draft: {terminal.screen.display!r}'
+                    terminal.send('\x15')
+                    terminal.read(0.1)
+                    terminal.send('/plan off\r')
+                    terminal.read(0.4)
+                    terminal.snapshot('composer-plan-off')
                     if terminal.screen is not None:
                         display = '\n'.join(terminal.screen.display)
-                        assert 'plan mode' not in display and 'Run a shell command…' not in display, f'Turning plan mode off did not restore normal mode: {terminal.screen.display!r}'
-                    profile['checks'].append('plan, Bash and normal composer modes are exclusive; Shift+Tab preserves the draft when switching')
-                    terminal.send('\x03')
-                    terminal.read(0.1)
+                        assert 'plan ❯' not in display and 'Run a shell command…' not in display, f'/plan off did not leave plan mode: {terminal.screen.display!r}'
+                    profile['checks'].append('plan, Bash and normal composer modes are exclusive; plan mode marks itself in the gutter without inserting text; Shift+Tab preserves the draft and /plan off leaves the mode')
                     terminal.send('/quit')
                     terminal.send('\r')
                     continue
@@ -2514,9 +2522,19 @@ def main():
                 terminal.read(0.5)
                 terminal.snapshot('plan-choice')
                 plan_view = normalized(terminal.data[start:])
-                assert 'LOCAL_PLAN' in plan_view and 'Implement "Verified plan"' in plan_view, 'Plan reply did not offer the choice'
-                terminal.send('\x1b[B')
-                terminal.read(0.2)
+                assert 'LOCAL_PLAN' in plan_view and 'Plan ready for review' in plan_view, 'Plan reply did not offer review'
+
+                def open_review(start):
+                    terminal.send('\r')
+                    terminal.wait('Verified plan', len(terminal.data), timeout=15)
+                    terminal.send('\r')
+                    terminal.wait('Review plan text', start)
+                    terminal.send('\r')
+                    terminal.wait('1. Read', start)
+                    terminal.send('\x1b')
+                    terminal.wait('Implement this revision', start)
+
+                open_review(start)
                 terminal.send('\r')
                 # Show the edit notice even if earlier resize/scroll checks left the transcript away from latest.
                 terminal.send('\x1b[1;5F')
@@ -2528,23 +2546,25 @@ def main():
                 terminal.read(0.5)
                 terminal.snapshot('plan-revised')
                 start = len(terminal.data)
+                open_review(start)
+                terminal.send('\x1b[B')
                 terminal.send('\r')
                 terminal.wait('LOCAL_IMPLEMENTED', start)
                 terminal.read(0.5)
                 terminal.snapshot('plan-implemented')
-                assert 'Implement the plan: Verified plan' in normalized(terminal.data[start:]), 'Implement did not send the plan prompt'
+                assert 'Implement the reviewed plan.' in normalized(terminal.data[start:]), 'Implement did not send the plan prompt'
                 assert_status_effort(terminal, 'high')
                 plan_runs = [record for record in records(root) if 'verify-plan' in str(record.get('goal'))]
                 assert len(plan_runs) >= 2 and all(record.get('status') == 'completed' for record in plan_runs[-2:]), f'Plan runs were not recorded as completed: {[(record.get("goal"), record.get("status")) for record in plan_runs]}'
                 plan_requests = [item for item in LocalProvider.requests if 'verify-plan' in item.get('user', '')]
-                implement_requests = [item for item in LocalProvider.requests if 'Implement the plan' in item.get('user', '')]
+                implement_requests = [item for item in LocalProvider.requests if 'Implement the reviewed plan' in item.get('user', '')]
                 assert plan_requests and implement_requests, 'Provider did not see the plan and implement prompts'
                 plan_tools = set(plan_requests[0]['tools'])
                 assert {'ask_user', 'bash'} <= plan_tools and not ({'write', 'edit'} & plan_tools), 'Plan mode did not expose questions and read-only Bash while withholding native writes'
                 assert 'ask_user' not in implement_requests[-1]['tools'] and 'bash' in implement_requests[-1]['tools'], 'Implement did not restore normal tools'
                 plan_question_events = [event for record in plan_runs for event in record['_events'] if event['type'] == 'question.answered']
                 assert plan_question_events, 'The plan-only question was not recorded'
-                profile['checks'].append('plan mode: question tool, plan card and choice block, Edit revises, Implement restores normal tools and keeps the selected effort')
+                profile['checks'].append('plan mode: question tool, plan card and review, Request revision stays in Plan Mode, Implement restores normal tools and keeps the selected effort')
                 start = len(terminal.data)
                 terminal.send('/verify-plugin\r')
                 if CLIENT_TERMINAL:

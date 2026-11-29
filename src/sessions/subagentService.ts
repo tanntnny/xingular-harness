@@ -15,7 +15,7 @@ import type { SessionRunInput } from './sessions'
 import { isActiveStatus } from './contracts'
 import { narrowForProfile } from '../agents/narrow'
 import { planResearchEligibility, type PlanResearchEligibility } from '../agents/planResearch'
-import { resolveProfile, type AgentProfile } from '../agents/profiles'
+import { resolveProfile, profileAllowed, type AgentProfile } from '../agents/profiles'
 import type { PluginDescriptor } from '../plugins/types'
 import type { RunRecord } from './contracts'
 import { continuationOf } from './continuation'
@@ -179,6 +179,7 @@ export class Subagents {
     }
     const profile = resolveProfile(this.env.root, parent.input.cwd, request.agent.trim(), parent.input.variant && 'dir' in parent.input.variant ? parent.input.variant.dir : null, parent.input.packageProfiles)
     if (!profile) return { refusal: `There is no agent profile named ${request.agent.trim()}.` }
+    if (!profileAllowed(profile, parent.input.subagentProfileAllow)) return { refusal: `Profile ${profile.name} is not allowed for this agent.` }
     const eligibility = planResearchEligibility(profile, {
       frozenTools: parent.capabilities.tools,
       contributions: parent.capabilities.contributions,
@@ -217,6 +218,7 @@ export class Subagents {
         if (typeof request.agent !== 'string' || !request.agent.trim()) throw invalid('agent must be the name of an agent profile.')
         profile = resolveProfile(this.env.root, input.cwd, request.agent.trim(), input.variant && 'dir' in input.variant ? input.variant.dir : null, input.packageProfiles)
         if (!profile) throw invalid(`There is no agent profile named ${request.agent.trim()}.`)
+        if (!profileAllowed(profile, input.subagentProfileAllow)) throw invalid(`Profile ${profile.name} is not allowed for this agent.`)
       }
     }
     const quota = subagentQuota(input.subagents ?? undefined)

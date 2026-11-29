@@ -7,9 +7,13 @@ import type { CallerContext } from '../core/caller'
 import type { Launch } from '../prompt/compile'
 import * as pluginApi from '../plugins/api'
 import type { Plugin } from '../plugins/types'
+import type { AgentChoices } from '../spaces/choices'
 import type { Capability, CapabilityCatalogue, CapabilityScope, CapabilitySet } from './types'
 
-export interface ListParams extends CapabilityScope {}
+export interface ListParams extends CapabilityScope {
+  /** The running agent's choices from its Variation and Foundation (specs/agent-capabilities). */
+  choices?: AgentChoices | null
+}
 
 export interface InventoryParams extends CapabilityScope {
   context?: CallerContext

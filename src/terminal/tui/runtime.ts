@@ -10,6 +10,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import terminalExtension, { type TerminalPlanRunState } from '../piExtension'
 import { withTransientRetry } from '../../pi/retryPolicy'
 import { GoalController, GOAL_CUSTOM_TYPE } from '../../sessions/goal'
+import { OPENAI_CODEX_API, requestBalancedCodexVerbosity } from '../../sessions/codexPayload'
 import { terminalCredentialStore } from '../credentialStore'
 import { normalModeTools, normalToolsForBranch, planModeTools, PLAN_TOOLS_ENTRY, QUESTION_TOOL_NAMES } from './planMode'
 import { claimTerminalControl, controlCall } from '../control'
@@ -17,6 +18,7 @@ import { observeProviderResponses } from '../../usage/limits/capture'
 import { limitHeaders } from '../../usage/limits/normalize'
 import { loadPiAdapter } from './piAdapter'
 import { loadPi } from '../../pi/runtime'
+import { piPromptOverrides } from '../../prompt/piPrompt'
 import { wrapPromptLoader } from '../../commands/promptLoader'
 import { applyExtensionOwners } from '../../commands/extensionOwners'
 import { installPluginCommandRouter } from '../../commands/runtimeRouter'
@@ -106,7 +108,9 @@ export interface TerminalQuestion {
   question?: string
   summary?: string
   uiSketch?: true
-  options: { label: string; description?: string; recommended?: boolean; sketch?: string }[]
+  options: { label: string; description?: string; recommended?: boolean; sketch?: string; sketchFile?: string }[]
+  /** Files the question links, such as its Sketch drafts (specs/ask-user, ask-04). */
+  files?: { path: string; kind: 'plan' | 'sketch' | 'design' | 'other' }[]
   multiSelect?: boolean
   allowText?: boolean
   batchId?: string
@@ -339,7 +343,9 @@ export async function createTerminalRuntime(args: string[], host: TerminalRuntim
           })
         }, hidden: true }
       ],
-      appendSystemPromptOverride: (base) => [...base, ...prepared.appendSystemPrompt]
+      appendSystemPromptOverride: (base) => [...base, ...prepared.appendSystemPrompt],
+      // The same preamble and skill list as every other model session (ADR-0118).
+      ...piPromptOverrides()
     })
     let resourceOwners: Found[] = []
     const barePrompts = new Set<string>()
@@ -378,6 +384,21 @@ export async function createTerminalRuntime(args: string[], host: TerminalRuntim
       ...(selected?.model ? { model: selected.model } : {}),
       ...(thinkingLevel ? { thinkingLevel } : {})
     })
+    const streamAgent = (created.session as unknown as { agent?: { streamFunction?: typeof modelRuntime.streamSimple } }).agent
+    if (streamAgent?.streamFunction) {
+      const originalStream = streamAgent.streamFunction
+      streamAgent.streamFunction = (streamModel, context, options) => {
+        if (streamModel.api !== OPENAI_CODEX_API) return originalStream(streamModel, context, options)
+        return originalStream(streamModel, context, {
+          ...options,
+          onPayload: async (payload, requestModel) => {
+            const overridden = await options?.onPayload?.(payload, requestModel)
+            const balanced = requestBalancedCodexVerbosity(overridden ?? payload, streamModel.api)
+            return balanced.changed || overridden !== undefined ? balanced.payload : undefined
+          }
+        })
+      }
+    }
     installPluginCommandRouter(created.session, resourceOwners, barePrompts)
     restoreNormalTools(created.session)
     const services: AgentSessionServices = { cwd, agentDir, modelRuntime, settingsManager, resourceLoader, diagnostics: [] }

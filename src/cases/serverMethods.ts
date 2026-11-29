@@ -33,6 +33,8 @@ export function caseMethods(root: () => string): Record<string, Handler> {
       ...(count(params, 'offset') !== undefined ? { offset: count(params, 'offset') } : {}),
       ...(count(params, 'limit') !== undefined ? { limit: count(params, 'limit') } : {})
     }),
+    'cases.revision': (params: Params) => cases.revision(root(), text(params, 'id'), count(params, 'version')),
+    'cases.saveChecks': (params: Params) => cases.saveChecks(root(), text(params, 'id'), count(params, 'expectedVersion') ?? 0, params.checks),
     'cases.remove': (params: Params) => cases.remove(root(), text(params, 'id'))
   }
 }

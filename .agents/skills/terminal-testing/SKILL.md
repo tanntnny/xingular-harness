@@ -37,4 +37,3 @@ client can sign the account out. Never launch against `~/.pi`, `~/.codex` or `~/
 - To find hot code, set `XINGULAR_HARNESS_BUN` to a wrapper that runs
   `bun --cpu-prof --cpu-prof-md --cpu-prof-dir=<dir> "$@"`.
 
-Results and method history: `docs/experiments/EXP-0002-opentui-typing-latency/`.

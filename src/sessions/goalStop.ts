@@ -47,3 +47,18 @@ export function stopSummary(outcome: StopOutcome): string {
   if (outcome.reason) return `The reply ended with work left: ${outcome.reason}`.slice(0, 1_200)
   return `The reply ended with ${outcome.open.length} open todo item${outcome.open.length === 1 ? '' : 's'}.`
 }
+
+/**
+ * A reply that settles `completed` with todo items open (PROP-0053). ADR-0075 still holds: the
+ * status stays `completed`, nothing goes back to the model, and the person sees one quiet line.
+ */
+export function openTodosSummary(open: readonly TodoItem[]): string {
+  return `The reply ended with ${open.length} open todo item${open.length === 1 ? '' : 's'}.`
+}
+
+/** The one line a front end shows under such a reply. */
+export function openTodosNotice(open: readonly TodoItem[]): string {
+  const next = open[0]?.text.trim().replace(/\s+/gu, ' ') ?? ''
+  const shown = next.length > 120 ? `${next.slice(0, 119).trimEnd()}…` : next
+  return `${open.length} todo item${open.length === 1 ? '' : 's'} left open${shown ? ` · next: ${shown}` : ''}. Send "continue" to resume.`
+}

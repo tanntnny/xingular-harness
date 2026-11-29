@@ -68,6 +68,9 @@ describe('agent profiles', () => {
     expect(resolveProfile(root, cwd, 'reviewer')?.instructions).toBe('Project.')
     expect(resolveProfile(root, cwd, 'missing')).toBeNull()
     expect(resolveProfile(root, cwd, '../escape')).toBeNull()
+    const narrowed = profileSection(root, cwd, variantDir, false, undefined, [], ['researcher'])
+    expect(narrowed.body).toMatch(/^- researcher —/m)
+    expect(narrowed.body).not.toMatch(/^- worker —/m)
     const normalSection = profileSection(root, cwd, variantDir)
     const normalProfiles = normalSection.body
     expect(normalSection.dynamic).toBe(true)

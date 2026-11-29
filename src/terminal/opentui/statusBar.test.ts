@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { CACHE_HIT_WINDOW, cacheHitLevel, recentCacheUsage, statusBarPieces, statusBarText } from './statusBar'
+import { visibleWidth } from '@earendil-works/pi-tui'
+
+import { CACHE_HIT_WINDOW, cacheHitLevel, recentCacheUsage, statusBarPieces, statusBarRows, statusBarText } from './statusBar'
 
 const cache = (inputTokens: number, cacheReadTokens: number, requests = 3, cacheWriteTokens = 40) => ({ inputTokens, cacheReadTokens, cacheWriteTokens, requests })
 
@@ -52,6 +54,49 @@ describe('the composer status bar', () => {
     expect(statusBarPieces(state).find(piece => piece.cacheHit)).toEqual({ text: 'R50% ⚠', cacheHit: 'warning' })
     expect(statusBarPieces({ ...state, cache: cache(1300, 100) }).find(piece => piece.cacheHit))
       .toEqual({ text: 'R8% ⚠', cacheHit: 'critical' })
+  })
+})
+
+describe('the status bar rows', () => {
+  const rowText = (row: readonly { text: string }[]) => row.map(piece => piece.text).join('')
+  const rowWidths = (rows: ReturnType<typeof statusBarRows>) => rows.map(row => visibleWidth(rowText(row)))
+
+  it('fits the whole bar on one row when the width allows it', () => {
+    const rows = statusBarRows(statusBarPieces(state), 100)
+    expect(rows).toHaveLength(1)
+    expect(rowText(rows[0]!)).toBe(statusBarText(state))
+  })
+
+  it('wraps to the width, keeping every character but the space it broke at', () => {
+    const goal = '/goal keeps the session aimed at the release'
+    const rows = statusBarRows(statusBarPieces({ ...state, goal }), 24)
+    expect(rows.length).toBeGreaterThan(1)
+    for (const width of rowWidths(rows)) expect(width).toBeLessThanOrEqual(24)
+    expect(rows.map(row => rowText(row)).join('').replace(/ /gu, ''))
+      .toBe(statusBarText({ ...state, goal }).replace(/ /gu, ''))
+  })
+
+  it('keeps the flagged cache rate, with its level, on the row it lands on', () => {
+    const rows = statusBarRows(statusBarPieces(state), 20)
+    expect(rows.flat().find(piece => piece.cacheHit)).toEqual({ text: 'R50% ⚠', cacheHit: 'warning' })
+    for (const width of rowWidths(rows)) expect(width).toBeLessThanOrEqual(20)
+  })
+
+  it('breaks a word wider than a row instead of overflowing it', () => {
+    const rows = statusBarRows(statusBarPieces({ ...state, goal: 'x'.repeat(50) }), 10)
+    for (const width of rowWidths(rows)) expect(width).toBeLessThanOrEqual(10)
+    expect(rows.map(row => rowText(row)).join('')).toContain('x'.repeat(10))
+  })
+
+  it('measures characters by the cells they take, so a wider character wraps earlier', () => {
+    const rows = statusBarRows(statusBarPieces({ ...state, goal: '中文中文中文' }), 5)
+    for (const width of rowWidths(rows)) expect(width).toBeLessThanOrEqual(5)
+    expect(rows.map(row => rowText(row)).join('')).toContain('中文中文中文')
+  })
+
+  it('gives at least one row at any width, including one too narrow to hold a character', () => {
+    for (const width of [0, 1, -5, Number.NaN]) expect(statusBarRows(statusBarPieces(state), width).length).toBeGreaterThan(0)
+    expect(statusBarRows([], 40)).toEqual([[]])
   })
 })
 

@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from '@earendil-works/pi-coding-agent'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -43,7 +43,7 @@ function extension() {
     setActiveTools: vi.fn((names: string[]) => { active = names }),
     getThinkingLevel: () => 'medium'
   } as unknown as ExtensionAPI
-  const ctx = { cwd: process.cwd(), sessionManager: { getSessionFile: () => '/history/session.jsonl', getBranch: () => [] }, ui: { getEditorText: () => '' }, abort: vi.fn() } as unknown as ExtensionContext
+  const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'native-conversation', getSessionFile: () => '/history/session.jsonl', getBranch: () => [] }, ui: { getEditorText: () => '' }, abort: vi.fn() } as unknown as ExtensionContext
   return { api, ctx, handlers, commands }
 }
 
@@ -55,34 +55,10 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('terminal bridge lifecycle', () => {
-  it('repairs an incomplete plan block once at the settlement boundary and skips valid, no-plan or interrupted outcomes', async () => {
-    const state: TerminalPlanRunState = { active: true, allowedTools: new Set() }
-    const { api, ctx, handlers } = extension()
-    await terminalExtension(api, state)
-    const start = () => handlers.get('before_agent_start')!({ messageType: 'user', prompt: 'Plan it', systemPromptOptions: { sections: {} } }, ctx)
-    const message = (text: string) => handlers.get('message_end')!({ message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } })
-    const boundary = { outcome: 'completed', continue: false, entries: [], context: { canContinue: true } }
-    await start()
-    await message('Nothing to plan: the cache already stores the selection.')
-    expect(await handlers.get('agent_before_settle')!(boundary, ctx)).toBeUndefined()
-    await start()
-    await message('<proposed_plan>What should change?')
-    expect(await handlers.get('agent_before_settle')!(boundary, ctx)).toMatchObject({ continue: true, entries: [{ customType: 'xingular-plan-repair' }] })
-    expect(await handlers.get('agent_before_settle')!(boundary, ctx)).toBeUndefined()
-    await start()
-    await message('<plan_blocked>User input is unavailable.</plan_blocked>')
-    expect(await handlers.get('agent_before_settle')!(boundary, ctx)).toBeUndefined()
-    await start()
-    await message('<proposed_plan># Plan\nDo it.</proposed_plan>')
-    expect(await handlers.get('agent_before_settle')!(boundary, ctx)).toBeUndefined()
-    await start()
-    await message('Incomplete')
-    expect(await handlers.get('agent_before_settle')!({ ...boundary, outcome: 'aborted' }, ctx)).toBeUndefined()
-    expect(await handlers.get('agent_before_settle')!({ ...boundary, continue: true }, ctx)).toBeUndefined()
-  })
-
-  it('settles a terminal reply with open todo items as completed (ADR-0075)', async () => {
-    const { api, ctx, handlers } = extension()
+  it('settles a terminal reply with open todo items as completed, and records and shows what it left (ADR-0075, PROP-0053)', async () => {
+    const { api, ctx: base, handlers } = extension()
+    const notify = vi.fn()
+    const ctx = { ...base, hasUI: true, ui: { ...(base as unknown as { ui: object }).ui, notify } } as unknown as ExtensionContext
     await terminalExtension(api)
     const tools = vi.mocked(api.registerTool).mock.calls.map(([tool]) => tool)
     expect(tools.some(tool => tool.name === 'checkpoint_write')).toBe(false)
@@ -99,7 +75,12 @@ describe('terminal bridge lifecycle', () => {
     const settled = calls.filter(([event]) => event === 'settled').at(-1)
     expect(settled?.[1]).toMatchObject({ aborted: false })
     expect(settled?.[1]).not.toHaveProperty('reason')
-    expect(calls.some(([event]) => event === 'checkpoint')).toBe(false)
+    expect(settled?.[1]).not.toHaveProperty('code')
+    // The record learns what is left, before the reply settles, and the person sees it once.
+    const checkpoint = calls.findIndex(([event]) => event === 'checkpoint')
+    expect(calls[checkpoint]?.[1]).toMatchObject({ reason: 'open_todos', open: 2, next: 'Port the auth module' })
+    expect(checkpoint).toBeLessThan(calls.findIndex(([event]) => event === 'settled'))
+    expect(notify).toHaveBeenCalledWith('2 todo items left open · next: Port the auth module. Send "continue" to resume.', 'info')
   })
 
   it('never asks a model whether an ordinary terminal reply is done, even one that did work (ADR-0072)', async () => {
@@ -241,7 +222,7 @@ describe('terminal bridge lifecycle', () => {
     const { api } = extension()
     await terminalExtension(api)
     const todo = vi.mocked(api.registerTool).mock.calls.map(([tool]) => tool).find(tool => tool.name === 'todo_write')!
-    expect(todo.description).toContain('The user watches this list')
+    expect(todo.description).toContain('The list shows the person your progress')
     const result = await todo.execute('c-1', { items: [{ text: 'Fix it', status: 'in_progress' }] }, undefined, undefined, {} as ExtensionToolContext)
     expect(result.content).toEqual([{ type: 'text', text: '[~] Fix it' }])
     expect(transport.telemetry).toHaveBeenCalledWith('todo', { items: [{ text: 'Fix it', status: 'in_progress' }] })
@@ -578,5 +559,51 @@ describe('terminal bridge lifecycle', () => {
     } finally {
       transport.socket.mockImplementation(original!)
     }
+  })
+})
+
+describe('changes-06 the terminal runner reports written files', () => {
+  it('reports a new file as added and an edited one as modified', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'terminal-files-'))
+    const previous = process.cwd()
+    process.chdir(folder)
+    try {
+      writeFileSync(join(folder, 'old.ts'), 'old\n')
+      const { api, handlers } = extension()
+      await terminalExtension(api)
+      await handlers.get('tool_execution_start')!({ toolCallId: 'w', toolName: 'write', args: { path: 'new.ts' } })
+      writeFileSync(join(folder, 'new.ts'), 'new\n')
+      await handlers.get('tool_execution_end')!({ toolCallId: 'w', toolName: 'write', isError: false })
+      await handlers.get('tool_execution_start')!({ toolCallId: 'e', toolName: 'edit', args: { path: 'old.ts' } })
+      await handlers.get('tool_execution_end')!({ toolCallId: 'e', toolName: 'edit', isError: false, result: { details: { patch: '@@ -1 +1,2 @@\n-old\n+next\n+extra\n' } } })
+      const completion = transport.telemetry.mock.calls.find(([event, params]) => event === 'tool' && (params as { phase?: string; id?: string }).phase === 'end' && (params as { id?: string }).id === 'e')
+      expect(completion?.[1]).toMatchObject({ lineChanges: { additions: 2, deletions: 1 } })
+      const files = transport.telemetry.mock.calls.filter(([event]) => event === 'file').map(([, params]) => params)
+      expect(files).toEqual([{ path: 'new.ts', change: 'added' }, { path: 'old.ts', change: 'modified' }])
+    } finally {
+      process.chdir(previous)
+    }
+  })
+})
+
+describe('plan-01 the terminal guard', () => {
+  it('admits planning-folder writes in a plan turn and refuses others with the folder named', async () => {
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'terminal-plan-')))
+    mkdirSync(join(folder, 'src'))
+    writeFileSync(join(folder, 'src', 'a.ts'), 'a\n')
+    const state: TerminalPlanRunState = { active: true, allowedTools: new Set(['read', 'write', 'edit']) }
+    const { api, ctx: base, handlers } = extension()
+    const ctx = { ...base, cwd: folder } as unknown as ExtensionContext
+    await terminalExtension(api, state)
+    const call = (toolName: string, path: string) => handlers.get('tool_call')!({ toolCallId: `${toolName}-${path}`, toolName, input: { path } }, ctx)
+    const refusals = () => transport.telemetry.mock.calls.filter(([event]) => event === 'refusal').map(([, params]) => params as { code: string; reason: string })
+    const outside = await call('write', 'src/a.ts') as { block?: boolean; reason?: string }
+    expect(outside).toMatchObject({ block: true })
+    expect(outside.reason).toMatch(/\.xagent\/plan\//)
+    expect(await call('edit', '.xagent/plan/../a.ts')).toMatchObject({ block: true })
+    const before = refusals().length
+    await call('write', '.xagent/plan/share/plan.md')
+    expect(refusals().slice(before).filter(refusal => refusal.code === 'plan_mode')).toEqual([])
+    expect(readFileSync(join(folder, 'src', 'a.ts'), 'utf8')).toBe('a\n')
   })
 })

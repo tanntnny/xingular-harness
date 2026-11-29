@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { resolve as resolvePath } from 'node:path'
 import type { Refusal } from './contracts'
 // A session turn on Pi. Pi owns the model loop, native history, and tool use; this module opens
 // the session with the compiled prompt and the session's tools, and maps Pi's events onto the
@@ -12,22 +14,25 @@ import { createWorkspaceShellTool } from '../core/workspaceBashTool'
 import { DEFAULT_COMMAND_TIMEOUT_SECONDS, withCommandBudget } from '../core/commandBudget'
 import { createWorkspaceBashOperations } from '../core/workspaceSandbox'
 import { createWorkspaceFileTools, type WorkspaceWriteAuthorization } from '../core/workspaceWriteOperations'
+import { toolLineChanges } from '../core/toolLineChanges'
 import { loadPi } from '../pi/runtime'
 import type { InlineExtension } from '../plugins/firstParty'
 import type { Loading, Registered } from '../plugins/plugins'
 import { CONTEXT_MESSAGE_TYPE, CONTEXT_SNAPSHOT_KEY, type ContextUpdate } from '../prompt/compile'
+import { piPromptOverrides } from '../prompt/piPrompt'
 import type { ToolSpec } from '../tools/types'
-import { PLAN_REPAIR_CUSTOM_TYPE, PLAN_REPAIR_INSTRUCTIONS, finalizePlanOutcome } from './planMode'
-import { MAX_CHECKPOINT_CHECKS, MAX_CHECKPOINT_FILES, MAX_CHECKPOINT_SUMMARY, type Checkpoint, type CheckpointCheck, type TodoItem } from './contracts'
+import { MAX_CHECKPOINT_CHECKS, MAX_CHECKPOINT_FILES, MAX_CHECKPOINT_SUMMARY, MAX_REASONING_BLOCK_CHARS, type Checkpoint, type CheckpointCheck, type TodoItem } from './contracts'
 import { withTransientRetry } from '../pi/retryPolicy'
 import { STALL_CHECK_MS, onlyWaitingForChildren, replyStalled, waitingOnMonitors } from './stallWatch'
 import { activeToolBeat, derivedReason, type SliceState } from './workSlice'
 import type { GoalController, GoalState } from './goal'
-import { goalStopOutcome, handoffFields, stopCheckpointReason, stopSummary } from './goalStop'
+import { goalStopOutcome, handoffFields, openItems, openTodosNotice, openTodosSummary, stopCheckpointReason, stopSummary } from './goalStop'
 import { TODO_WRITE } from '../tools/todo'
 import { validatedTodo } from './compactionCheckpoint'
 import { toolAttachmentRefsSchema, type UsageRequest } from './contracts'
 import { completedReasoningSummary, REASONING_SUMMARY_APIS, requestDetailedReasoningSummary } from './reasoningSummaries'
+import { OPENAI_CODEX_API, requestBalancedCodexVerbosity } from './codexPayload'
+import { StreamingReasoningRedactor } from './reasoningRedaction'
 import { extensionUi, type ExtensionHost } from './extensionUi'
 import { inspectWorkspaceWrite } from './workspaceBoundary'
 import { parseInitialBashCommand } from './initialBash'
@@ -52,6 +57,10 @@ export interface TurnParams {
   /** Child runs may not gain tools registered by extensions outside their snapshot. */
   restrictTools?: boolean
   settle?: () => Promise<void>
+  /** A successful `write` or `edit`, with whether the file existed before it. */
+  onFileWritten?: (path: string, existed: boolean) => Promise<void> | void
+  /** A person's turn: take the end snapshot and the change summary before the run settles. */
+  endTurn?: () => Promise<void>
   /** The deadlines of the monitor waits parked now; the stall watch pauses only until they pass (ADR-0097). */
   monitorWaits?: () => number[]
   /**
@@ -61,12 +70,12 @@ export interface TurnParams {
    */
   release?: (close?: boolean) => void
   cwd: string
+  /** Known secret values to redact from streamed reasoning events. */
+  redactSecrets?: () => readonly string[]
   /** Canonical project root pinned to this run. */
   workspaceRoot: string
   /** A plan run: model-issued Bash runs only in the read-only sandbox scope. */
   plan?: boolean
-  /** A top-level attended plan run: one hidden repair turn if the reply lacks its plan block. */
-  repairPlan?: boolean
   sessionDir: string
   /** The native history to open, or `null` to continue the folder's newest one or start one. */
   historyFile: string | null
@@ -133,12 +142,12 @@ export type SessionCommand =
 /** Structural view of the Pi events the harness consumes. */
 export type PiEvent =
   | { type: 'message_start'; message: { role: string } }
-  | { type: 'message_update'; message: { role: string }; assistantMessageEvent: { type: string; delta?: string } }
+  | { type: 'message_update'; message: { role: string }; assistantMessageEvent: { type: string; delta?: string; content?: string; contentIndex?: number; partial?: { api?: string; content?: Array<{ type: string; redacted?: boolean }> } } }
   | {
       type: 'message_end'
       message: {
         role: string
-        content?: Array<{ type: string; text?: string; thinkingSignature?: string }>
+        content?: Array<{ type: string; text?: string; thinking?: string; redacted?: boolean; thinkingSignature?: string }>
         api?: string
         usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number; cost?: { total?: number } }
         model?: string
@@ -379,6 +388,46 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
   let messageIndex = 0
   let requestIndex = 0
   let currentMessageId: string | null = null
+  const reasoningBlocks = new Map<number, StreamingReasoningRedactor>()
+  let reasoningRemaining = MAX_REASONING_BLOCK_CHARS
+  const getSecrets = params.redactSecrets ?? (() => [])
+  const reasoningDelta = (messageId: string, index: number, delta: string) => {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 256 || !delta) return
+    let block = reasoningBlocks.get(index)
+    if (!block) {
+      block = new StreamingReasoningRedactor(getSecrets)
+      reasoningBlocks.set(index, block)
+    }
+    if (block.completed) return
+    const result = block.push(delta, reasoningRemaining)
+    reasoningRemaining = Math.max(0, reasoningRemaining - result.consumed)
+    if (result.delta) {
+      run.emit('reasoning.delta', {
+        messageId,
+        blockIndex: index,
+        text: result.delta,
+        ...(result.truncated ? { truncated: true } : {})
+      })
+    }
+  }
+  const reasoningComplete = (messageId: string, index: number, content?: string) => {
+    const existing = reasoningBlocks.get(index)
+    if (existing?.completed) return
+    if (typeof content === 'string') {
+      if (!existing) reasoningDelta(messageId, index, content)
+      else if (!existing.truncated && content.startsWith(existing.rawText)) reasoningDelta(messageId, index, content.slice(existing.rawText.length))
+    }
+    const block = reasoningBlocks.get(index)
+    if (!block || !block.hasContent) return
+    const final = block.finish()
+    if (!final.text && !final.truncated) return
+    run.emit('reasoning.completed', {
+      messageId,
+      blockIndex: index,
+      text: final.text,
+      ...(final.truncated ? { truncated: true } : {})
+    })
+  }
   let lastError: string | null = null
   let aborted = false
   const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, requests: 0 }
@@ -391,6 +440,8 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
   let firstOutputAt: number | null = null
   let costReported = false
   const toolStartedAt = new Map<string, number>()
+  const fileWrites = new Map<string, { path: string; existed: boolean }>()
+  const fileWriteWork: Promise<unknown>[] = []
   const toolsInFlight = new Map<string, { name: string; at: number }>()
   const slice = params.slice?.state ?? null
   const ledger: SliceLedger = { files: new Map(), checks: [], lastText: '', todo: [] }
@@ -536,7 +587,11 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
     switch (event.type) {
       case 'message_start': {
         const { message } = event as Extract<PiEvent, { type: 'message_start' }>
-        if (message.role === 'assistant') currentMessageId = `${run.runId}:m${messageIndex++}`
+        if (message.role === 'assistant') {
+          currentMessageId = `${run.runId}:m${messageIndex++}`
+          reasoningBlocks.clear()
+          reasoningRemaining = MAX_REASONING_BLOCK_CHARS
+        }
         else if (message.role === 'user' && promptStarted) {
           const text = pendingSteers.shift()
           if (text !== undefined) run.emit('message.steered', { text })
@@ -555,6 +610,19 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
           currentMessageId ??= `${run.runId}:m${messageIndex++}`
           run.emit('message.delta', { messageId: currentMessageId, text: update.assistantMessageEvent.delta })
         }
+        const thinking = update.assistantMessageEvent
+        const index = thinking.contentIndex
+        const part = typeof index === 'number' ? thinking.partial?.content?.[index] : undefined
+        const summary = typeof thinking.partial?.api === 'string' && REASONING_SUMMARY_APIS.has(thinking.partial.api)
+        if (update.message.role === 'assistant' && typeof index === 'number' && !summary && part?.type === 'thinking' && part.redacted !== true) {
+          if (thinking.type === 'thinking_delta' && typeof thinking.delta === 'string') {
+            currentMessageId ??= `${run.runId}:m${messageIndex++}`
+            reasoningDelta(currentMessageId, index, thinking.delta)
+          } else if (thinking.type === 'thinking_end' && typeof thinking.content === 'string') {
+            currentMessageId ??= `${run.runId}:m${messageIndex++}`
+            reasoningComplete(currentMessageId, index, thinking.content)
+          }
+        }
         break
       }
       case 'message_end': {
@@ -562,6 +630,14 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
         if (message.role !== 'assistant') break
         requestIndex += 1
         const messageId = currentMessageId ?? `${run.runId}:m${messageIndex++}`
+        if (!message.api || !REASONING_SUMMARY_APIS.has(message.api)) {
+          for (const [index, part] of (message.content ?? []).entries()) {
+            if (part.type === 'thinking' && part.redacted !== true && typeof part.thinking === 'string') reasoningComplete(messageId, index, part.thinking)
+          }
+        }
+        for (const index of reasoningBlocks.keys()) reasoningComplete(messageId, index)
+        reasoningBlocks.clear()
+        reasoningRemaining = MAX_REASONING_BLOCK_CHARS
         currentMessageId = null
         const text = assistantText(message)
         if (text) {
@@ -640,6 +716,10 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
           summary: summarize(tool.args, tool.toolName),
           ...(boundedInput ? { input: boundedInput.text, ...(boundedInput.truncated ? { inputTruncated: true } : {}) } : {})
         })
+        if (tool.toolName === 'edit' || tool.toolName === 'write') {
+          const path = tool.args && typeof tool.args === 'object' ? (tool.args as { path?: unknown }).path : null
+          if (typeof path === 'string' && path) fileWrites.set(tool.toolCallId, { path, existed: existsSync(resolvePath(params.cwd, path)) })
+        }
         if (slice && (tool.toolName === 'edit' || tool.toolName === 'write')) {
           const path = tool.args && typeof tool.args === 'object' ? (tool.args as { path?: unknown }).path : null
           if (typeof path === 'string' && path) ledger.files.set(path, 'edited')
@@ -663,6 +743,7 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
         const output = evidenceText(tool.result)
         const boundedOutput = output === null ? null : limitedText(output)
         const attachments = toolAttachmentRefs(tool.result)
+        const lineChanges = toolLineChanges(tool.toolName, tool.isError, tool.result)
         run.emit('tool.completed', {
           toolCallId: tool.toolCallId,
           name: tool.toolName,
@@ -670,8 +751,15 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
           ...(started === undefined ? {} : { durationMs: Date.now() - started }),
           ...(resultChars === null ? {} : { resultChars }),
           ...(attachments ? { attachments } : {}),
+          ...(lineChanges ? { lineChanges } : {}),
           ...(boundedOutput ? { output: boundedOutput.text, ...(boundedOutput.truncated ? { outputTruncated: true } : {}) } : {})
         })
+        const written = fileWrites.get(tool.toolCallId)
+        fileWrites.delete(tool.toolCallId)
+        if (written && !tool.isError) {
+          run.emit('file.changed', { path: written.path, change: written.existed ? 'modified' : 'added' })
+          fileWriteWork.push(Promise.resolve(params.onFileWritten?.(written.path, written.existed)).catch(() => undefined))
+        }
         if (slice && tool.toolName === 'bash') {
           const command = bashCommands.get(tool.toolCallId)
           bashCommands.delete(tool.toolCallId)
@@ -831,23 +919,9 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
       accepting = false
       session.clearQueue?.()
     }
+    await Promise.allSettled(fileWriteWork)
+    await params.endTurn?.().catch(() => undefined)
     if (!aborted && !lastError) await params.settle?.()
-    // A plan reply with no block at all concludes that there is nothing to plan, and costs no
-    // second request. Only a block the model started and left incomplete, empty or in conflict is
-    // repaired, once, in this same run.
-    if (params.plan && params.repairPlan && !aborted && !lastError && !slice?.endedBy) {
-      const errorBeforeRepair = lastError
-      const result = await finalizePlanOutcome(ledger.lastText, async () => {
-        if (!session.sendCustomMessage) throw new Error('Plan repair unavailable')
-        ledger.lastText = ''
-        await session.sendCustomMessage({ customType: PLAN_REPAIR_CUSTOM_TYPE, content: PLAN_REPAIR_INSTRUCTIONS, display: false, details: { reason: 'invalid_plan_outcome' } }, { triggerTurn: true })
-        return ledger.lastText
-      })
-      if (result.repaired && !aborted) lastError = errorBeforeRepair
-      if (result.outcome.kind === 'invalid' && !aborted) {
-        run.emit('extension.notice', { kind: 'notify', level: 'warning', text: 'The plan reply left its plan block incomplete, so no plan was offered.' })
-      }
-    }
     if (slice?.endedBy && !aborted && !lastError) {
       // The model stopped because its slice was over. The harness keeps the state for the next slice.
       run.emit('checkpoint', derivedCheckpoint(ledger, slice.slice, derivedReason(slice.endedBy), `The reply stopped after ${slice.steps} steps at its work-slice boundary.`, params.goal?.controller.get()))
@@ -865,7 +939,16 @@ export async function runTurn(run: ActiveRun, session: PiSessionLike, params: Tu
     }
     if (aborted) run.finish('interrupted', undefined, undefined, 'user_abort')
     else if (lastError) run.finish('failed', { code: 'provider_error', message: lastError })
-    else run.finish('completed')
+    else {
+      // A reply that left todo items open still settles `completed` (ADR-0075), but the record and
+      // the person both learn what is left: a checkpoint, and one quiet notice (PROP-0053).
+      const open = params.plan ? [] : openItems(ledger.todo)
+      if (open.length) {
+        run.emit('checkpoint', { ...derivedCheckpoint(ledger, slice?.slice ?? 1, 'open_todos', openTodosSummary(open)), open: open.length })
+        run.emit('extension.notice', { kind: 'notify', level: 'info', text: openTodosNotice(open) })
+      }
+      run.finish('completed')
+    }
   } catch (error) {
     if (aborted) run.finish('interrupted', undefined, undefined, 'user_abort')
     else run.finish('failed', { code: 'provider_error', message: error instanceof Error ? error.message : String(error) })
@@ -921,8 +1004,10 @@ export async function loadResources(pi: typeof import('@earendil-works/pi-coding
     extensionFactories: [...(params.inline ?? []).map((extension) => ({ name: extension.name, factory: extension.factory as never, hidden: true })), { name: 'xagent-approvals', factory: gate as never, hidden: true }],
     additionalSkillPaths: [...(params.resources?.skillPaths ?? []), ...(loading?.skillPaths ?? [])],
     additionalPromptTemplatePaths: [...(params.resources?.promptPaths ?? []), ...(loading?.promptPaths ?? [])],
-    // The compiler writes one prompt; nothing else is appended here.
-    appendSystemPromptOverride: (base) => [...base, ...(params.system.trim() ? [params.system] : [])]
+    // The compiler writes one prompt; nothing else is appended here, and Pi's own preamble and
+    // full skill descriptions give way to the compiler's (ADR-0118).
+    appendSystemPromptOverride: (base) => [...base, ...(params.system.trim() ? [params.system] : [])],
+    ...piPromptOverrides()
   })
   await resourceLoader.reload()
   if (loading) {
@@ -1116,13 +1201,24 @@ export const piSessionFactory: SessionFactory = async (input) => {
   const streamAgent = piSession.agent
   const originalStream = streamAgent.streamFunction
   streamAgent.streamFunction = (streamModel, context, options) => {
-    if (!streamModel.reasoning || !REASONING_SUMMARY_APIS.has(streamModel.api)) return originalStream(streamModel, context, options)
+    const wantSummary = Boolean(streamModel.reasoning && REASONING_SUMMARY_APIS.has(streamModel.api))
+    const wantCodexVerbosity = streamModel.api === OPENAI_CODEX_API
+    if (!wantSummary && !wantCodexVerbosity) return originalStream(streamModel, context, options)
     return originalStream(streamModel, context, {
       ...options,
       onPayload: async (payload, requestModel) => {
         const overridden = await options?.onPayload?.(payload, requestModel)
-        const requested = requestDetailedReasoningSummary(overridden ?? payload)
-        return requested.requested || overridden !== undefined ? requested.payload : undefined
+        let current = overridden ?? payload
+        let changed = overridden !== undefined
+        if (wantSummary) {
+          const requested = requestDetailedReasoningSummary(current)
+          if (requested.requested) { current = requested.payload; changed = true }
+        }
+        if (wantCodexVerbosity) {
+          const balanced = requestBalancedCodexVerbosity(current, streamModel.api)
+          if (balanced.changed) { current = balanced.payload; changed = true }
+        }
+        return changed ? current : undefined
       }
     })
   }

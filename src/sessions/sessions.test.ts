@@ -16,7 +16,7 @@ import type { ToolPolicy } from './policy'
 import type { PiEvent, PiSessionLike, SessionFactory } from './runner'
 import { loadRun, readEvents } from './runStore'
 import { COMPACTION_CHECKPOINT_EXTENSION } from './compactionCheckpoint'
-import { PLAN_RESEARCH_SUBAGENT_INSTRUCTIONS, PLAN_REPAIR_CUSTOM_TYPE } from './planMode'
+import { PLAN_RESEARCH_SUBAGENT_INSTRUCTIONS } from './planMode'
 import type { SessionRunInput } from './sessions'
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -54,34 +54,6 @@ function fakeSession(script: (emit: (event: PiEvent) => void, gateCheck: () => P
     dispose: () => undefined
   }
   return session
-}
-
-/** A plan session whose first reply may lack the plan block; a triggered custom message may re-send one. */
-function planRepairSession(first: string, repaired: string | null, repairs: { customType: string; display: boolean; triggerTurn: boolean }[], askDuringRepair = false): PiSessionLike {
-  let listener: (event: PiEvent) => void = () => undefined
-  const emit = (text: string): void => {
-    listener({ type: 'message_start', message: { role: 'assistant' } })
-    listener({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } })
-  }
-  return {
-    sessionId: 'native-repair',
-    subscribe: (fn: (event: PiEvent) => void) => {
-      listener = fn
-      return () => undefined
-    },
-    prompt: async () => emit(first),
-    sendCustomMessage: async (message, options) => {
-      if (!options.triggerTurn) return
-      repairs.push({ customType: message.customType, display: message.display, triggerTurn: options.triggerTurn })
-      if (askDuringRepair) {
-        listener({ type: 'tool_execution_start', toolCallId: 'question-1', toolName: ASK_USER, args: {} })
-        listener({ type: 'tool_execution_end', toolCallId: 'question-1', toolName: ASK_USER, isError: false, result: { content: [{ type: 'text', text: 'Option A' }] } })
-      }
-      if (repaired !== null) emit(repaired)
-    },
-    abort: async () => undefined,
-    dispose: () => undefined
-  }
 }
 
 describe('session commands', () => {
@@ -309,6 +281,50 @@ describe('session turns on Pi', () => {
     expect(events.map((event) => event.sequence)).toEqual([0, 1, 2, 3, 4, 5, 6])
   })
 
+  it('streams and replays bounded readable thinking without signatures or duplicate completions', async () => {
+    const { events, run, harness } = setup(async ({ gate }) => fakeSession(async (emit) => {
+      const update = (type: string, contentIndex: number, extra: Record<string, unknown> = {}) => emit({ type: 'message_update', message: { role: 'assistant' }, assistantMessageEvent: { type, contentIndex, partial: { api: 'openai-completions', content: [{ type: 'thinking' }, { type: 'text' }, { type: 'thinking' }] }, ...extra } })
+      emit({ type: 'message_start', message: { role: 'assistant' } })
+      update('thinking_delta', 0, { delta: 'first ' })
+      update('thinking_delta', 0, { delta: 'thought' })
+      update('thinking_end', 0, { content: 'first thought' })
+      update('thinking_delta', 2, { delta: 'x'.repeat(24_000) })
+      update('thinking_delta', 2, { delta: 'overflow' })
+      update('thinking_end', 2, { content: 'x'.repeat(24_000) + 'overflow' })
+      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'first thought', thinkingSignature: 'SECRET_SIGNATURE' }, { type: 'text', text: 'done' }, { type: 'thinking', thinking: 'x'.repeat(24_000) + 'overflow' }, { type: 'thinking', thinking: 'ENCRYPTED', redacted: true }] } })
+      emit({ type: 'message_start', message: { role: 'assistant' } })
+      update('thinking_delta', 0, { delta: 'second request' })
+      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'second request' }] } })
+    }, gate))
+    await run('thinking-run')
+    await tick()
+    const recorded = readEvents(harness.env.root, 'thinking-run')
+    const thinking = recorded.filter(event => event.type.startsWith('reasoning.'))
+    expect(thinking.map(event => event.type)).toEqual(['reasoning.delta', 'reasoning.delta', 'reasoning.completed', 'reasoning.delta', 'reasoning.completed', 'reasoning.delta', 'reasoning.completed'])
+    expect(thinking[2].payload).toMatchObject({ messageId: 'thinking-run:m0', blockIndex: 0, text: 'first thought' })
+    expect(thinking[4].payload).toMatchObject({ blockIndex: 2, text: 'x'.repeat(23_987), truncated: true })
+    expect(thinking[6].payload).toMatchObject({ messageId: 'thinking-run:m1', text: 'second request' })
+    expect(JSON.stringify(recorded)).not.toContain('SECRET_SIGNATURE')
+    expect(JSON.stringify(recorded)).not.toContain('ENCRYPTED')
+    expect(events.filter(event => event.type.startsWith('reasoning.'))).toEqual(thinking)
+  })
+
+  it('keeps streamed partial thinking on interruption and ignores redacted and summary blocks', async () => {
+    const { events, run } = setup(async ({ gate }) => fakeSession(async (emit) => {
+      emit({ type: 'message_start', message: { role: 'assistant' } })
+      emit({ type: 'message_update', message: { role: 'assistant' }, assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'partial', partial: { api: 'openai-completions', content: [{ type: 'thinking' }] } } })
+      emit({ type: 'message_update', message: { role: 'assistant' }, assistantMessageEvent: { type: 'thinking_end', contentIndex: 1, content: 'opaque', partial: { api: 'anthropic-messages', content: [{ type: 'thinking' }, { type: 'thinking', redacted: true }] } } })
+      emit({ type: 'message_update', message: { role: 'assistant' }, assistantMessageEvent: { type: 'thinking_delta', contentIndex: 2, delta: 'summary', partial: { api: 'openai-responses', content: [] } } })
+    }, gate))
+    await run('partial-thinking')
+    await tick()
+    const thinking = events.filter(event => event.type.startsWith('reasoning.'))
+    expect(thinking).toHaveLength(1)
+    expect(thinking[0].payload).toMatchObject({ text: 'partial', blockIndex: 0 })
+    expect(JSON.stringify(thinking)).not.toContain('opaque')
+    expect(JSON.stringify(thinking)).not.toContain('summary')
+  })
+
   it('reports cache, reasoning, cost and context size across the requests of a reply', async () => {
     const { events, run } = setup(async ({ gate }) => ({
       ...fakeSession(async (emit) => {
@@ -411,6 +427,20 @@ describe('session turns on Pi', () => {
     expect([started.inputTruncated, completed.outputTruncated]).toEqual([true, true])
     expect(started.input.length).toBeLessThanOrEqual(24_000)
     expect(completed.output.length).toBeLessThanOrEqual(24_000)
+  })
+
+  it('records successful Edit counts without copying the patch into the event', async () => {
+    const { events, run } = setup(async ({ gate }) => fakeSession(async (emit) => {
+      const result = { content: [{ type: 'text', text: 'Edited.' }], details: { patch: '@@ -1 +1,2 @@\n-private-old\n+new\n+extra\n' } }
+      emit({ type: 'tool_execution_end', toolCallId: 'edit-ok', toolName: 'edit', isError: false, result })
+      emit({ type: 'tool_execution_end', toolCallId: 'edit-failed', toolName: 'edit', isError: true, result })
+    }, gate))
+    await run('edit-counts')
+    await tick()
+    const completed = events.filter(event => event.type === 'tool.completed').map(event => event.payload)
+    expect(completed[0]).toMatchObject({ lineChanges: { additions: 2, deletions: 1 }, output: 'Edited.' })
+    expect(completed[1]).not.toHaveProperty('lineChanges')
+    expect(JSON.stringify(completed)).not.toContain('private-old')
   })
 
   it('records generic tool attachment references without storing their content bytes', async () => {
@@ -780,128 +810,16 @@ describe('session turns on Pi', () => {
     await tick()
     const [planned, normal] = seen
     expect(planned.reasons[0]).toContain('Plan mode Bash is read-only')
-    expect(planned.reasons.slice(1).map((reason) => reason?.startsWith('Plan mode is research-only') ?? null)).toEqual([true, true, null, true, null, true, true, null])
+    // A write outside the planning folder is refused with the folder's name (specs/planning, plan-01).
+    expect(planned.reasons[1]).toContain('.xagent/plan/')
+    expect(planned.reasons.slice(2).map((reason) => reason?.startsWith('Plan mode is research-only') ?? null)).toEqual([true, null, true, null, true, true, null])
     expect(planned.plan).toBe(true)
     expect(normal.plan).toBe(false)
     expect(normal.reasons.slice(1)).toEqual([null, null, null, null, null, null, null, null])
     expect(planned.system).toBe(normal.system)
-    expect(planned.update).toContain('<proposed_plan>')
+    expect(planned.update).toContain('.xagent/plan/')
     expect(planned.update).toContain('browser')
     expect(normal.update ?? '').not.toContain('Plan mode is on')
-  })
-
-  it('re-asks once when an attended plan reply leaves its plan block incomplete', async () => {
-    const repairs: { customType: string; display: boolean; triggerTurn: boolean }[] = []
-    const first = '<proposed_plan># Fix the composer\n\n1. Patch it.'
-    const repaired = '<proposed_plan># Fix the composer\n\n1. Patch it.</proposed_plan>'
-    const { events, run, harness } = setup(async () => planRepairSession(first, repaired, repairs))
-
-    await run('plan-repair', { plan: true, tools: { allow: ['read'] } })
-    await tick()
-
-    expect(repairs).toEqual([{ customType: PLAN_REPAIR_CUSTOM_TYPE, display: false, triggerTurn: true }])
-    expect(events.filter(event => event.type === 'message.completed' && (event.payload as { role?: string }).role === 'assistant').map(event => (event.payload as { text?: string }).text)).toEqual([first, repaired])
-    expect(loadRun(harness.env.root, 'plan-repair').status).toBe('completed')
-  })
-
-  it('accepts a plan reply that needs no plan without re-asking or warning', async () => {
-    const repairs: { customType: string; display: boolean; triggerTurn: boolean }[] = []
-    const answer = 'Nothing to plan: the tab memory already exists in src/chat/tabs.ts:41, and its two tests cover it.'
-    const { events, run, harness } = setup(async () => planRepairSession(answer, null, repairs))
-
-    await run('plan-not-needed', { plan: true, tools: { allow: ['read'] } })
-    await tick()
-
-    expect(repairs).toEqual([])
-    expect(events.filter(event => event.type === 'extension.notice')).toHaveLength(0)
-    expect(events.filter(event => event.type === 'message.completed' && (event.payload as { role?: string }).role === 'assistant')).toHaveLength(1)
-    expect(loadRun(harness.env.root, 'plan-not-needed').status).toBe('completed')
-  })
-
-  it('accepts a no-plan answer returned by the repair turn', async () => {
-    const repairs: { customType: string; display: boolean; triggerTurn: boolean }[] = []
-    const answer = 'Nothing to plan: the cache already stores the state.'
-    const { events, run, harness } = setup(async () => planRepairSession('<proposed_plan>', answer, repairs))
-
-    await run('plan-repaired-not-needed', { plan: true, tools: { allow: ['read'] } })
-    await tick()
-
-    expect(repairs).toHaveLength(1)
-    expect(events.filter(event => event.type === 'extension.notice')).toHaveLength(0)
-    expect(loadRun(harness.env.root, 'plan-repaired-not-needed').status).toBe('completed')
-  })
-
-  it('does not re-ask when a plan reply already has its plan block', async () => {
-    const repairs: { customType: string; display: boolean; triggerTurn: boolean }[] = []
-    const plan = '<proposed_plan># Fix the composer\n\n1. Patch it.</proposed_plan>'
-    const { events, run } = setup(async () => planRepairSession(plan, null, repairs))
-
-    await run('plan-already-tagged', { plan: true, tools: { allow: ['read'] } })
-    await tick()
-
-    expect(repairs).toEqual([])
-    expect(events.filter(event => event.type === 'message.completed' && (event.payload as { role?: string }).role === 'assistant')).toHaveLength(1)
-  })
-
-  it('accepts unavailable-input blockers directly or after repair without warning', async () => {
-    for (const [id, first, repaired, count] of [
-      ['direct-blocked', '<plan_blocked>User input is unavailable.</plan_blocked>', null, 0],
-      ['repaired-blocked', '<plan_blocked>Input is unavailable.', '<plan_blocked>User input is unavailable.</plan_blocked>', 1],
-      ['legacy-repaired', '<plan_clarification>Which option?</plan_clarification>', '<proposed_plan># Plan\nSteps</proposed_plan>', 1]
-    ] as const) {
-      const repairs: { customType: string; display: boolean; triggerTurn: boolean }[] = []
-      const { events, run, harness } = setup(async () => planRepairSession(first, repaired, repairs))
-      await run(id, { plan: true, tools: { allow: ['read'] } })
-      await tick()
-      expect(repairs).toHaveLength(count)
-      expect(events.filter(event => event.type === 'extension.notice')).toHaveLength(0)
-      expect(loadRun(harness.env.root, id).status).toBe('completed')
-    }
-  })
-
-  it('accepts a plan after a repair turn asks the user', async () => {
-    const repairs: { customType: string; display: boolean; triggerTurn: boolean }[] = []
-    const plan = '<proposed_plan># Plan\nUse option A.</proposed_plan>'
-    const { events, run } = setup(async () => planRepairSession('<proposed_plan>Which option?', plan, repairs, true))
-    await run('repair-with-question', { plan: true })
-    await tick()
-    expect(repairs).toHaveLength(1)
-    expect(events).toContainEqual(expect.objectContaining({ type: 'tool.started', payload: expect.objectContaining({ name: ASK_USER }) }))
-    expect(events).toContainEqual(expect.objectContaining({ type: 'tool.completed', payload: expect.objectContaining({ name: ASK_USER, ok: true }) }))
-    expect(events.filter(event => event.type === 'extension.notice')).toHaveLength(0)
-  })
-
-  it('keeps a plan run completed and warns when the repair also leaves its plan block incomplete', async () => {
-    const repairs: { customType: string; display: boolean; triggerTurn: boolean }[] = []
-    const first = '<proposed_plan># Fix the composer\n\n1. Patch it.'
-    const { events, run, harness } = setup(async () => planRepairSession(first, first, repairs))
-
-    await run('plan-repair-failed', { plan: true, tools: { allow: ['read'] } })
-    await tick()
-
-    expect(repairs).toHaveLength(1)
-    expect(events).toContainEqual(expect.objectContaining({ type: 'extension.notice', payload: { kind: 'notify', level: 'warning', text: 'The plan reply left its plan block incomplete, so no plan was offered.' } }))
-    expect(loadRun(harness.env.root, 'plan-repair-failed').status).toBe('completed')
-  })
-
-  it('does not repair a normal run, a plan-research child or an unattended plan', async () => {
-    const repairs: { customType: string; display: boolean; triggerTurn: boolean }[] = []
-    const first = 'A reply without a plan block.'
-    const { run } = setup(async () => planRepairSession(first, first, repairs))
-
-    await run('normal-reply', { tools: { allow: ['read'] } })
-    await tick()
-    await run('plan-child-reply', {
-      plan: true,
-      run: { id: 'plan-child-reply', sessionId: 'agent-1', relation: 'subagent', parentRunId: 'parent-run' },
-      tools: { allow: ['read'], gated: [] },
-      subagents: null
-    })
-    await tick()
-    await run('automatic-plan-reply', { plan: true, automatic: true, tools: { allow: ['read'] } })
-    await tick()
-
-    expect(repairs).toEqual([])
   })
 
   it('aborts the Pi session on interrupt', async () => {
@@ -929,7 +847,7 @@ describe('session turns on Pi', () => {
     expect(received!.allow).not.toContain(ASK_USER)
     expect(received!.allow).toEqual(expect.arrayContaining(['history_search', 'wiki_search', 'wiki_read', 'skill_load', 'trajectory_read']))
     expect(received!.allow).not.toContain('wiki_write')
-    expect(received!.tools.map((tool) => tool.name)).toEqual(['get_capabilities', 'history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'case_save', 'cases_list', 'cases_read', 'wiki_search', 'wiki_read', 'wiki_list', 'wiki_write', 'skill_load', 'plugin_propose', 'request_capability', 'artifact_list', 'artifact_read', 'artifact_create', 'artifact_update', 'artifact_import_web', 'artifact_comment', 'design_run', 'design_import_html', 'design_render', 'todo_write', 'monitor', 'monitor_wait', 'monitor_stop', 'session_name', 'spawn_subagent', 'wait_subagents', 'web_search', 'web_fetch', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs', 'react'])
+    expect(received!.tools.map((tool) => tool.name)).toEqual(['get_capabilities', 'history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'case_save', 'cases_list', 'cases_read', 'wiki_search', 'wiki_read', 'wiki_list', 'wiki_write', 'skill_load', 'plugin_propose', 'request_skill', 'request_capability', 'artifact_list', 'artifact_read', 'artifact_create', 'artifact_update', 'artifact_import_web', 'artifact_comment', 'design_run', 'design_import_html', 'design_render', 'todo_write', 'next_steps', 'monitor', 'monitor_wait', 'monitor_stop', 'session_name', 'spawn_subagent', 'wait_subagents', 'web_search', 'web_fetch', 'web_browse', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs', 'react'])
     expect(await received!.tools.find((tool) => tool.name === 'skill_load')!.execute({})).toContain('plugin-authoring')
     expect(received!.params.system).toContain('# Xingular Agent context')
   })
@@ -1159,6 +1077,63 @@ describe('session turns on Pi', () => {
     // Plugin code waits for trust.
     expect(received!.params.variantExtensions).toEqual([])
     expect(await received!.tools.find((tool) => tool.name === 'skill_load')!.execute({ name: 'triage' })).toContain('Split it by folder.')
+  })
+
+  it('spaces-02/03: a turn in a space runs on its agent and records the full build; old names map; unknown refused', async () => {
+    const received: Parameters<SessionFactory>[0][] = []
+    const { run, harness } = setup(async (input) => {
+      received.push(input)
+      return fakeSession(async () => undefined, input.gate)
+    })
+    const { head } = await import('../variant/store')
+    const { foundationDefaults, foundationRelease } = await import('../spaces/foundation')
+    await run('run-chat', { run: { id: 'run-chat', sessionId: 'agent-1', preset: 'chat' } })
+    await tick()
+    expect(loadRun(harness.env.root, 'run-chat')).toMatchObject({
+      preset: 'chat', variantScope: 'chat', variantVersion: head(harness.env.root, 'chat')!.fingerprint,
+      foundationRelease: foundationRelease(), foundationDefaults: foundationDefaults('chat')
+    })
+    expect(received[0]!.params.system).toContain('render_ui')
+    await run('run-office', { run: { id: 'run-office', sessionId: 'agent-2', preset: 'office' } })
+    await tick()
+    expect(loadRun(harness.env.root, 'run-office')).toMatchObject({ preset: 'chat', variantScope: 'chat' })
+    await run('run-bench', { run: { id: 'run-bench', sessionId: 'agent-3', preset: 'bench' as never } })
+    await tick()
+    expect(loadRun(harness.env.root, 'run-bench')).toMatchObject({ preset: 'workbench', variantScope: 'workbench' })
+    await expect(run('run-team', { run: { id: 'run-team', sessionId: 'agent-4', preset: 'team' as never } })).rejects.toThrow(/Unknown space 'team'/)
+  })
+
+  it('spaces-06: a turn on a fork records its own scope and its space\'s Foundation and role', async () => {
+    const received: Parameters<SessionFactory>[0][] = []
+    const { run, harness } = setup(async (input) => { received.push(input); return fakeSession(async () => undefined, input.gate) })
+    const store = await import('../variant/store')
+    const { seedPresetVariants } = await import('../variant/seed')
+    const { foundationDefaults } = await import('../spaces/foundation')
+    seedPresetVariants(harness.env.root)
+    store.fork(harness.env.root, 'chat', 'chat', 'Tutor')
+    await run('run-tutor', { run: { id: 'run-tutor', sessionId: 'agent-1', preset: 'chat' }, variant: { scope: 'chat-tutor' }, launch: { standard: { cwd: harness.env.root } } } as Partial<SessionRunInput>)
+    await tick()
+    expect(loadRun(harness.env.root, 'run-tutor')).toMatchObject({ variantScope: 'chat-tutor', foundationDefaults: foundationDefaults('chat') })
+    expect(received[0]!.params.system).toContain('research, explanation, synthesis')
+  })
+
+  it('spaces-05: plan mode works in Bench and keeps the Bench build', async () => {
+    const { run, harness } = setup(async (input) => fakeSession(async () => undefined, input.gate))
+    await run('bench-plan', { run: { id: 'bench-plan', sessionId: 'agent-1', preset: 'workbench' }, plan: true, tools: { allow: ['read'] } })
+    await tick()
+    expect(loadRun(harness.env.root, 'bench-plan')).toMatchObject({ preset: 'workbench', variantScope: 'workbench', effectiveMode: 'plan' })
+  })
+
+  it('spaces-02: a continuation keeps the build even after the head moved', async () => {
+    const { run, harness } = setup(async (input) => fakeSession(async () => undefined, input.gate))
+    const store = await import('../variant/store')
+    await run('run-first', { run: { id: 'run-first', sessionId: 'agent-1', preset: 'code' } })
+    await tick()
+    const first = loadRun(harness.env.root, 'run-first')!
+    const tree = store.headVariant(harness.env.root, 'code')!.variant
+    store.commit(harness.env.root, 'code', { ...tree, 'guardrails.md': 'Moved head.\n' }, { kind: 'edit' })
+    const continuation = continuationOf(harness.env.root, 'run-first', join(harness.env.root, 'sessions', 'agent-1'))
+    expect(continuation.variant).toMatchObject({ scope: 'code', version: first.variantVersion, defaults: first.foundationDefaults })
   })
 
   it('lets skill_load load a skill the plugins found, as the prompt lists it', async () => {
@@ -1516,19 +1491,36 @@ describe('work slices', () => {
     expect(inputs).toHaveLength(1)
   })
 
-  it('lets a reply that ends with open todo items settle completed (ADR-0075)', async () => {
+  it('lets a reply that ends with open todo items settle completed, and records what it left (ADR-0075, PROP-0053)', async () => {
     let received: Parameters<SessionFactory>[0] | null = null
     const { harness, events, run } = setup(async (input) => {
       received = input
       return fakeSession(async (emit) => {
-        emit({ type: 'tool_execution_start', toolCallId: 'todo-1', toolName: 'todo_write', args: { items: [{ text: 'Port the auth module', status: 'in_progress' }] } })
+        emit({ type: 'tool_execution_start', toolCallId: 'todo-1', toolName: 'todo_write', args: { items: [{ text: 'Read the module', status: 'completed' }, { text: 'Port the auth module', status: 'in_progress' }] } })
       }, input.gate)
     })
     await run('no-gate')
     await tick(120)
-    expect(loadRun(harness.env.root, 'no-gate')).toMatchObject({ status: 'completed', terminalReason: null })
-    expect(events.some((event) => event.type === 'checkpoint')).toBe(false)
+    // Still completed with no stop code, and nothing went back to the model.
+    expect(loadRun(harness.env.root, 'no-gate')).toMatchObject({ status: 'completed', terminalReason: null, openTodos: 1 })
     expect((received!.params.inline ?? []).some((extension) => extension.name === 'stop-gate')).toBe(false)
+    const checkpoint = events.find((event) => event.type === 'checkpoint')
+    expect(checkpoint?.payload).toMatchObject({ reason: 'open_todos', open: 1, next: 'Port the auth module', done: [{ item: 'Read the module', evidence: [] }] })
+    const notice = events.find((event) => event.type === 'extension.notice')
+    expect(notice?.payload).toEqual({ kind: 'notify', level: 'info', text: '1 todo item left open · next: Port the auth module. Send "continue" to resume.' })
+    // The checkpoint comes before the run settles, so a host reading the record sees both.
+    expect(events.findIndex((event) => event.type === 'checkpoint')).toBeLessThan(events.findIndex((event) => event.type === 'completed'))
+    expect(continuationOf(harness.env.root, 'no-gate').checkpoint).toMatchObject({ reason: 'open_todos', next: 'Port the auth module' })
+  })
+
+  it('records nothing for a reply that finished its todo list', async () => {
+    const { harness, events, run } = setup(async (input) => fakeSession(async (emit) => {
+      emit({ type: 'tool_execution_start', toolCallId: 'todo-1', toolName: 'todo_write', args: { items: [{ text: 'Port the auth module', status: 'completed' }] } })
+    }, input.gate))
+    await run('all-done')
+    await tick(120)
+    expect(loadRun(harness.env.root, 'all-done').openTodos).toBeUndefined()
+    expect(events.some((event) => event.type === 'checkpoint' || event.type === 'extension.notice')).toBe(false)
   })
 
   it('does not call a reply that rewrites its todo a stall', async () => {

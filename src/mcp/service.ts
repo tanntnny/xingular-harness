@@ -303,7 +303,7 @@ export class ConnectedApps implements SessionBroker {
           return { tools, errors: [] }
         } catch (error) {
           const unauthorized = isSignInRequired(error)
-          const message = unauthorized ? signInRequired(connection).message : connection.id in BUILTIN_CONNECTOR_SKILLS && error instanceof HarnessError ? error.message : `${connection.name} could not load its tools. Check its scope in Capability → Connectors.`
+          const message = unauthorized ? signInRequired(connection).message : connection.id in BUILTIN_CONNECTOR_SKILLS && error instanceof HarnessError ? error.message : `${connection.name} could not load its tools. Check its scope in Capability → MCP servers.`
           if (unauthorized) await this.manager.close(connection.id, session.sessionId)
           this.connectionFailed(connection.id, unauthorized)
           return { tools: [], errors: [{ connection: connection.name, message }] }

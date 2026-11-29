@@ -54,7 +54,7 @@ describe('terminal browser service boundary', () => {
     browser.importSkill('review')
     const snapshot = await browser.snapshot()
     const item = snapshot.items.find(item => item.componentId === 'skills/review')
-    expect(item).toMatchObject({ status: 'Library only', added: false })
+    expect(item).toMatchObject({ status: 'Enabled for future sessions', added: false, ownership: 'yours' })
     expect((await browser.read(item!.id)).content).toContain('Check the diff.')
     expect(snapshot.variant.latest).toBe(snapshot.variant.pinned)
     expect(() => browser.importSkill('review')).toThrow('already exists')

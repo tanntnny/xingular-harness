@@ -13,6 +13,7 @@ import { fauxModel, type Faux } from '../../../tests/faux'
 import type { TerminalRuntime } from './runtime'
 import { createHarnessTerminalRuntime } from './harnessRuntime'
 import { loadRun } from '../../sessions/runStore'
+import { controlCall } from '../control'
 
 const loadRunStatus = (harness: Harness, runId: string): string => loadRun(harness.env.root, runId).status
 
@@ -78,7 +79,6 @@ describe('the terminal frontend as a client of the harness', () => {
     faux.script([faux.says('finished answer')])
     await runtime.submit('a conversation to save')
     await until(() => events.some(event => event.type === 'agent_settled') && runtime.session.isIdle, 'the settled reply')
-    const { controlCall } = await import('../control')
     const saved = await controlCall<{ case: { id: string; runs: unknown[] } }>('terminal.cases.save', { sessionId: 'client-sdk', nativeSessionId: runtime.session.sessionId, note: 'A case note' })
     expect(saved.case.runs).toHaveLength(1)
     const cases = await controlCall<Array<{ id: string }>>('terminal.cases.list')
@@ -113,7 +113,6 @@ describe('the terminal frontend as a client of the harness', () => {
     // Side questions and /context read the live session's own instructions.
     expect(runtime.session.systemPrompt.length).toBeGreaterThan(100)
     // Terminal features find this conversation's runs by the live session's native id.
-    const { controlCall } = await import('../control')
     const todo = await controlCall('terminal.todo')
     expect(todo).toBeDefined()
     const runs = await controlCall<{ runs: Array<{ id?: string; runId?: string }> }>('terminal.trajectory.list')
@@ -126,7 +125,7 @@ describe('the terminal frontend as a client of the harness', () => {
     expect(tools).not.toEqual(expect.arrayContaining(['grep']))
   })
 
-  it('runs a plan request and Implement at the same model and effort, and saves them', async () => {
+  it('runs a plan request and the implementing message at the same model and effort (plan-06)', async () => {
     const { harness, runtime, faux, account } = await setup()
     const [provider, id] = faux.model.split('/')
     await runtime.session.setModel({ provider, id, name: id, reasoning: true, contextWindow: 100_000, input: ['text'] } as never)
@@ -136,10 +135,10 @@ describe('the terminal frontend as a client of the harness', () => {
       seen.push({ model: runtime.session.model ? `${runtime.session.model.provider}/${runtime.session.model.id}` : undefined, effort: runtime.session.thinkingLevel })
       return faux.says(text)
     }
-    faux.script([capture('planned'), capture('implemented')])
+    faux.script([capture('Nothing to plan: it already exists.'), capture('implemented')])
     await runtime.submitPlan('plan it')
-    await runtime.submit('Implement the plan: Plan')
-    await until(() => runtime.session.isIdle, 'the implement reply')
+    await runtime.submit('Start implementing the plan in .xagent/plan/share/plan.md')
+    await until(() => runtime.session.isIdle && seen.length === 2, 'the implementing reply')
     expect(seen).toEqual([
       { model: faux.model, effort: 'high' },
       { model: faux.model, effort: 'high' }
@@ -276,7 +275,6 @@ describe('the terminal frontend as a client of the harness', () => {
     const ui = { select: vi.fn(async () => undefined), confirm: vi.fn(async () => false), input, notify, setStatus: vi.fn(), setWidget: vi.fn(), setTitle: vi.fn(), getEditorText: () => '' } as unknown as ExtensionUIContext
     const runtime = await createHarnessTerminalRuntime(launch.args.slice(2), { ui, notify: vi.fn(), changed: vi.fn(), shutdown: vi.fn() })
     entry.runtime = runtime
-    const { controlCall } = await import('../control')
     await runtime.session.extensionRunner.getCommand('ask')!.handler('', {} as never)
     await until(() => input.mock.calls.length > 0, 'the input dialog')
     expect(input.mock.calls[0].slice(0, 2)).toEqual(['Paste a value', 'the value'])

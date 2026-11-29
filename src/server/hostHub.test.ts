@@ -106,6 +106,36 @@ describe('a host on the shared harness', () => {
     await expect(reconnected.call('personalShell.attach', { id: other.id })).rejects.toMatchObject({ code: 'not_found' })
   })
 
+  it('lists a host its own shells under hub identifiers, and adopts them again after a reconnect', async () => {
+    const { connect } = await start()
+    const native = (id: string) => ({ id, owner: 'thread:a', cwd: '/tmp', startedAt: '2026-11-24T10:00:00.000Z', exited: false, exitCode: null, foreground: 'zsh', shell: 'zsh' })
+    let reported = [native('native')]
+    const serve = (client: HarnessClient) => {
+      client.handle('personalShell.create', () => ({ id: 'native' }))
+      client.handle('personalShell.attach', () => ({ id: 'native', data: '', cursor: '1', truncated: false, exited: false, exitCode: null }))
+      client.handle('personalShell.list', () => reported)
+    }
+    const first = await connect()
+    const plain = await connect()
+    serve(first)
+    await first.call('host.register', { name: 'first', personalShell: true })
+    const { id } = await first.call<{ id: string }>('personalShell.create', { cwd: '/tmp', cols: 80, rows: 24, owner: 'thread:a' })
+    expect(await plain.call('personalShell.list')).toEqual([])
+    expect(await first.call('personalShell.list')).toEqual([{ ...native('native'), id }])
+    first.close()
+    await first.closed
+    const reconnected = await connect()
+    serve(reconnected)
+    await reconnected.call('host.register', { name: 'first', personalShell: true })
+    const [adopted] = await reconnected.call<Array<{ id: string; owner: string }>>('personalShell.list')
+    expect(adopted).toMatchObject({ owner: 'thread:a' })
+    expect(adopted!.id).not.toBe(id)
+    expect(await reconnected.call('personalShell.attach', { id: adopted!.id })).toMatchObject({ id: adopted!.id })
+    reported = []
+    expect(await reconnected.call('personalShell.list')).toEqual([])
+    await expect(reconnected.call('personalShell.attach', { id: adopted!.id })).rejects.toMatchObject({ code: 'not_found' })
+  })
+
   it('invalidates shells when a host is replaced or withdraws its backend', async () => {
     const { connect } = await start()
     const first = await connect()
@@ -210,6 +240,38 @@ describe('a host on the shared harness', () => {
     await expect(hub.policy.scope!(call('owned'))).rejects.toMatchObject({ code: 'host_unavailable' })
     expect(await hub.policy.approval!({ run: { id: 'owned-run', sessionId: 'owned' } as never, target: 'x' })).toEqual({ unattended: true })
     expect(await hub.policy.connections!({ sessionId: 'owned', runId: null, caller: {}, connectionIds: ['x'] })).toEqual([])
+  })
+
+  it('gives a host\'s own sessions its browser, and every other session none', async () => {
+    const { harness, connect, hub } = await start()
+    const host = await connect()
+    const asked: Array<Record<string, unknown>> = []
+    host.handle('browser.operation', (params) => { asked.push(params); if ((params.operation as { op: string }).op === 'fail') throw new Error('no such tab'); return [{ tabId: 1, url: 'https://example.org/' }] })
+    await host.call('host.register', { name: 'app', browser: true })
+    await run(host, 'owned', harness.env.root)
+    const context = (sessionId: string) => ({ run: { id: `${sessionId}-run`, sessionId }, caller: { agentId: 'solo' }, sessionKey: sessionId, attended: true, subagent: false, cwd: '/tmp' }) as never
+    const browser = hub.browser(context('owned'))
+    expect(browser).not.toBeNull()
+    await expect(browser!.request({ op: 'tabs.list' })).resolves.toEqual({ ok: true, value: [{ tabId: 1, url: 'https://example.org/' }] })
+    expect(asked[0]).toEqual({ caller: { sessionKey: 'owned', agentId: 'solo' }, operation: { op: 'tabs.list' } })
+    // A refusal from the host reaches the model as the browser's own error.
+    await expect(browser!.request({ op: 'fail' })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('no such tab') })
+    // A terminal's session has no host, so it keeps the isolated browser.
+    expect(hub.browser(context('terminal'))).toBeNull()
+    // The host goes away: its sessions are not handed to another browser, and nothing is done.
+    host.close()
+    await host.closed
+    await until(() => hub.hostNames().length === 0)
+    await expect(browser!.request({ op: 'tabs.list' })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('not connected') })
+    expect(hub.browser(context('owned'))).toBeNull()
+  })
+
+  it('offers no browser from a host that registered without one', async () => {
+    const { harness, connect, hub } = await start()
+    const host = await connect()
+    await host.call('host.register', { name: 'plain', policy: true })
+    await run(host, 'plain-session', harness.env.root)
+    expect(hub.browser({ run: { id: 'r', sessionId: 'plain-session' }, caller: {}, sessionKey: 'plain-session', attended: true, subagent: false, cwd: '/tmp' } as never)).toBeNull()
   })
 
   it('serves credentials from the connected host, and refuses when there is none', async () => {

@@ -24,9 +24,9 @@ Save to `<workspace>/outputs/diagnoses/<YYYY-MM-DD>-case-sweep-<focus>.md`.
 - **What the person expected:** <one or two lines from the note>
 - **What the run recorded:** <what the agent was told, what it did, how it ended; cite the section
   table, the tool list, the refusal/stop code and the transcript moment>
-- **Mechanism:** <the source behaviour, with `path:line` and the spec section or `INV-*`>
+- **Mechanism:** <the source behaviour, with `path:line` and the rule it breaks>
 - **Verdict:** <class / code>; confidence <high/medium/low>; the evidence that would change it: <…>
-- **Fix:** <repository, files, spec page, test, risk>
+- **Fix:** <repository, files, test, risk>
 - **Proposal:** <path, or "none: advice">
 
 ## Not classified

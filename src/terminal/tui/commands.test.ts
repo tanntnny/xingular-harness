@@ -27,7 +27,7 @@ function setup(extensionCommands: TestExtensionCommand[] = [{
   sourceInfo: { path: '/project/extensions/deploy.ts' }, handler: vi.fn(async () => {})
 }], prompts = [{ name: 'review', description: 'Review code' }]) {
   const ui = {
-    notify: vi.fn(), select: vi.fn(), confirm: vi.fn(), input: vi.fn(), custom: vi.fn(async () => undefined),
+    notify: vi.fn(), select: vi.fn(), confirm: vi.fn(), input: vi.fn(), custom: vi.fn(async () => undefined), setStatus: vi.fn(),
     theme: { name: 'harness-titanium' }
   } as unknown as ExtensionUIContext
   let hideThinking = false
@@ -69,6 +69,7 @@ function setup(extensionCommands: TestExtensionCommand[] = [{
     refresh: vi.fn(), changed: vi.fn(), showHelp: vi.fn(), todo: vi.fn(async () => []), showTodo: vi.fn(), shutdown: vi.fn(), setEditorText: vi.fn(), copyText: vi.fn(async () => {}),
     subagents: () => [],
     plan: vi.fn(),
+    setPlanMode: vi.fn(),
     run: vi.fn(async () => {}),
     goal: vi.fn(async () => 'No goal is currently set.'),
     btw: vi.fn(async () => {}),
@@ -104,6 +105,22 @@ describe('owned terminal commands', () => {
     expect(await commands.execute('/xdiag:sweep 7')).toBe(false)
     expect(await commands.execute('/diagnose run-1')).toBe(true)
     expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining('Unknown command'), 'error')
+  })
+
+  it('spaces-04: /space bench relaunches on Bench, names its build and sets the status; /preset is the old name', async () => {
+    const { commands, host, ui } = setup()
+    vi.mocked(host.control).mockImplementation((async (method: string, params?: Record<string, unknown>) => method === 'terminal.space.switch'
+      ? { preset: params?.space, label: params?.space === 'workbench' ? 'Bench' : 'Chat', switching: true, build: '2.3.27 · abcd1234 · 0123abcd' }
+      : undefined) as unknown as TerminalCommandHost['control'])
+    expect(await commands.execute('/space bench')).toBe(true)
+    expect(host.control).toHaveBeenCalledWith('terminal.space.switch', { space: 'workbench' })
+    expect(ui.setStatus).toHaveBeenCalledWith('space', 'Bench')
+    expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining('Switching to Bench, build 2.3.27'), 'info')
+    expect(host.shutdown).toHaveBeenCalledOnce()
+    expect(await commands.execute('/preset office')).toBe(true)
+    expect(host.control).toHaveBeenCalledWith('terminal.space.switch', { space: 'chat' })
+    await commands.execute('/space team')
+    expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining('Use /space chat, /space code or /space bench.'), 'error')
   })
 
   it('opens the follow-up queue page from its core command', async () => {
@@ -340,7 +357,7 @@ describe('owned terminal commands', () => {
     expect(groups.map(group => group.name)).toEqual(['Core', 'Run', 'Model', 'Session', 'Inspect', 'Harness', 'Plugins', 'Prompts'])
     expect(groups.find(group => group.name === 'Core')?.commands).toContainEqual({ name: 'help', description: 'List the commands' })
     const sessionCommands = groups.find(group => group.name === 'Session')?.commands ?? []
-    expect(sessionCommands).toContainEqual({ name: 'session', aliases: ['resume'], description: 'Choose a saved session in this account and folder' })
+    expect(sessionCommands).toContainEqual({ name: 'session', aliases: ['resume'], description: 'Choose a saved session in this folder' })
     expect(sessionCommands).toContainEqual({ name: 'history', aliases: ['tree'], description: 'Navigate branches in the current session' })
     expect(sessionCommands.map(command => command.name)).not.toContain('resume')
     expect(sessionCommands.map(command => command.name)).not.toContain('tree')
@@ -385,16 +402,38 @@ describe('owned terminal commands', () => {
     expect(commands.completions().find(item => item.name === 'thinking')?.description).toContain('[show|hide]')
   })
 
-  it('runs one plan request from /plan <brief> and rejects toggle syntax', async () => {
-    const { commands, host, ui } = setup()
+  it('switches plan mode from /plan on, off and toggle and runs one plan request from a brief', async () => {
+    const { commands, host } = setup()
     expect(await commands.execute('/plan inspect the current implementation')).toBe(true)
     expect(host.plan).toHaveBeenCalledWith('inspect the current implementation')
+    expect(host.setPlanMode).not.toHaveBeenCalled()
     expect(await commands.execute('/plan')).toBe(true)
+    expect(host.setPlanMode).toHaveBeenLastCalledWith('on')
     expect(await commands.execute('/plan on')).toBe(true)
+    expect(host.setPlanMode).toHaveBeenLastCalledWith('on')
+    expect(await commands.execute('/plan off')).toBe(true)
+    expect(host.setPlanMode).toHaveBeenLastCalledWith('off')
     expect(await commands.execute('/plan toggle')).toBe(true)
+    expect(host.setPlanMode).toHaveBeenLastCalledWith('toggle')
     expect(host.plan).toHaveBeenCalledOnce()
-    expect(ui.notify).toHaveBeenLastCalledWith('Use /plan <plan brief>.', 'error')
     expect(commands.completions().find(item => item.name === 'plan')?.description).toContain('/plan <brief>')
+  })
+
+  it('runs /super <brief> once without leaving Super Agent on, and keeps on and off as mode switches', async () => {
+    const { commands, host, ui } = setup()
+    expect(await commands.execute('/super audit the repository')).toBe(true)
+    expect(host.run).toHaveBeenCalledWith(expect.stringContaining('audit the repository'))
+    expect(host.ui.setStatus).not.toHaveBeenCalled()
+    expect(host.setPlanMode).not.toHaveBeenCalled()
+
+    expect(await commands.execute('/super on')).toBe(true)
+    expect(host.setPlanMode).toHaveBeenLastCalledWith('off')
+    expect(host.ui.setStatus).toHaveBeenLastCalledWith('super', 'super')
+    expect(ui.notify).toHaveBeenLastCalledWith('Super Agent mode enabled: heavy tasks delegate to non-blocking background subagents.', 'info')
+
+    expect(await commands.execute('/super off')).toBe(true)
+    expect(host.ui.setStatus).toHaveBeenLastCalledWith('super', undefined)
+    expect(host.run).toHaveBeenCalledOnce()
   })
 
   it('lists the loaded skills for the composer and honours the Skill commands setting', () => {

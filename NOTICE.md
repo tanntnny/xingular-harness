@@ -86,3 +86,22 @@ technical-communication, personality and skill rules are kept, including the fin
 that refers to commentary updates; the goal's token budget became rounds and hours; `update_plan`
 became `todo_write`; completing a goal is a claim that the harness checks; the model cannot create a
 goal.
+
+## OpenCode
+
+The lean model-aware standard session prompt (`src/prompt/standard.ts`, including GPT/Codex
+routing and condensed autonomy/communication rules) and the `todo_write` trigger wording
+(`src/tools/todo.ts`, `src/prompt/compile.ts`) adapt ideas and text from OpenCode:
+
+- `packages/core/src/plugin/optimize.ts`;
+- `packages/core/src/plugin/system-prompt/gpt-6.2.txt` and `packages/core/src/session/runner/prompt/system.txt`;
+- `packages/core/src/tool/todowrite.txt`.
+
+Upstream: https://github.com/anomalyco/opencode (MIT License).
+
+## DeepSeek Harness
+
+The in-loop advisory todo reminder (`src/sessions/todoReminder.ts`) adapts the design of
+`@deepseek-ai/dsh-tool-todo`'s stale-list reminder (`packages/todo/tool-todo/src/reminder.ts`).
+
+Upstream: https://github.com/deepseek-ai/deepseek-harness (MIT License).

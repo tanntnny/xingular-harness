@@ -54,7 +54,10 @@ export function sessionStatusBadge(entry: SessionStatusEntry | undefined): { tex
     case 'paused': return { text: `${statusMark('paused').char} paused`, tone: 'accent' }
     case 'interrupted': return { text: `${statusMark('stopped').char} interrupted`, tone: 'muted' }
     case 'failed': return { text: `${statusMark('failed').char} failed`, tone: 'error' }
-    case 'idle': return entry.live ? { text: `${statusMark('waiting').char} open`, tone: 'dim' } : undefined
+    // A finished reply that left todo items open says how many, so the person knows there is more (PROP-0053).
+    case 'idle': return entry.openTodos
+      ? { text: `${statusMark('waiting').char} ${entry.openTodos} todo${entry.openTodos === 1 ? '' : 's'} open`, tone: 'accent' }
+      : entry.live ? { text: `${statusMark('waiting').char} open`, tone: 'dim' } : undefined
   }
 }
 

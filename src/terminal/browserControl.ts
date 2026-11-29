@@ -1,7 +1,7 @@
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { constants, closeSync, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { describePlugin } from '../plugins/surfaces'
 import * as path from 'node:path'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import { invalid } from '../core/errors'
 import type { Hub } from '../hub/hub'
@@ -77,7 +77,7 @@ export class BrowserControl {
         if ((entry.kind === 'command' || entry.kind === 'instruction') && !entry.path) continue
         const section = entry.kind === 'skill' ? 'skills' : entry.kind === 'tool' ? 'tools' : 'prompt'
         add({ id: `contribution:${entry.id}`, section, name: entry.name, description: entry.description,
-          owner: plugin.title, origin: plugin.source, pluginId: plugin.id, contributionId: entry.id,
+          owner: plugin.title, origin: plugin.source, ownership: plugin.ownership, pluginId: plugin.id, contributionId: entry.id,
           path: entry.path ?? undefined, scope: entry.scope, status: entry.state === 'off' ? 'Disabled' : entry.state === 'untrusted' ? 'Needs trust' : 'Enabled for future sessions',
           read: Boolean(entry.path && ['skill', 'command', 'instruction'].includes(entry.kind)) })
       }
@@ -87,7 +87,7 @@ export class BrowserControl {
       const existing = items.find(existing => existing.path === item.path)
       if (existing) { existing.componentId = item.id; existing.added = added; continue }
       add({ id: `library:${item.id}`, section: item.kind === 'skills' ? 'skills' : 'prompt', name: item.name,
-        description: item.description, owner: 'Reusable library', origin: item.builtin ? 'Built-in library' : 'Local library', path: item.path,
+        description: item.description, owner: 'Your library', origin: item.builtin ? 'Built-in library' : 'Local library', ownership: item.builtin ? 'builtin' : 'yours', path: item.path,
         componentId: item.id, added, status: added ? 'Saved in latest variant' : 'Library only', read: true })
     }
     const paths = new Set([...Object.keys(pinned?.files ?? {}), ...Object.keys(latest?.variant ?? {})])
@@ -140,29 +140,15 @@ export class BrowserControl {
   }
 
   importSkill(input: string): void {
-    const start = resolve(this.options.cwd, input)
-    const folder = lstatSync(start).isDirectory() ? start : dirname(start)
-    if (start !== folder && basename(start) !== 'SKILL.md') throw invalid('Choose a skill folder or its SKILL.md.')
-    const files: library.SkillBundleInput['files'] = []
-    let bytes = 0
-    let directories = 0
-    const visit = (directory: string, depth = 0) => {
-      if (++directories > 100 || depth > 16) throw invalid('Skill import exceeds its directory limit.')
-      for (const name of readdirSync(directory)) {
-        if (name.startsWith('.')) continue
-        const path = join(directory, name)
-        const stat = lstatSync(path)
-        if (stat.isSymbolicLink()) throw invalid('Skill imports cannot contain symbolic links.')
-        if (stat.isDirectory()) { visit(path, depth + 1); continue }
-        if (!stat.isFile() || files.length >= 100 || stat.size > 10 * 1024 * 1024) throw invalid('Skill import exceeds its file limit.')
-        bytes += stat.size
-        if (bytes > 10 * 1024 * 1024) throw invalid('Skill import exceeds 10 MiB.')
-        files.push({ path: relative(folder, path), content: readFileSync(path).toString('base64'), encoding: 'base64' })
-      }
-    }
-    if (lstatSync(folder).isSymbolicLink()) throw invalid('Choose a regular skill folder.')
-    visit(folder)
-    library.importItems(this.options.root, 'skills', [{ name: basename(folder), files }])
+    library.importSkillFolder(this.options.root, resolve(this.options.cwd, input))
+  }
+
+  removeComponent(id: string, hash?: string | null): void {
+    library.remove(this.options.root, id, hash)
+  }
+
+  validateComponent(id: string): { ok: boolean; problem: string | null } {
+    return library.validate(this.options.root, id)
   }
 
   importDocument(input: string, kind: 'prompts' | 'rules'): void {

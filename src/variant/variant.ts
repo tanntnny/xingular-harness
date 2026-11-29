@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, un
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 
-import { componentOf, patterns, type ComponentId, type SurfaceSpec, type Variant } from './surface'
+import { componentOf, patterns, type ComponentId, type SurfaceSpec, type Variant, CHOICE_FILES, SUBAGENT_ALLOW } from './surface'
 
 /** Scripts the harness itself ships; a reference to one needs no file in the variant. */
 export const RESERVED_SCRIPTS: ReadonlySet<string> = new Set()
@@ -18,6 +18,23 @@ export function normalizeRel(rel: string): string {
   if (r.startsWith('/') || r.split('/').includes('..')) throw new Error(`path escapes the harness: ${JSON.stringify(rel)}`)
   while (r.startsWith('./')) r = r.slice(2)
   return r.replace(/^\/+|\/+$/g, '')
+}
+
+/** What is wrong with a choice file's text, or null. `_enabled.json` is `{on, off}`, `_allow.json` is `{allow}`. */
+export function choiceProblem(rel: string, text: string): string | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return `${rel} must be JSON`
+  }
+  const lists = rel === SUBAGENT_ALLOW ? ['allow'] : ['on', 'off']
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return `${rel} must be a JSON object with ${lists.join(' and ')}`
+  for (const key of lists) {
+    const value = (parsed as Record<string, unknown>)[key]
+    if (value !== undefined && (!Array.isArray(value) || value.some((item) => typeof item !== 'string'))) return `${rel}: ${key} must be a list of ids`
+  }
+  return null
 }
 
 /** Whether a path is on the editable surface. Never throws. */
@@ -251,6 +268,12 @@ export function validate(surface: SurfaceSpec, variant: Variant, options: Valida
   for (const name of subagents) {
     const fm = (variant[`${surface.subagentDir}/${name}/AGENT.md`] ?? '').slice(0, 600)
     if (!/^description:\s*\S/m.test(fm)) errs.push(`${surface.subagentDir}/${name}/AGENT.md needs a \`description:\``)
+  }
+
+  for (const rel of Object.keys(CHOICE_FILES)) {
+    if (variant[rel] === undefined) continue
+    const problem = choiceProblem(rel, variant[rel]!)
+    if (problem) errs.push(problem)
   }
 
   for (const [rel, src] of Object.entries(variant)) {

@@ -5,10 +5,12 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { Browser, BrowserContext, Page } from 'playwright-core'
+import type { Browser, BrowserContext, Locator, Page } from 'playwright-core'
 
+import { PRESENCE_KEY, PRESENCE_QUIET_SCRIPT, presenceCall } from '../presence/overlayScript'
 import type { BrowserConfig } from './config'
 import type { NetworkPolicy } from './network'
+import type { BrowserPagePresence } from './tools'
 
 /** Any name as a file or folder name: other characters become `_`. */
 export const fileName = (name: string): string => name.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_').slice(0, 100) || '_'
@@ -93,6 +95,12 @@ export class BrowserSession {
   profileNote: string | null = null
 
   constructor(private readonly options: BrowserSessionOptions) {}
+
+  /** The overlay is drawn only where a person can see the window: a headed browser or one they attached. */
+  get presence(): BrowserPagePresence | null {
+    const config = this.options.config()
+    return config.headed || config.cdpUrl ? PAGE_PRESENCE : null
+  }
 
   /** Runs `work` after every earlier call of this session has finished. */
   run<T>(work: () => Promise<T>): Promise<T> {
@@ -252,5 +260,45 @@ export class BrowserSession {
     if (!attached) await browser?.close().catch(() => undefined)
     if (this.temporaryProfile) rmSync(this.temporaryProfile, { recursive: true, force: true })
     this.temporaryProfile = null
+  }
+}
+
+/** Runs the overlay's source in the page as one expression: installed once, quiet until the agent acts. */
+const INSTALL = `(() => { ${PRESENCE_QUIET_SCRIPT}; return true })()`
+
+const pageOf = (tab: { page: unknown }): Page => tab.page as Page
+
+/** The in-page overlay of the isolated browser. Drawing never fails an action: every error is dropped. */
+const PAGE_PRESENCE: BrowserPagePresence = {
+  point: async (tab, locator, kind, label) => {
+    try {
+      await pageOf(tab).evaluate(INSTALL)
+      await (locator as unknown as Locator).evaluate(
+        (element, arg) => {
+          const api = (globalThis as Record<symbol, { point?(target: unknown, kind: string, label: string): Promise<void> } | undefined>)[Symbol.for(arg.key)]
+          return api?.point?.(element, arg.kind, arg.label)
+        },
+        { key: PRESENCE_KEY, kind, label },
+        { timeout: 3_000 }
+      )
+    } catch {
+      // The page navigated or closed under the cursor: the action itself decides what happened.
+    }
+  },
+  navigated: async (tab) => {
+    try {
+      await pageOf(tab).evaluate(INSTALL)
+      await pageOf(tab).evaluate(presenceCall('navigate'))
+    } catch {
+      // nothing to draw on
+    }
+  },
+  hidden: async (tab, work) => {
+    await pageOf(tab).evaluate(presenceCall('hide')).catch(() => undefined)
+    try {
+      return await work()
+    } finally {
+      await pageOf(tab).evaluate(presenceCall('show')).catch(() => undefined)
+    }
   }
 }

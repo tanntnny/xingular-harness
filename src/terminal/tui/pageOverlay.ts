@@ -20,7 +20,7 @@ export interface PageOverlayOptions {
 
 interface PointerLayout {
   header: PageHeader
-  /** The first header row on screen: the accent rule is the row above it. */
+  /** The first header row on screen, after the top padding or accent rule. */
   headerTop: number
   bodyStart: number
   contentX: number

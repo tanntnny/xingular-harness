@@ -77,6 +77,14 @@ describe('workspace Bash sandbox', () => {
     expect(read.exitCode).toBe(0)
     expect(Buffer.concat(readOutput).toString()).toContain('broad reads remain available')
 
+    const heredocOutput: Buffer[] = []
+    const heredoc = await createWorkspaceBashOperations(root).exec(`cat <<'EOF' > here.txt\nfrom a here-document\nEOF`, root, {
+      onData: (chunk) => heredocOutput.push(chunk),
+      timeout: 5
+    })
+    expect(heredoc.exitCode, Buffer.concat(heredocOutput).toString()).toBe(0)
+    expect(readFileSync(join(root, 'here.txt'), 'utf8')).toBe('from a here-document\n')
+
     const deniedTarget = join(base, 'denied-outside.txt')
     await expect(createWorkspaceBashOperations(root, {
       workspaceWriteScope: () => 'outside',
@@ -249,6 +257,15 @@ describe('workspace Bash sandbox', () => {
     expect(temp.text).toContain('scratch')
     const tempRoot = temp.text.trim().split('\n').at(-1)!
     expect(existsSync(tempRoot)).toBe(false)
+
+    // A here-document needs Bash's own temp file (macOS Bash 3.2 makes it in /var/tmp, ignoring TMPDIR);
+    // the rest of /var/tmp stays read-only.
+    const heredoc = await run(`cat <<'EOF'\nheredoc text\nEOF`)
+    expect(heredoc.exitCode, heredoc.text).toBe(0)
+    expect(heredoc.text).toContain('heredoc text')
+    const varTmp = `/var/tmp/harness-read-only-${process.pid}`
+    expect((await run(`touch '${varTmp}'`)).exitCode).not.toBe(0)
+    expect(existsSync(varTmp)).toBe(false)
 
     const dns = await run(`node -e "require('node:dns').lookup('localhost', (err) => process.exit(err ? 1 : 0))"`)
     expect(dns.exitCode, dns.text).toBe(0)

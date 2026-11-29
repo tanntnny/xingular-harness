@@ -110,6 +110,7 @@ test('overlapping runs in one session share a worktree lease until both settle',
   expect(harness.worktrees.get(worktree.id).lease?.holder).toBe('s-1')
 
   finishes.get('wt-run-2')!()
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  // The turn's end snapshot runs before the run settles and releases the lease.
+  for (let i = 0; i < 100 && harness.worktrees.get(worktree.id).lease; i++) await new Promise((resolve) => setTimeout(resolve, 30))
   expect(harness.worktrees.get(worktree.id).lease).toBeNull()
 })

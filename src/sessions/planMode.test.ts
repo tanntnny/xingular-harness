@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import { CONTEXT_MESSAGE_TYPE, CONTEXT_SNAPSHOT_KEY, fit } from '../prompt/compile'
 import { GET_CAPABILITIES } from '../tools/getCapabilities'
-import { deniedPlanBashCommand, finalizePlanOutcome, normalModeTools, normalToolsForBranch, PLAN_INSTRUCTIONS, PLAN_TOOLS_ENTRY, PLAN_REPAIR_INSTRUCTIONS, PLAN_SECTION_ID, parsePlanOutcome, parseProposedPlan, planModeTools, planRefusal, planSection, QUESTION_TOOL_NAMES } from './planMode'
+import { deniedPlanBashCommand, normalModeTools, normalToolsForBranch, PLAN_INSTRUCTIONS, PLAN_TOOLS_ENTRY, PLAN_SECTION_ID, parseProposedPlan, planModeTools, planRefusal, planSection, QUESTION_TOOL_NAMES } from './planMode'
 
 function history(sectionIds: string[]): string {
   const file = join(mkdtempSync(join(tmpdir(), 'plan-history-')), 'session.jsonl')
@@ -26,9 +26,10 @@ describe('plan mode', () => {
     expect(planModeTools(normal, [], registered)).toEqual(['read', 'bash', 'spawn_subagent', 'wait_subagents', 'ask_user', 'ask_user_question'])
   })
 
-  it('keeps read-only inspection and recall plus provider tools marked read-only', () => {
+  it('keeps read-only inspection and recall, provider tools marked read-only, and the planning-folder writes', () => {
     const normal = ['read', 'bash', 'edit', 'write', 'grep', 'ask_user', 'wiki_search', 'memory_append', 'spawn_subagent', 'files_read', 'files_write', 'skill_load', GET_CAPABILITIES]
-    expect(planModeTools(normal, ['files_read'])).toEqual(['read', 'bash', 'grep', 'ask_user', 'wiki_search', 'spawn_subagent', 'files_read', 'skill_load', GET_CAPABILITIES])
+    // write and edit stay: the gate admits them only inside .xagent/plan/ (specs/planning, plan-01).
+    expect(planModeTools(normal, ['files_read'])).toEqual(['read', 'bash', 'edit', 'write', 'grep', 'ask_user', 'wiki_search', 'spawn_subagent', 'files_read', 'skill_load', GET_CAPABILITIES])
   })
 
   it('refuses changes, memory writes and unclassified delegation with a reason the model can act on', () => {
@@ -68,75 +69,25 @@ describe('plan mode', () => {
     expect(section).toMatchObject({ id: PLAN_SECTION_ID, body: PLAN_INSTRUCTIONS, budget: 8_000, dynamic: true })
     expect(fit(PLAN_INSTRUCTIONS, section.budget, '')).toEqual({ body: PLAN_INSTRUCTIONS, cut: false })
     expect(planSection(true, null, true)?.body).toContain('read-only research subagent')
-    expect(PLAN_INSTRUCTIONS).toContain('<proposed_plan>')
-    expect(PLAN_INSTRUCTIONS).toContain('path:line')
-    expect(PLAN_INSTRUCTIONS).toContain('never edit remote files, change remote data')
-    expect(PLAN_INSTRUCTIONS).toContain('Start each plan with a concise `Goal` or `Summary` section')
-    expect(PLAN_INSTRUCTIONS).toContain('Scale detail, not word count')
-    expect(PLAN_INSTRUCTIONS).toContain('specific verification')
-    expect(PLAN_INSTRUCTIONS).toContain('expected results')
-    expect(PLAN_INSTRUCTIONS).toContain('only to a named profile in the plan-specific Subagents list')
-    expect(PLAN_INSTRUCTIONS).toContain('use ask_user before finalizing—even if you have a recommended default')
-    expect(PLAN_INSTRUCTIONS).toContain('Do not ask about discoverable facts')
-    expect(PLAN_INSTRUCTIONS).toContain('use ask_user with `uiSketch: true`')
-    expect(PLAN_INSTRUCTIONS).toContain('Do not force sketches for routine changes')
-    expect(PLAN_INSTRUCTIONS).toContain('Respect a request to decide autonomously')
-    expect(PLAN_INSTRUCTIONS).toContain('After resolving material user-owned choices')
-    expect(PLAN_INSTRUCTIONS).toContain('say that no plan is needed')
-    expect(PLAN_INSTRUCTIONS).toContain('that instruction outranks this section')
-    expect(PLAN_INSTRUCTIONS).toContain('is a valid ending')
-    expect(PLAN_INSTRUCTIONS).toContain('Do not plan work that exists')
+    // specs/planning: the folder, the layout, the fresh-read rule, one plan, linked sketches and Next steps.
+    for (const phrase of ['.xagent/plan/<slug>/plan.md', 'sketches/*.html', 'designs/*.fig', 'Read a planning file before you replace it', 'Write at most one plan.md per turn', 'write no plan.md and say why', 'sketchFile', 'uiSketch: true', 'next_steps', 'Start implementing the plan in', 'mode "normal"', 'Revise the plan together', 'mode "plan"', 'path:line', 'say that no plan is needed', 'that instruction outranks this section', 'only to a named profile in the plan-specific Subagents list', 'Scale detail, not word count', 'Do not ask about discoverable facts', 'Do not force sketches for routine changes']) {
+      expect(PLAN_INSTRUCTIONS, phrase).toContain(phrase)
+    }
+    expect(PLAN_INSTRUCTIONS).not.toContain('<proposed_plan>')
+    expect(PLAN_INSTRUCTIONS).not.toContain('<plan_blocked>')
+    expect(PLAN_INSTRUCTIONS).not.toContain('plan_draft')
     expect(planSection(false, null)).toBeNull()
     expect(planSection(false, history(['blocks']))).toBeNull()
     expect(planSection(false, history(['blocks', PLAN_SECTION_ID]))).toMatchObject({ id: PLAN_SECTION_ID, body: null, dynamic: true })
   })
 
-  it('requires ask_user for necessary input in planning and repair', () => {
-    for (const instructions of [PLAN_INSTRUCTIONS, PLAN_REPAIR_INSTRUCTIONS]) {
-      expect(instructions).toContain('ask_user')
-      expect(instructions).toContain('<plan_blocked>')
-      expect(instructions).toContain('unavailable')
-      expect(instructions).toContain('free text')
-      expect(instructions).not.toContain('<plan_clarification>')
-    }
-    expect(PLAN_REPAIR_INSTRUCTIONS).toContain('then return a complete plan')
-    expect(PLAN_REPAIR_INSTRUCTIONS).toContain('Do not research again')
-    expect(PLAN_REPAIR_INSTRUCTIONS).toContain('end with no block')
+  it('asks with ask_user, never in free text', () => {
+    expect(PLAN_INSTRUCTIONS).toContain('ask_user')
+    expect(PLAN_INSTRUCTIONS).toContain('free text')
   })
 })
 
-describe('structured plan outcomes', () => {
-  it('accepts one complete plan block, one blocked block, or a reply that needs no plan', () => {
-    expect(parsePlanOutcome('<proposed_plan># Title\nSteps</proposed_plan>')).toMatchObject({ kind: 'plan_ready', plan: { title: 'Title' } })
-    expect(parsePlanOutcome('<plan_blocked> Input unavailable. </plan_blocked>')).toEqual({ kind: 'blocked', reason: 'Input unavailable.' })
-    for (const text of ['Just an answer.', 'Nothing to plan: src/cache.ts:41 already stores the selection.']) {
-      expect(parsePlanOutcome(text), text).toEqual({ kind: 'no_plan' })
-    }
-    for (const text of ['', '   ', '<proposed_plan>x', '<proposed_plan> </proposed_plan>', '<plan_blocked> </plan_blocked>', '<plan_blocked>x', '</plan_blocked><plan_blocked>x', '<plan_blocked>x</plan_blocked><plan_blocked>y</plan_blocked>', '<plan_clarification>Which?</plan_clarification>', '<proposed_plan>x</proposed_plan><plan_clarification>y</plan_clarification>', '<proposed_plan>x</proposed_plan><plan_blocked>y</plan_blocked>', '<proposed_plan>x</proposed_plan><proposed_plan>y</proposed_plan>', '</proposed_plan><proposed_plan>x']) {
-      expect(parsePlanOutcome(text), text).toEqual({ kind: 'invalid' })
-    }
-  })
-
-  it('reads a tag the reply quotes inside code as text, not as an outcome', () => {
-    const fenced = 'Plan mode expects a plan block:\n```\n<proposed_plan>\n# Example\n</proposed_plan>\n```\nThe work is already done, so there is nothing to plan.'
-    expect(parsePlanOutcome(fenced)).toEqual({ kind: 'no_plan' })
-    expect(parsePlanOutcome('End with one `<proposed_plan>` block and nothing else.\nThe cache already does this.')).toEqual({ kind: 'no_plan' })
-    const beside = '<proposed_plan># Real\n\n1. Do it.</proposed_plan>\n\nQuoted: `<plan_blocked>` is for missing input.'
-    expect(parsePlanOutcome(beside)).toMatchObject({ kind: 'plan_ready', plan: { title: 'Real' } })
-  })
-
-  it('repairs a malformed block once and never repairs a reply that needs no plan', async () => {
-    let calls = 0
-    const repair = async () => { calls++; return '<plan_blocked>Input unavailable.</plan_blocked>' }
-    expect(await finalizePlanOutcome('<proposed_plan>x</proposed_plan>', repair)).toMatchObject({ outcome: { kind: 'plan_ready' }, repaired: false })
-    expect(await finalizePlanOutcome('Nothing to plan.', repair)).toEqual({ outcome: { kind: 'no_plan' }, repaired: false })
-    expect(calls).toBe(0)
-    expect(await finalizePlanOutcome('<proposed_plan>x', repair)).toEqual({ outcome: { kind: 'blocked', reason: 'Input unavailable.' }, repaired: true })
-    expect(calls).toBe(1)
-    expect(await finalizePlanOutcome('<proposed_plan>x', async () => { throw new Error('failed') })).toEqual({ outcome: { kind: 'invalid' }, repaired: true })
-  })
-})
-
+// Replies saved before plans became files still show their plan text (old messages only).
 describe('parseProposedPlan', () => {
   it('returns the title, body and surrounding text of a closed block', () => {
     expect(parseProposedPlan('Here is what I found.\n<proposed_plan>\n# Add cache\n\n1. Edit `src/a.ts`\n</proposed_plan>\nAsk me to start.')).toEqual({

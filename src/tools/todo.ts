@@ -8,7 +8,7 @@ export const TODO_WRITE = 'todo_write'
 
 /** The trigger the prompt and the tool description share, so progress guidance cannot drift. */
 export const TODO_GUIDANCE =
-  'If the work has several distinct steps, call todo_write before your first other tool call with the steps you know so far, and keep the list current as steps start and finish. ' +
+  'Use proactively when a task has 3 or more distinct steps, or when the user gives several tasks or asks for a todo list — call todo_write before your first other tool call with the steps you know so far, and update it as each step starts and finishes (not in one batch at the end). When in doubt, use it. ' +
   'The list shows the person your progress; it is not the scope of the work. The request, and any document it points to, is the scope: add steps as the work shows them, and list the steps of a handoff or plan instead of folding them into one "remaining work" item. ' +
   'Keep the list true: mark a step completed only once it is done and checked, and never mark unfinished work completed. Before you end the turn, compare the request, not the list, with what is done and checked; if a step stays open, say why in the reply. ' +
   'When a login blocks a step, leave it open and give the exact command the person must run in the reply. ' +
@@ -40,10 +40,9 @@ export function todoTool(run: Pick<ActiveRun, 'emit'>): ToolSpec {
     name: TODO_WRITE,
     label: 'Write the todo list',
     description:
-      `Keep a todo list of the steps of the current work. The user watches this list to follow your progress. ${TODO_GUIDANCE} ` +
+      `Keep a todo list of the steps of the current work. ${TODO_GUIDANCE} ` +
       'Send the whole list every time; it replaces the previous one. Do not use it for a single, simple step or for conversation. ' +
-      'Statuses: pending, in_progress, completed. Keep exactly one step in_progress while you work, mark a step completed as soon as it is done (not in batches), and add steps you discover. ' +
-      'Only mark a step completed when it is fully done; if something blocks it, keep it in_progress and add a step for the blocker.',
+      'Keep exactly one step in_progress while you work, and mark each completed as soon as it is done, not in batches; a blocked step stays in_progress with a step added for the blocker.',
     parameters: (Type) =>
       Type.Object({
         items: Type.Array(Type.Object({

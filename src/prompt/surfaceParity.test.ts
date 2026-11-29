@@ -39,7 +39,7 @@ test('a terminal session and a host session compile to the same prompt', () => {
   expect(text).toContain('## Role')
   expect(text).toContain('Working project: Site.')
   expect(text).toContain('Annotations: annotate_live_* tools')
-  expect(text).toContain('App tools and connected apps: Connected apps are available')
+  expect(text).toContain('App tools and connected apps: Connected apps work')
   expect(text).not.toContain('xagent-wiki')
 })
 

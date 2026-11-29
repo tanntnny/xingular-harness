@@ -39,7 +39,7 @@ describe('terminal browser read model', () => {
 
   it('lists plugin MCP recipes as inert rows and hides one once its namespaced recipe is saved', () => {
     const plugin: BrowserSnapshot['plugins'][number] = {
-      id: 'package:docs', title: 'Docs plugin', description: 'Remote docs tools.', version: '1.0.0', source: 'package', path: null,
+      id: 'package:docs', title: 'Docs plugin', description: 'Remote docs tools.', version: '1.0.0', source: 'package', ownership: 'third-party', path: null,
       runsCode: false, trust: 'none', code: null, install: null, extends: [], required: null, manage: 'files', settings: [], attachment: null, contributions: [],
       connectorTemplates: [{ id: 'docs', name: 'Docs MCP', description: 'Documentation search.', url: 'https://mcp.example.com/mcp', auth: 'none',
         oauthClient: null, oauthScopes: [], docsUrl: null, fields: [], setup: [], notice: 'Review before saving.' }]

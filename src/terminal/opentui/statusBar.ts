@@ -1,3 +1,5 @@
+import { visibleWidth } from '@earendil-works/pi-tui'
+
 import { displayProjectName, formatTokenCount, singleLine } from '../tui/status'
 
 export interface StatusBarState {
@@ -114,4 +116,76 @@ export function statusBarPieces(state: StatusBarState): StatusBarPiece[] {
 
 export function statusBarText(state: StatusBarState): string {
   return statusBarPieces(state).map(piece => piece.text).join('')
+}
+
+/** One row of the bar, with the pieces that fit in it. */
+export type StatusBarRow = readonly StatusBarPiece[]
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+interface Cell {
+  index: number
+  length: number
+  width: number
+  space: boolean
+}
+
+/** The text's graphemes with the cell count each takes, so a row breaks between whole characters. */
+function cellsOf(text: string): Cell[] {
+  return [...graphemes.segment(text)].map(item => ({
+    index: item.index,
+    length: item.segment.length,
+    width: visibleWidth(item.segment),
+    space: /\s/u.test(item.segment)
+  }))
+}
+
+/**
+ * Where the rows end in `text`: greedy, breaking after a space when the next word does not fit and
+ * inside a word only when that word is wider than a whole row. Each break takes one space with it,
+ * so a row never starts with the space it broke at.
+ */
+function rowRanges(text: string, columns: number): { start: number; end: number }[] {
+  const cells = cellsOf(text)
+  const ranges: { start: number; end: number }[] = []
+  let start = 0
+  let width = 0
+  let afterSpace = -1
+  for (const cell of cells) {
+    if (width > 0 && width + cell.width > columns) {
+      // A break after a space leaves that space on the row it closes; one at a space drops it.
+      const afterWord = afterSpace > start
+      const next = afterWord ? afterSpace : cell.space ? cell.index + cell.length : cell.index
+      ranges.push({ start, end: afterWord ? afterSpace : cell.index })
+      start = next
+      // A word broken mid-way starts its row at the current cell; count what that row already holds.
+      width = cells.reduce((total, other) => other.index >= start && other.index <= cell.index ? total + other.width : total, 0)
+    } else {
+      width += cell.width
+    }
+    if (cell.space) afterSpace = cell.index + cell.length
+  }
+  if (start < text.length) ranges.push({ start, end: text.length })
+  return ranges
+}
+
+/**
+ * The bar's rows at `width` columns. The row count depends only on the pieces and the width, never on
+ * what is drawn over them, so a hovered link's hint takes the first row and the bar keeps its height.
+ */
+export function statusBarRows(pieces: readonly StatusBarPiece[], width: number): StatusBarRow[] {
+  const text = pieces.map(piece => piece.text).join('')
+  const columns = Math.max(1, Math.floor(width) || 0)
+  const spans: { piece: StatusBarPiece; start: number; end: number }[] = []
+  let offset = 0
+  for (const piece of pieces) {
+    spans.push({ piece, start: offset, end: offset + piece.text.length })
+    offset += piece.text.length
+  }
+  const rows = rowRanges(text, columns).map(range => spans.flatMap(span => {
+    const start = Math.max(range.start, span.start)
+    const end = Math.min(range.end, span.end)
+    return end > start ? [{ ...span.piece, text: text.slice(start, end) }] : []
+  }))
+  return rows.length ? rows : [[]]
 }

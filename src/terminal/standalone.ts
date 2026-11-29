@@ -11,7 +11,7 @@ import { setLogSink } from '../core/bus'
 import { TERMINAL_PRODUCT_NAME } from '../core/env'
 import { interactiveProfileSecretStore, resolveInteractiveProfile, type InteractiveProfile, type InteractiveProfileOverrides, type SecretBackendDescriptor } from '../core/interactiveProfile'
 import { createHarness, type Harness, type HarnessOptions } from '../harness'
-import { DEFAULT_TUI_PRESET, isPresetId, parseSelectablePresetId, type PresetId } from '../presets/presets'
+import { DEFAULT_TUI_PRESET, isPresetId, parseSelectablePresetId, type PresetId, PRESETS } from '../presets/presets'
 import { seedVariant } from '../variant/seed'
 import * as variantStore from '../variant/store'
 import type { TerminalLaunch } from './terminals'
@@ -438,7 +438,7 @@ export async function runStandaloneTerminal(argv: string[], dependencies: Standa
         presetSelected = true
         variantScope = ensureStandaloneDefaults(harness, { ...paths, preset: next.preset, variant: undefined }, profile)
         variantVersion = null
-        process.stdout.write(`Switching this terminal to preset ${next.preset}.\n`)
+        process.stdout.write(`Switching this terminal to ${PRESETS[next.preset].label}.\n`)
       } else if (next.variantVersion) {
         process.stdout.write(`Switching this conversation to variant version ${next.variantVersion.slice(0, 8)}.\n`)
         variantVersion = next.variantVersion

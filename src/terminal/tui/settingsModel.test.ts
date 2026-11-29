@@ -7,6 +7,7 @@ function setup(confirmed = true) {
   const browser = { backend: 'isolated' as 'isolated' | 'brave', allowPrivate: false }
   const extension = { state: 'stopped' as 'stopped' | 'pairing' | 'waiting' | 'connected' | 'paused', paired: false, connected: false, paused: false }
   const workSlice = { maxCompactions: 4 }
+  const presence = { browser: true, desktop: true, terminal: true }
   const session = {
     autoCompactionEnabled: true,
     autoRetryEnabled: true,
@@ -27,6 +28,11 @@ function setup(confirmed = true) {
     if (method === 'terminal.browser.config') return { ...browser }
     if (method === 'terminal.browser.extension.status') return { ...extension }
     if (method === 'terminal.workSlice.settings.get') return { ...workSlice }
+    if (method === 'terminal.presence') return { config: { ...presence }, cue: null }
+    if (method === 'terminal.presence.configure') {
+      Object.assign(presence, params)
+      return { ...presence }
+    }
     if (method === 'terminal.workSlice.settings.update') {
       workSlice.maxCompactions = params?.maxCompactions as number
       return { ...workSlice }
@@ -61,7 +67,7 @@ function setup(confirmed = true) {
     refresh,
     control: control as unknown as SettingsModelHost['control']
   })
-  return { model, browser, workSlice, control, refresh, ui, input }
+  return { model, browser, workSlice, presence, control, refresh, ui, input }
 }
 
 describe('terminal settings model', () => {
@@ -155,5 +161,22 @@ describe('terminal settings model', () => {
     expect(control).not.toHaveBeenCalledWith('terminal.browser.configure', expect.anything())
     expect(browser.allowPrivate).toBe(false)
     expect(model.items()).toContainEqual(expect.objectContaining({ id: 'browser.allowPrivate', value: 'Off' }))
+  })
+
+  it('lists the agent effects and switches each one in the Harness', async () => {
+    const { model, presence, control, refresh } = setup()
+    await model.load()
+    const rows = model.items().filter(item => item.group === 'Agent effects')
+    expect(rows.map(item => [item.id, item.label, item.value])).toEqual([
+      ['presence.browser', 'Browser overlay', 'On'],
+      ['presence.desktop', 'Desktop cursor', 'On'],
+      ['presence.terminal', 'Terminal glow', 'On']
+    ])
+    expect(rows.every(item => item.tab === 'Appearance')).toBe(true)
+    await model.apply('presence.desktop')
+    expect(control).toHaveBeenCalledWith('terminal.presence.configure', { desktop: false })
+    expect(presence.desktop).toBe(false)
+    expect(model.items().find(item => item.id === 'presence.desktop')?.value).toBe('Off')
+    expect(refresh).toHaveBeenCalled()
   })
 })

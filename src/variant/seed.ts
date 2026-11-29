@@ -7,8 +7,9 @@ import { join } from 'node:path'
 
 import * as frontmatter from '../core/frontmatter'
 import * as attachments from '../plugins/attachments'
-import { isPresetId, PRESET_IDS, type PresetId } from '../presets/presets'
+import { isPresetId, type PresetId } from '../presets/presets'
 import { PRESET_PROMPTS } from '../presets/prompts'
+import { foundationVariant, isSpaceId, normalizeSpaceId, SPACE_IDS, type SpaceId } from '../spaces/foundation'
 import * as variants from './store'
 import { GUARDRAILS, MEMORY, PI_SURFACE, SYSTEM_PROMPT, TOOL_GUIDANCE, type Variant } from './surface'
 import { alwaysOnText, autotrigger, validate } from './variant'
@@ -125,7 +126,10 @@ export function seedVariant(root: string, input: SeedInput): Variant {
   const presetDefaults = presetId ? PRESET_SEED_DEFAULTS[presetId] : null
   const instructions = (input.instructions ?? '').trim() || presetDefaults?.instructions || ''
   const guardrails = [...(presetDefaults?.guardrails ? [presetDefaults.guardrails] : []), ...pieces.rules]
+  const space = normalizeSpaceId(input.agentId)
   const variant: Variant = {
+    // A space's agent starts from its Foundation's files, including its plugin choices.
+    ...(space && isSpaceId(input.agentId) ? foundationVariant(space) : {}),
     [SYSTEM_PROMPT]: instructions ? `${instructions}\n` : '',
     [GUARDRAILS]: guardrails.length ? `${guardrails.join('\n\n')}\n` : '',
     [MEMORY]: pieces.memory.length ? `${pieces.memory.join('\n\n')}\n` : '',
@@ -142,51 +146,68 @@ export function seedVariant(root: string, input: SeedInput): Variant {
   return variant
 }
 
-/** Seeds selectable preset scopes only when no version already exists. Legacy scopes are untouched. */
+/** Seeds each space's own scope when it has no version yet. A space's first version inherits its Foundation. */
 export function seedPresetVariants(root: string): void {
-  for (const preset of PRESET_IDS) {
-    if (!variants.head(root, preset)) {
-      variants.seed(root, preset, seedVariant(root, { agentId: preset }), `Initial ${preset} preset variant`)
-    }
+  for (const space of SPACE_IDS) {
+    if (!variants.head(root, space)) variants.seed(root, space, seedVariant(root, { agentId: space }), `Initial ${space} agent`)
   }
 }
 
 /**
- * Puts a preset's own c1, c2 and c4 back as a new version; every other component is kept. Nothing
- * is lost: `variants.restore` returns to the version it replaced.
+ * Makes a space's c1, c2 and c4 inherit the Foundation again, as a new version; every other
+ * component is kept. Nothing is lost: `variants.restore` returns to the version it replaced.
  */
-export function resetPresetVariant(root: string, preset: PresetId, note = `Reset ${preset} prompt to the preset default`): { fingerprint: string; changed: boolean } {
-  const defaults = PRESET_SEED_DEFAULTS[preset]
-  const current = variants.headVariant(root, preset)
+export function resetPresetVariant(root: string, preset: PresetId, note = `Reset ${preset} prompt to the Foundation`): { fingerprint: string; changed: boolean } {
+  const space = normalizeSpaceId(preset) ?? 'chat'
+  const current = variants.headVariant(root, space)
   if (!current) {
-    variants.seed(root, preset, seedVariant(root, { agentId: preset }), `Initial ${preset} preset variant`)
-    return { fingerprint: variants.head(root, preset)!.fingerprint, changed: true }
+    variants.seed(root, space, seedVariant(root, { agentId: space }), `Initial ${space} agent`)
+    return { fingerprint: variants.head(root, space)!.fingerprint, changed: true }
   }
-  const next: Variant = {
-    ...current.variant,
-    [SYSTEM_PROMPT]: `${defaults.instructions}\n`,
-    [GUARDRAILS]: `${defaults.guardrails}\n`,
-    [TOOL_GUIDANCE]: `${defaults.toolGuidance}\n`
-  }
-  autotrigger(PI_SURFACE, next)
-  validate(PI_SURFACE, next, { compileScripts: false })
-  if (variants.fingerprint(next) === current.fingerprint) return { fingerprint: current.fingerprint, changed: false }
-  const record = variants.commit(root, preset, next, { kind: 'edit', note, components: ['c1', 'c2', 'c4'] })
-  return { fingerprint: record.fingerprint, changed: true }
+  const defaults = foundationVariant(space)
+  const next: Variant = { ...current.variant, [SYSTEM_PROMPT]: defaults[SYSTEM_PROMPT]!, [GUARDRAILS]: defaults[GUARDRAILS]!, [TOOL_GUIDANCE]: defaults[TOOL_GUIDANCE]! }
+  const record = variants.commit(root, space, next, { kind: 'edit', note, components: ['c1', 'c2', 'c4'] })
+  return { fingerprint: record.fingerprint, changed: record.fingerprint !== current.fingerprint }
 }
 
-/** Whether a scope still holds only the version the harness first seeded for it. */
-export function isUntouchedSeed(root: string, scope: string): boolean {
-  const entries = variants.lineage(root, scope)
-  return entries.length === 1 && entries[0]!.source.kind === 'seed' && variants.head(root, scope)?.fingerprint === entries[0]!.fingerprint
+/** Text the Harness itself wrote into a space's scope: a seed, or an automatic preset refresh or reset. */
+function harnessWritten(source: variants.VersionSource, space: string): boolean {
+  if (source.kind === 'seed') return true
+  if (source.kind !== 'edit') return false
+  const note = source.note ?? ''
+  return note === `Updated the ${space} preset prompt` || note === `Reset ${space} prompt to the preset default`
 }
 
-/** Brings presets that were never edited up to the current preset prompts. Edited ones are left alone. */
-export function upgradeUntouchedPresets(root: string): PresetId[] {
-  const upgraded: PresetId[] = []
-  for (const preset of PRESET_IDS) {
-    if (!isUntouchedSeed(root, preset)) continue
-    if (resetPresetVariant(root, preset, `Updated the ${preset} preset prompt`).changed) upgraded.push(preset)
+/**
+ * Turns each space scope whose head is a full copy into an overlay, once (fv-06). A c1, c2 or c4
+ * still holding the newest text the Harness wrote becomes inherited, so it follows releases again;
+ * anything the person changed stays pinned, with that Harness text as its base. The migration is a
+ * version of its own (`migrate`), so restoring the version before it gives back the old fingerprint.
+ */
+export function migrateSpaceScopes(root: string): SpaceId[] {
+  const migrated: SpaceId[] = []
+  for (const space of SPACE_IDS) {
+    const current = variants.head(root, space)
+    if (!current || variants.versionRecord(root, space, current.fingerprint)?.format === 2) continue
+    const tree = variants.readVersion(root, space, current.fingerprint)
+    const history = variants.lineage(root, space)
+    if (history.some(({ source }) => source.kind === 'migrate')) continue
+    const written = history.find((entry) => harnessWritten(entry.source, space))
+    const harnessText = written ? variants.readVersion(root, space, written.fingerprint) : null
+    const defaults = foundationVariant(space)
+    const next: Variant = { ...tree }
+    const bases: Record<string, string> = {}
+    for (const rel of [SYSTEM_PROMPT, GUARDRAILS, TOOL_GUIDANCE]) {
+      const own = tree[rel] ?? ''
+      if (harnessText && own === (harnessText[rel] ?? '')) next[rel] = defaults[rel]!
+      else if (harnessText?.[rel] !== undefined && own !== defaults[rel]) bases[rel] = harnessText[rel]!
+    }
+    try {
+      variants.commit(root, space, next, { kind: 'migrate', from: current.fingerprint, note: `Moved the ${space} agent onto its Foundation` }, { bases, validate: { compileScripts: false } })
+      migrated.push(space)
+    } catch {
+      // A head that cannot become a valid overlay stays a full copy and keeps running as before.
+    }
   }
-  return upgraded
+  return migrated
 }

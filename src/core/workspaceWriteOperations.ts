@@ -5,6 +5,8 @@ import { constants as fsConstants, realpathSync, statSync } from 'node:fs'
 import { access, readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
+import { ownNodeEnv } from './ownNode'
+import { measureLineChanges, writeLineChanges, type LineChanges } from './toolLineChanges'
 import { isWithinWorkspace, resolveWritePath, verifyWorkspaceRoot } from './workspace'
 import { workspaceSandboxCommand } from './workspaceSandbox'
 
@@ -16,6 +18,8 @@ export interface WorkspaceWriteAuthorization {
   authorized: boolean
   expectedContentHash?: string
   signal?: AbortSignal
+  captureLineChanges?: boolean
+  lineChanges?: LineChanges
 }
 
 const writeAuthorization = new AsyncLocalStorage<WorkspaceWriteAuthorization>()
@@ -24,6 +28,9 @@ const atomicWriteScript = `
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
+const measureLineChanges = (${measureLineChanges.toString()})
+const maxDiffBytes = 1024 * 1024
+const sameVersion = (a, b) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
 const input = JSON.parse(fs.readFileSync(0, 'utf8'))
 const target = input.path
 const parent = path.dirname(target)
@@ -54,11 +61,38 @@ try {
   fs.fsyncSync(descriptor)
   fs.closeSync(descriptor)
   descriptor = undefined
+  let preimage
+  if (input.captureLineChanges && Buffer.byteLength(input.content, 'utf8') <= maxDiffBytes) {
+    let previous
+    try {
+      const entry = fs.lstatSync(target)
+      if (entry.isFile() && entry.size <= maxDiffBytes) {
+        previous = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0))
+        if (sameVersion(entry, fs.fstatSync(previous))) {
+          const bytes = Buffer.alloc(entry.size + 1)
+          const length = fs.readSync(previous, bytes, 0, bytes.length, 0)
+          if (length === entry.size && sameVersion(entry, fs.lstatSync(target))) {
+            preimage = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length))
+          }
+        }
+      }
+    } catch (error) {
+      if (!preserveMode && previous === undefined && error.code === 'ENOENT') preimage = ''
+    } finally {
+      if (previous !== undefined) { try { fs.closeSync(previous) } catch {} }
+    }
+  }
   fs.renameSync(temporary, target)
   try {
     const directory = fs.openSync(parent, 'r')
     try { fs.fsyncSync(directory) } finally { fs.closeSync(directory) }
   } catch {}
+  if (preimage !== undefined) {
+    try {
+      const counts = measureLineChanges(preimage, input.content)
+      if (counts) process.stdout.write(JSON.stringify(counts))
+    } catch {}
+  }
 } catch (error) {
   if (descriptor !== undefined) fs.closeSync(descriptor)
   try { fs.unlinkSync(temporary) } catch {}
@@ -70,6 +104,7 @@ export interface AtomicWriteLaunch {
   executable: string
   args: string[]
   env: NodeJS.ProcessEnv
+  marker?: string
 }
 
 /**
@@ -80,7 +115,7 @@ export interface AtomicWriteLaunch {
 export function atomicWriteLaunch(platform: NodeJS.Platform, root: string, additionalRoots: readonly string[]): AtomicWriteLaunch {
   if (platform === 'win32') {
     // Node needs SystemRoot to start on Windows; keep only what the helper requires.
-    const env: NodeJS.ProcessEnv = {}
+    const env: NodeJS.ProcessEnv = { ...ownNodeEnv() }
     for (const name of ['SystemRoot', 'windir', 'TEMP', 'TMP', 'USERPROFILE']) {
       if (process.env[name]) env[name] = process.env[name]
     }
@@ -91,7 +126,9 @@ export function atomicWriteLaunch(platform: NodeJS.Platform, root: string, addit
   return {
     executable: spec.executable,
     args: spec.args,
-    env: { PATH: '/usr/bin:/bin', ...(process.env.HOME ? { HOME: process.env.HOME } : {}) }
+    marker: spec.marker,
+    // Inside the App, process.execPath is the Electron binary: it must run as Node.
+    env: { PATH: '/usr/bin:/bin', ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...ownNodeEnv() }
   }
 }
 
@@ -148,6 +185,8 @@ async function runAtomicWrite(authorization: WorkspaceWriteAuthorization, path: 
       windowsHide: true
     })
     const output: Buffer[] = []
+    const receipt: Buffer[] = []
+    let receiptBytes = 0
     let outputBytes = 0
     let settled = false
     const timeout = setTimeout(() => {
@@ -179,11 +218,21 @@ async function runAtomicWrite(authorization: WorkspaceWriteAuthorization, path: 
       abort()
       return
     }
-    child.stdout?.on('data', capture)
+    child.stdout?.on('data', (chunk: Buffer) => {
+      receiptBytes += chunk.length
+      if (receiptBytes <= 256) receipt.push(chunk)
+    })
     child.stderr?.on('data', capture)
     child.once('error', (error) => finish(error))
     child.once('close', (code) => {
       if (code === 0) {
+        if (authorization.captureLineChanges && receiptBytes > 0 && receiptBytes <= 256) {
+          const text = Buffer.concat(receipt).toString('utf8')
+          const prefix = launch.marker ? `${launch.marker}\n` : ''
+          if (text.startsWith(prefix) && text.length > prefix.length) {
+            try { authorization.lineChanges = JSON.parse(text.slice(prefix.length)) as LineChanges } catch { /* Optional receipt. */ }
+          }
+        }
         finish()
         return
       }
@@ -194,6 +243,7 @@ async function runAtomicWrite(authorization: WorkspaceWriteAuthorization, path: 
     child.stdin?.end(JSON.stringify({
       path: canonicalPath,
       content,
+      captureLineChanges: authorization.captureLineChanges,
       ...(authorization.expectedContentHash ? { expectedContentHash: authorization.expectedContentHash } : {})
     }))
   })
@@ -224,7 +274,7 @@ export const workspaceEditOperations = {
 }
 
 /** Binds one policy-approved path and abort signal to Pi's native write/edit operation. */
-export function withWorkspaceWriteAuthorization<T>(tool: T, authorizations: Map<string, WorkspaceWriteAuthorization>): T {
+export function withWorkspaceWriteAuthorization<T>(tool: T, authorizations: Map<string, WorkspaceWriteAuthorization>, captureLineChanges = false): T {
   const native = tool as unknown as { execute: (...args: unknown[]) => unknown }
   const execute = native.execute.bind(tool)
   return {
@@ -236,7 +286,14 @@ export function withWorkspaceWriteAuthorization<T>(tool: T, authorizations: Map<
       if (!authorization?.authorized) throw new Error('The file write has no current workspace authorization.')
       const signal = args[2]
       if (signal && typeof signal === 'object' && 'aborted' in signal) authorization.signal = signal as AbortSignal
-      return writeAuthorization.run(authorization, () => execute(...args))
+      if (!captureLineChanges) return writeAuthorization.run(authorization, () => execute(...args))
+      authorization.captureLineChanges = true
+      return writeAuthorization.run(authorization, async () => {
+        const result = await execute(...args)
+        return authorization.lineChanges && result && typeof result === 'object'
+          ? { ...result, [writeLineChanges]: authorization.lineChanges }
+          : result
+      })
     }
   } as T
 }
@@ -272,7 +329,7 @@ export function createWorkspaceFileTools<W, E>(pi: FileToolFactories<W, E>, cwd:
   const writeOptions = { operations: workspaceWriteOperations }
   const editOptions = { operations: workspaceEditOperations }
   return {
-    write: withWorkspaceWriteAuthorization(withPromptMetadata(pi.createWriteTool(cwd, writeOptions), pi.createWriteToolDefinition(cwd, writeOptions)), authorizations),
+    write: withWorkspaceWriteAuthorization(withPromptMetadata(pi.createWriteTool(cwd, writeOptions), pi.createWriteToolDefinition(cwd, writeOptions)), authorizations, true),
     edit: withWorkspaceWriteAuthorization(withPromptMetadata(pi.createEditTool(cwd, editOptions), pi.createEditToolDefinition(cwd, editOptions)), authorizations)
   }
 }

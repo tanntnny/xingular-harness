@@ -1,6 +1,6 @@
 import type { HubOverview } from '../hub/schema'
 import type { Connection } from '../mcp/types'
-import type { Plugin } from '../plugins/types'
+import type { Plugin, PluginOwnership } from '../plugins/types'
 
 export const BROWSER_SECTIONS = ['overview', 'foundation', 'variant', 'prompt', 'plugins', 'skills', 'connections', 'tools'] as const
 export type BrowserSection = typeof BROWSER_SECTIONS[number]
@@ -21,6 +21,8 @@ export interface BrowserItem {
   pluginId?: string
   contributionId?: string
   componentId?: string
+  /** The owner of the plugin a contribution comes from; library items are the person's own. */
+  ownership?: PluginOwnership
   connectionId?: string
   skillName?: string
   available?: boolean

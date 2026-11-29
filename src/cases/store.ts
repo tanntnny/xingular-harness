@@ -11,7 +11,7 @@ import { listProjects } from '../core/projects'
 import { looksSecret } from '../core/secrets'
 import { isActiveStatus, type RunRecord } from '../sessions/contracts'
 import { readAllRuns } from '../sessions/runIndex'
-import { CASE_LIST_MAX, CASE_NOTE_MAX, CASE_READ_PAGE, CASE_TRANSCRIPT_MAX, caseRecordSchema, type CaseRead, type CaseRecord, type CaseSaveInput, type CaseSaveResult, type CaseSummary } from './contracts'
+import { CASE_LIST_MAX, CASE_NOTE_MAX, CASE_READ_PAGE, CASE_TRANSCRIPT_MAX, caseRecordSchema, caseChecksSchema, caseRevisionSchema, type CaseRevision, type CaseRead, type CaseRecord, type CaseSaveInput, type CaseSaveResult, type CaseSummary } from './contracts'
 import { buildCaseDigest } from './digest'
 import { indexCase, listCases, removeCaseIndex, upsertCase } from './index'
 
@@ -179,8 +179,46 @@ export function save(root: string, input: CaseSaveInput, options: { now?: string
   mkdirSync(caseDir(root, id), { recursive: true })
   atomicWrite(transcriptPath(root, id), digest.transcript)
   writeJson(join(caseDir(root, id), 'case.json'), record)
+  const source = input.runId ? resolved.settled.find(run => run.id === input.runId) : latest
+  const request = digest.runs.find(run => run.id === source?.id)?.request.trim()
+  if (source && request && !looksSecret(request)) {
+    const dir = join(caseDir(root, id), 'revisions')
+    mkdirSync(dir, { recursive: true })
+    writeJson(join(dir, '1.json'), { caseId: id, version: 1, createdAt, checks: [],
+      replay: { runId: source.id, request, snapshot: source.workspaceSnapshot ?? null, attachmentCount: source.attachmentCount } } satisfies CaseRevision)
+  }
   indexCase(root, record)
   return { case: record, runningExcluded: resolved.runningExcluded }
+}
+
+/** Replay data is kept outside the transcript and is only read by the experiment surfaces. */
+export function revision(root: string, id: string, version?: number): CaseRevision {
+  const record = findCase(root, id)
+  const dir = join(caseDir(root, record.id), 'revisions')
+  const latest = readJson<{ version: number }>(join(dir, 'head.json'))?.version ?? 1
+  const chosen = version ?? latest
+  if (!Number.isSafeInteger(chosen) || chosen < 1 || chosen > latest) throw notFound('Case revision')
+  const value = readJson<unknown>(join(dir, `${chosen}.json`))
+  if (value) return caseRevisionSchema.parse(value)
+  if (chosen === 1) return { caseId: record.id, version: 1, createdAt: record.createdAt, checks: [], replay: null }
+  throw notFound('Case revision')
+}
+
+export function saveChecks(root: string, id: string, expected: number, input: unknown): CaseRevision {
+  const parsed = caseChecksSchema.safeParse(input)
+  if (!parsed.success) throw invalid('Give up to 30 named command, file or rubric checks with non-empty fields.')
+  for (const check of parsed.data) {
+    if (check.kind === 'file' && (check.path.startsWith('/') || check.path.includes('\\') || check.path.split('/').includes('..'))) throw invalid('A file check needs a path inside the trial workspace.')
+  }
+  const current = revision(root, id)
+  if (current.version !== expected) throw invalid('The case checks changed. Read the current version before saving.')
+  if (JSON.stringify(current.checks) === JSON.stringify(parsed.data)) return current
+  const next: CaseRevision = { ...current, version: current.version + 1, createdAt: now(), checks: parsed.data }
+  const dir = join(caseDir(root, next.caseId), 'revisions')
+  mkdirSync(dir, { recursive: true })
+  writeJson(join(dir, `${next.version}.json`), next)
+  writeJson(join(dir, 'head.json'), { version: next.version })
+  return next
 }
 
 function summaryOf(record: CaseRecord): CaseSummary {

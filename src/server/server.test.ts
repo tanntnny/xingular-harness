@@ -61,12 +61,13 @@ const idle = (): PiSessionLike => ({ sessionId: 'native-1', subscribe: () => () 
 describe('the harness served to a host', () => {
   it('forwards person-owned shell operations over host calls', async () => {
     const calls: unknown[] = []
-    const { transport, request } = host({
+    const { transport, request, notices } = host({
       'personalShell.create': params => { calls.push(params); return { id: 'shell' } },
       'personalShell.attach': params => { calls.push(params); return { id: 'shell', data: 'eA==', cursor: '1', truncated: false, exited: false, exitCode: null } },
       'personalShell.write': params => { calls.push(params) },
       'personalShell.resize': params => { calls.push(params) },
-      'personalShell.close': params => { calls.push(params) }
+      'personalShell.close': params => { calls.push(params) },
+      'personalShell.list': () => [{ id: 'shell', owner: 'thread:a', cwd: '/tmp', startedAt: '2026-11-24T10:00:00.000Z', exited: false, exitCode: null, foreground: 'zsh', shell: 'zsh' }]
     })
     const peer = new RpcPeer(transport)
     const harness = createHarness({ stateDir: mkdtempSync(join(tmpdir(), 'hs-')), secrets: memorySecretStore(), personalShell: remotePersonalShell(peer) })
@@ -79,6 +80,9 @@ describe('the harness served to a host', () => {
     await request('personalShell.resize', { id: 'shell', cols: 100, rows: 30 })
     await request('personalShell.close', { id: 'shell' })
     expect(calls).toEqual([{ cwd: '/tmp', cols: 80, rows: 24 }, { id: 'shell', cursor: '0' }, { id: 'shell', data: 'x' }, { id: 'shell', cols: 100, rows: 30 }, { id: 'shell' }])
+    expect(await request('personalShell.list')).toEqual([{ id: 'shell', owner: 'thread:a', cwd: '/tmp', startedAt: '2026-11-24T10:00:00.000Z', exited: false, exitCode: null, foreground: 'zsh', shell: 'zsh' }])
+    await request('personalShell.reportChanged')
+    expect(notices.filter(notice => notice.type === 'personalShell.changed')).toHaveLength(3)
   })
 
   it('starts native subagents over RPC using the live parent launch', async () => {
@@ -95,6 +99,11 @@ describe('the harness served to a host', () => {
     expect(await request('subagents.wait', { parentRunId: 'rpc-parent', runIds: [child.runId] })).toMatchObject([{ runId: child.runId, status: 'completed' }])
     const { loadRun } = await import('../sessions/runStore')
     expect(loadRun(harness.env.root, child.runId)).toMatchObject({ parentRunId: 'rpc-parent', relation: 'subagent', agentId: 'caller', status: 'completed' })
+    expect(await request('subagents.activity', { parentRunId: 'rpc-parent' })).toMatchObject({
+      subagents: [{ id: child.runId, parentRunId: 'rpc-parent', relation: 'subagent', title: 'Review', status: 'completed', activity: 'Completed' }]
+    })
+    expect(await request('subagents.activity', { parentRunId: child.runId })).toEqual({ subagents: [] })
+    await expect(request('subagents.activity', {})).rejects.toThrow(/parentRunId/)
     await request('runs.interrupt', { runId: 'rpc-parent' })
   })
 
@@ -144,7 +153,7 @@ describe('the harness served to a host', () => {
 
     const status = await request('harness.status')
     expect(status).toMatchObject({ dataRoot: harness.env.root, productName: 'Xingular Agent', activeRuns: [] })
-    expect(await request<string[]>('harness.methods')).toEqual(expect.arrayContaining(['accounts.list', 'accounts.selection', 'accounts.select', 'sessions.run', 'sessions.spawnSubagent', 'subagents.spawn', 'subagents.wait', 'subagents.results', 'agents.list', 'agents.get', 'agents.create', 'agents.remove', 'wiki.list', 'wiki.write', 'terminal.prepare', 'variants.seed', 'variants.save', 'refine.start', 'refine.adopt', 'library.list', 'library.recover', 'connections.list', 'harness.shutdown']))
+    expect(await request<string[]>('harness.methods')).toEqual(expect.arrayContaining(['accounts.list', 'accounts.selection', 'accounts.select', 'sessions.run', 'sessions.spawnSubagent', 'subagents.spawn', 'subagents.wait', 'subagents.results', 'subagents.activity', 'agents.list', 'agents.get', 'agents.create', 'agents.remove', 'wiki.list', 'wiki.write', 'terminal.prepare', 'variants.seed', 'variants.save', 'refine.start', 'refine.adopt', 'library.list', 'library.recover', 'connections.list', 'harness.shutdown']))
 
     await expect(request('sessions.spawnSubagent', { parentRunId: 'missing', brief: 'Review' })).rejects.toMatchObject({ code: 'run_not_active' })
 
@@ -249,7 +258,7 @@ describe('variants over the wire', () => {
     await expect(request('variants.createComponent', { kind: '../outside', name: 'bad' })).rejects.toMatchObject({ code: 'invalid_request' })
     const library = await request<any[]>('variants.components')
     expect(library.map((item) => item.id)).toEqual(['prompts/release-checklist', 'rules/plain', 'skills/review'])
-    expect(await request('variants.readComponent', { id: 'skills/review' })).toEqual({ content: expect.stringContaining('Read the diff first.') })
+    expect(await request('variants.readComponent', { id: 'skills/review' })).toEqual({ content: expect.stringContaining('Read the diff first.'), hash: expect.stringMatching(/^[a-f0-9]{64}$/), files: ['SKILL.md'] })
     await expect(request('variants.readComponent', { id: '../outside' })).rejects.toMatchObject({ code: 'not_found' })
     await expect(request('variants.importComponents', { kind: '../outside', items: [{ name: 'x', files: [{ path: 'CONTENT.md', content: 'x', encoding: 'utf8' }] }] })).rejects.toMatchObject({ code: 'invalid_request' })
     const added = await request('variants.addComponent', { scope: 'a1', id: 'skills/review' })

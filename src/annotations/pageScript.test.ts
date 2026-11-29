@@ -23,6 +23,16 @@ afterAll(async () => { await browser?.close() }, 30_000)
 
 const run = async <T>(operation: Parameters<typeof pageCall>[0]): Promise<T> => pageReply<T>(await page.evaluate(pageCall(operation)))
 
+describe('the annotator status indicator', () => {
+  it('carries the app orbital working animation instead of coloured status dots', () => {
+    expect(PAGE_SCRIPT).toContain('@keyframes xann-orbit-spin')
+    expect(PAGE_SCRIPT).toContain('@keyframes xann-orbit-bob')
+    expect(PAGE_SCRIPT).not.toContain("'.dot{")
+    expect(PAGE_SCRIPT).not.toContain('#f0b04b')
+    expect(PAGE_SCRIPT).not.toContain('#3ecf8e')
+  })
+})
+
 describe('the inspector popover', () => {
   it('offers two buttons, Annotate and Annotate & send', () => {
     expect(PAGE_SCRIPT).toContain('data-action="save">Annotate</button>')
@@ -371,6 +381,57 @@ describe('the page helper in a real page', () => {
     await run({ operation: 'cancel', captureId: 'bar1' })
   }, 60_000)
 
+  it('animates four orbiting blue dots while the agent works, and shows nothing otherwise', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main><h1>Title</h1></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    await run({
+      operation: 'begin',
+      kind: 'inspect',
+      captureId: 'orbit1',
+      pickActive: true,
+      sync: { queued: [], review: { status: 'review', view: 'after', canToggle: true, changedFiles: 1, noteCount: 1 } }
+    })
+    const read = async () => page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const indicator = root.querySelector('.bar .state')
+      const tracks = [...indicator.querySelectorAll('.orbit')]
+      const dots = [...indicator.querySelectorAll('.orbit i')]
+      const computed = (node: any) => (globalThis as any).getComputedStyle(node)
+      return {
+        display: computed(indicator).display,
+        statusDots: root.querySelectorAll('.bar .dot').length,
+        tracks: tracks.length,
+        dots: dots.length,
+        animation: [...tracks, ...dots].map(node => computed(node).animationName).join(' '),
+        fill: dots.length ? computed(dots[0]).backgroundImage : ''
+      }
+    })
+    // Waiting on a review is readable from the review group alone: no coloured dot.
+    const waiting = await read()
+    expect(waiting.display).toBe('none')
+    expect(waiting.statusDots).toBe(0)
+
+    await run({ operation: 'sync', sync: { queued: [], review: null, agentBusy: true } })
+    const working = await read()
+    // Flex item: the indicator takes a full block slot beside the groups.
+    expect(working.display).toBe('block')
+    expect(working.tracks).toBe(4)
+    expect(working.dots).toBe(4)
+    expect(working.animation).toContain('xann-orbit-spin')
+    expect(working.animation).toContain('xann-orbit-bob')
+    expect(working.fill).toContain('98, 152, 255')
+
+    // Reduced motion keeps the resting ring of dots without sweeping them.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    expect((await read()).animation).not.toContain('xann-orbit-spin')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await run({ operation: 'cancel', captureId: 'orbit1' })
+  }, 60_000)
+
   it('draws a frosted tray with icon controls, and glides one outline rectangle between components', async (context) => {
     if (!browser) context.skip()
     await page.setContent('<main style="font:16px system-ui"><h1 style="margin:40px">Title</h1><button id="go" style="margin:40px;padding:10px 16px">Navigate</button><p id="tail" style="margin:40px">Tail paragraph</p></main>')
@@ -449,7 +510,7 @@ describe('the page helper in a real page', () => {
     const before = await box()
     expect(before.count).toBe(1)
     expect(before.opacity).toBe('1')
-    expect(before.transition).toContain('0.14s')
+    expect(before.transition).toContain('0.18s')
     // Border only: the outline never tints what is under it.
     expect(before.backgroundImage).toBe('none')
     expect(before.background).toBe('rgba(0, 0, 0, 0)')
@@ -468,6 +529,200 @@ describe('the page helper in a real page', () => {
     expect((await box()).transition).toBe('0s')
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await run({ operation: 'cancel', captureId: 'look1' })
+  }, 60_000)
+
+  it('lights up the components of the working batch with a moving scan, and holds still under reduced motion', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main style="font:16px system-ui"><button id="save" style="margin:40px;padding:10px 16px">Save</button><button id="cancel" style="margin:40px;padding:10px 16px">Cancel</button></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    const notes = [
+      { id: 'n1', body: 'Make it primary', label: 'button "Save"', url: 'about:blank', target: { kind: 'element', tag: 'button', role: 'button', name: 'Save', text: 'Save', context: '', selector: '#save' } },
+      { id: 'n2', body: 'Make it secondary', label: 'button "Cancel"', url: 'about:blank', target: { kind: 'element', tag: 'button', role: 'button', name: 'Cancel', text: 'Cancel', context: '', selector: '#cancel' } }
+    ]
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'live1', pickActive: false, sync: { queued: [], active: notes, agentBusy: true } })
+    const read = async () => page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const boxes = [...root.querySelectorAll('.live-box')]
+      const scan = boxes[0]?.querySelector('.scan')
+      const computed = (node: any) => (globalThis as any).getComputedStyle(node)
+      return {
+        layerOn: root.querySelector('.live').classList.contains('on'),
+        boxes: boxes.length,
+        width: boxes[0] ? Math.round(parseFloat(boxes[0].style.width)) : 0,
+        scanAnimation: scan ? computed(scan).animationName : '',
+        scanDisplay: scan ? computed(scan).display : 'none'
+      }
+    })
+    await page.waitForTimeout(80)
+    const working = await read()
+    expect(working.layerOn).toBe(true)
+    expect(working.boxes).toBe(2)
+    expect(working.width).toBeGreaterThan(40)
+    expect(working.scanAnimation).toContain('xann-live-scan')
+
+    // The batch handed back for review no longer counts as working.
+    await run({ operation: 'sync', sync: { queued: [], active: null, agentBusy: false } })
+    await page.waitForTimeout(250)
+    const idle = await read()
+    expect(idle.boxes).toBe(0)
+    expect(idle.layerOn).toBe(false)
+
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await run({ operation: 'sync', sync: { queued: [], active: notes, agentBusy: true } })
+    await page.waitForTimeout(80)
+    const reduced = await read()
+    expect(reduced.boxes).toBe(2)
+    expect(reduced.scanDisplay).toBe('none')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await run({ operation: 'cancel', captureId: 'live1' })
+  }, 60_000)
+
+  it('keeps pins and drawer rows across polls so their entrance never replays', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main style="font:16px system-ui"><button id="go" style="margin:40px;padding:10px 16px">Go</button></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    const note = { id: 'n1', body: 'Make it primary', label: 'button "Go"', url: 'about:blank', target: { kind: 'element', tag: 'button', role: 'button', name: 'Go', text: 'Go', context: '', selector: '#go' } }
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'keep1', pickActive: true, sync: { queued: [note], review: null } })
+    await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      root.querySelector('[data-bar-action="toggle-queue"]').click()
+    })
+    await page.waitForTimeout(80)
+    const marked = await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const pin = root.querySelector('.pin')
+      const row = root.querySelector('.drawer-item')
+      pin.__keepPin = 'yes'
+      row.__keepRow = 'yes'
+      return { pin: Boolean(pin), row: Boolean(row) }
+    })
+    expect(marked).toEqual({ pin: true, row: true })
+    await run({ operation: 'sync', sync: { queued: [{ ...note }], review: null } })
+    await page.waitForTimeout(120)
+    const kept = await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      return {
+        pin: root.querySelector('.pin').__keepPin,
+        row: root.querySelector('.drawer-item').__keepRow,
+        pins: root.querySelectorAll('.pin').length,
+        rows: root.querySelectorAll('.drawer-item').length
+      }
+    })
+    expect(kept).toEqual({ pin: 'yes', row: 'yes', pins: 1, rows: 1 })
+    await run({ operation: 'cancel', captureId: 'keep1' })
+  }, 60_000)
+
+  it('morphs the tray to the width of its new controls and clears the inline width', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main style="font:16px system-ui"><p style="margin:40px">Body</p></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'tray1', pickActive: true, sync: { queued: [], review: null } })
+    const read = async () => page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const bar = root.querySelector('.bar')
+      return {
+        inline: bar.style.width,
+        panel: bar.classList.contains('panel'),
+        width: Math.round(bar.getBoundingClientRect().width),
+        steer: root.querySelector('.steer-group').style.display,
+        review: root.querySelector('.review-group').style.display
+      }
+    })
+    const before = await read()
+    await run({ operation: 'sync', sync: { queued: [], review: { status: 'review', view: 'after', canToggle: true, changedFiles: 1, noteCount: 1 } } })
+    const during = await read()
+    expect(during.inline).not.toBe('')
+    expect(during.panel).toBe(true)
+    expect(during.review).toBe('flex')
+    expect(during.steer).toBe('none')
+    await page.waitForTimeout(400)
+    const settled = await read()
+    expect(settled.inline).toBe('')
+    expect(settled.panel).toBe(false)
+    expect(settled.width).toBeGreaterThan(0)
+    expect(settled.width).not.toBe(before.width)
+
+    // Reduced motion: a toolbar mounted with the preference on swaps groups without a measured width.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await run({ operation: 'cancel', captureId: 'tray1' })
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'tray2', pickActive: true, sync: { queued: [], review: null } })
+    await run({ operation: 'sync', sync: { queued: [], review: { status: 'review', view: 'after', canToggle: true, changedFiles: 1, noteCount: 1 } } })
+    const reduced = await read()
+    expect(reduced.inline).toBe('')
+    expect(reduced.panel).toBe(false)
+    expect(reduced.review).toBe('flex')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await run({ operation: 'cancel', captureId: 'tray2' })
+  }, 60_000)
+
+  it('answers Send at once with the working orbit, one sweep and the queued pins leaving', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main style="font:16px system-ui"><button id="go" style="margin:40px;padding:10px 16px">Go</button></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    const note = { id: 'n1', body: 'Make it primary', label: 'button "Go"', url: 'about:blank', target: { kind: 'element', tag: 'button', role: 'button', name: 'Go', text: 'Go', context: '', selector: '#go' } }
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'send1', pickActive: true, sync: { queued: [note], review: null } })
+    await page.waitForTimeout(80)
+    await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      root.querySelector('[data-bar-action="send-batch"]').click()
+    })
+    const sent = await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const sweep = root.querySelector('.bar .sweep')
+      return {
+        state: root.querySelector('.state').className,
+        sweep: sweep.className,
+        sweepAnimation: (globalThis as any).getComputedStyle(sweep).animationName,
+        flyers: root.querySelectorAll('.flyer').length
+      }
+    })
+    expect(sent.state).toBe('state working')
+    expect(sent.sweep).toContain('go')
+    expect(sent.sweepAnimation).toContain('xann-sweep')
+    expect(sent.flyers).toBeGreaterThan(0)
+    const next = await run<{ command: unknown }>({ operation: 'next', captureId: 'send1' })
+    expect(next.command).toMatchObject({ kind: 'sendBatch' })
+    await run({ operation: 'cancel', captureId: 'send1' })
+  }, 60_000)
+
+  it('plays the toolbar out before hiding it', async (context) => {
+    if (!browser) context.skip()
+    await page.setContent('<main style="font:16px system-ui"><p style="margin:40px">Body</p></main>')
+    await page.evaluate(() => {
+      const native = ((globalThis as any).nativeAttachShadow ??= (globalThis as any).Element.prototype.attachShadow)
+      ;(globalThis as any).Element.prototype.attachShadow = function (init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
+    })
+    await run({ operation: 'begin', kind: 'inspect', captureId: 'exit1', pickActive: true })
+    await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      root.querySelector('[data-bar-action="close"]').click()
+    })
+    const closing = await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const bar = root.querySelector('.bar')
+      return { display: bar.style.display, out: bar.classList.contains('out') }
+    })
+    expect(closing).toEqual({ display: '', out: true })
+    await page.waitForTimeout(240)
+    const closed = await page.evaluate(() => {
+      const root = (globalThis as any).document.querySelector('[data-harness-annotation-overlay]').shadowRoot
+      const bar = root.querySelector('.bar')
+      return { display: bar.style.display, out: bar.classList.contains('out') }
+    })
+    expect(closed).toEqual({ display: 'none', out: false })
+    await run({ operation: 'cancel', captureId: 'exit1' })
   }, 60_000)
 })
 

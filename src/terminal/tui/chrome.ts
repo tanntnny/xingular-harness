@@ -1,5 +1,5 @@
-// Shared chrome for terminal surfaces. Every surface uses one vocabulary: an accent rule on top,
-// a header (the title, then its tabs), a blank row, the body, and a dim italic hint at the foot.
+// Shared chrome for terminal surfaces: a header, a blank row, the body, and a dim italic hint.
+// Pages and blocks start with an accent rule; centered dialogs use vertical padding instead.
 // A surface is a page (full screen or a centred dialog) or a block that docks above the composer.
 // Only the search field draws a box.
 import type { Theme } from '@earendil-works/pi-coding-agent'
@@ -19,9 +19,9 @@ export function chromeRows(headerRows: number): number {
 /** The chrome of a surface whose header is one row, which is what most of them have. */
 export const CHROME_ROWS = chromeRows(1)
 
-/** A centred dialog draws the same chrome as a page: the accent rule, header, one blank row and the hint. */
+/** A centred dialog adds top and bottom padding, two gaps, and a hint around its header and body. */
 export function centerDialogChromeRows(headerRows: number): number {
-  return chromeRows(headerRows)
+  return Math.max(1, Math.trunc(headerRows)) + 5
 }
 export const CENTER_DIALOG_CHROME_ROWS = centerDialogChromeRows(1)
 
@@ -238,13 +238,14 @@ export function centerDialogFrame({ header, body, footer, width, rows, theme }: 
   const room = Math.max(0, rows - centerDialogChromeRows(header.rows))
   const hint = theme.style(truncateToWidth(safeText(footer), Math.max(0, width - pad * 2), ''), { fg: 'muted', italic: true })
   const shown = body.slice(0, room).map(inset)
-  // The same vocabulary as a page and as tall as its content: no vertical padding (ADR-0101).
   return [
-    accentRule(width, theme),
+    '',
     ...header.lines.map(inset),
     '',
     ...shown,
-    inset(hint)
+    '',
+    inset(hint),
+    ''
   ].slice(0, rows)
 }
 

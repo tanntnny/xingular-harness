@@ -3,7 +3,7 @@
 // itself streams as run events.
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 
 import type { Accounts } from '../accounts/accounts'
 import { log } from '../core/bus'
@@ -22,7 +22,11 @@ import { sessionLaunch, type Launch } from '../prompt/compile'
 import * as attachments from '../plugins/attachments'
 import { FIRST_PARTY_PLUGINS, firstPartyExtensions, type InlineExtension } from '../plugins/firstParty'
 import { imagePruning } from '../world/images'
-import { materialise, type VariantChoice, type Materialised } from '../variant/materialise'
+import { materialiseResolved, resolve as resolveVariant, type VariantChoice, type Materialised, type Resolved } from '../variant/materialise'
+import { recordTurnEnd } from '../changes/turn'
+import { recordPlanOutcome } from './planOutcome'
+import { PlanReads, excludePlanningFolder, forbiddenPlanningRoots, planWriteRefusal, planningFileOf } from './planningFolder'
+import { parseReviewComments, withReviewComments } from '../changes/reviewComments'
 import { snapshotWorkingTree } from '../worktrees/snapshot'
 import type { VariantTrust } from '../variant/trust'
 import { ASK_USER } from '../tools/askUser'
@@ -30,6 +34,7 @@ import { REQUEST_CAPABILITY, type CapabilityRequestPort } from '../tools/request
 import type { CapabilityRequests } from '../plugins/capabilityRequests'
 import { defaultSkillPaths } from '../tools/defaultSkills'
 import { TODO_WRITE } from '../tools/todo'
+import { NEXT_STEPS } from '../tools/nextSteps'
 import { checkpointOf } from './checkpoint'
 import { launchSwitchOff, sessionCheckModel } from './completionCheck'
 import { GOAL_CUSTOM_TYPE, GOAL_TOOLS, GoalController, GoalError, continuationPrompt, goalTools, provenanceText, type GoalLimits, type GoalState } from './goal'
@@ -38,11 +43,13 @@ import { SESSION_NAME, deriveSessionName, sessionNameTool } from '../tools/sessi
 import { DEFAULT_TOOL_NAMES } from '../tools/definitions'
 import { GET_CAPABILITIES, getCapabilitiesTool } from '../tools/getCapabilities'
 import { presetTools } from '../presets/tools'
+import { normalizeSpaceId } from '../spaces/foundation'
+import { choicesOf, type AgentChoices } from '../spaces/choices'
 import { ARTIFACT_TOOL_NAMES } from '../artifacts/tools'
 import type { ArtifactStore } from '../artifacts/store'
 import type { ToolProvider, ToolSession, ToolSpec } from '../tools/types'
 import type { DispatchEnv } from '../tools/dispatch'
-import { isActiveStatus, stopCodeOf, type RunRecord } from './contracts'
+import { isActiveStatus, stopCodeOf, type ReviewComment, type RunRecord } from './contracts'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS, subagentDepth, subagentHistory, subagentNesting, type SubagentInput, type SubagentOptions } from './subagents'
 import type { Subagents } from './subagentService'
 import { MONITOR, MONITOR_TOOLS, Monitors, type MonitorHost } from '../monitor/monitors'
@@ -51,6 +58,7 @@ import { selectHistory } from './history'
 import { runLineageJoin } from './lineageJoin'
 import { latestSessionName, type SessionState } from './sessionState'
 import { compactionCheckpoint, COMPACTION_CHECKPOINT_EXTENSION } from './compactionCheckpoint'
+import { todoReminder, TODO_REMINDER_EXTENSION } from './todoReminder'
 import { createSliceState, parseWorkSlice, sliceOf, workSliceGuard, WorkSliceError, WORK_SLICE_EXTENSION, type SlicePolicy, type WorkSliceInput } from './workSlice'
 import type { ToolPolicy } from './policy'
 import type { ActiveRun, RunRegistry } from './registry'
@@ -58,7 +66,7 @@ import { piSessionFactory, runTurn, summarize, type Effort, type PiSessionLike, 
 import { loadRun, readEvents, runDir, saveRun, updateRun } from './runStore'
 import { livePin, LiveSessions, followUpContext, type LiveSessionStatus } from './live'
 import { combineWorkspaceScope, inspectRunWorkspaceWrite } from './workspaceBoundary'
-import { PLAN_INSTRUCTIONS, PLAN_RESEARCH_SUBAGENT_INSTRUCTIONS, planModeTools, planRefusal, planSection } from './planMode'
+import { PLAN_INSTRUCTIONS, PLAN_RESEARCH_SUBAGENT_INSTRUCTIONS, PLAN_WRITE_TOOLS, planModeTools, planRefusal, planSection } from './planMode'
 import { CONTINUATION_SECTION_ID, continuationOf, continuationSection, type Continuation } from './continuation'
 import { deliveredSnapshot } from '../prompt/compile'
 import { profileSection } from '../agents/profiles'
@@ -69,6 +77,8 @@ export type RunFields = Pick<RunRecord, 'id' | 'sessionId'> & Partial<Pick<RunRe
 
 export interface SessionRunInput {
   run: RunFields
+  /** Lines the person commented on in Changes; rendered into `text` and kept on the run record. */
+  reviewComments?: ReviewComment[]
   /** The account this session is pinned to. A new session may name a pool, or neither for the default. */
   accountId?: string | null
   poolId?: string | null
@@ -111,6 +121,7 @@ export interface SessionRunInput {
    * The harness sets it; children of the run resolve their profiles from the same list.
    */
   packageProfiles?: string[]
+  subagentProfileAllow?: readonly string[] | null
   /** What the application adds to the prompt, and which tools it describes. */
   launch?: Launch
   /** The tools switched on, in the order the model sees them, and those that ask before each call. */
@@ -130,8 +141,8 @@ export interface SessionRunInput {
   /** Set a provisional name when a top-level session starts unnamed. Defaults to true. */
   autoName?: boolean
   /**
-   * Plan mode: an attended run may read, search, recall and ask, and is told to end with a
-   * `<proposed_plan>` block. Other calls are refused at the gate; the system prompt stays stable.
+   * Plan mode: an attended run may read, search, recall and ask, and write only in its planning
+   * folder (`.xagent/plan/`). Other calls are refused at the gate; the system prompt stays stable.
    */
   plan?: boolean
   /**
@@ -230,7 +241,7 @@ function continueInput(root: string, input: SessionRunInput): Continuation {
   input.run.resumedFromRunId ??= continuation.runId
   input.accountId = continuation.accountId
   input.poolId = null
-  if (pinned) input.variant = { scope: pinned.scope, version: pinned.version }
+  if (pinned) input.variant = { scope: pinned.scope, version: pinned.version, ...(pinned.defaults ? { defaults: pinned.defaults } : {}) }
   if (!input.capabilities && continuation.capabilities) input.capabilities = continuation.capabilities
   if (!input.text.trim()) input.text = CONTINUE_TEXT
   return continuation
@@ -256,7 +267,7 @@ export interface SessionsOptions {
   /** Chooses what a session loads. Without it Pi discovers extensions and skills on its own. */
   plugins?: Plugins
   /** Resolves the caller's capability set from the harness's stores. */
-  resolveCapabilities?: (caller: CallerContext, tools: readonly string[], cwd: string) => Promise<CapabilitySet>
+  resolveCapabilities?: (caller: CallerContext, tools: readonly string[], cwd: string, choices?: AgentChoices | null) => Promise<CapabilitySet>
   /** What `request_capability` reads and writes. Without it that tool is never offered. */
   capabilityRequests?: CapabilityRequests
   /** Whether the run's explicit Full Permission switch is enabled (remembered tool grants do not count). */
@@ -264,6 +275,8 @@ export interface SessionsOptions {
   factory?: SessionFactory
   /** Which plugin code in variants a person trusted. */
   trust?: VariantTrust | null
+  /** Known secret values to redact from streamed reasoning events. */
+  redactSecrets?: () => readonly string[]
   /** Managed worktrees: a run naming one works in its folder and holds it until the run settles. */
   worktrees?: {
     pathOf(id: string): string | null
@@ -337,12 +350,15 @@ export class Sessions {
    * run settles. The run repeats the last live run's input with this text. A context note the client
    * attached reaches that run as hidden context, not as part of the person's message.
    */
-  async followUp(sessionId: string, text: string, context?: string | null): Promise<{ runId: string } | { queued: number }> {
+  async followUp(sessionId: string, text: string, context?: string | null, reviewComments?: unknown): Promise<{ runId: string } | { queued: number }> {
     if (typeof sessionId !== 'string' || !sessionId) throw invalid('A follow-up needs a session id.')
     if (typeof text !== 'string') throw invalid('A follow-up needs text.')
-    const queued = this.live.queue(sessionId, text, context)
+    const comments = parseReviewComments(reviewComments)
+    if (!text.trim() && !comments) throw invalid('A follow-up needs text.')
+    // A queued follow-up carries its comments in its text; one that starts now keeps them on its record.
+    const queued = this.live.queue(sessionId, withReviewComments(text, comments), context)
     if ('queued' in queued) return queued
-    return { runId: await this.runFollowUp(sessionId, text, followUpContext(context)) }
+    return { runId: await this.runFollowUp(sessionId, text, followUpContext(context), undefined, comments) }
   }
 
   /** Closes a live session now, or as soon as its active run settles. */
@@ -361,7 +377,7 @@ export class Sessions {
     this.capabilityFollowUpRuns.clear()
   }
 
-  private async runFollowUp(sessionId: string, text: string, context: string | null, started?: (runId: string) => void): Promise<string> {
+  private async runFollowUp(sessionId: string, text: string, context: string | null, started?: (runId: string) => void, reviewComments?: ReviewComment[]): Promise<string> {
     const template = this.liveInputs.get(sessionId)
     if (!template) throw new HarnessError('not_found', 'This session has no live run to follow.')
     const status = this.live.status(sessionId)
@@ -369,6 +385,7 @@ export class Sessions {
       ...structuredClone(template),
       run: { ...template.run, id: randomUUID(), resumedFromRunId: null },
       text,
+      reviewComments,
       // The client's note is context for this run, merged after the session's own preamble, never its message text.
       preamble: mergePreamble(template.preamble, context),
       // The follow-up continues exactly the history the live session writes, once it has a file.
@@ -557,6 +574,18 @@ export class Sessions {
   async run(input: SessionRunInput): Promise<{ runId: string; nativeSessionId: string | null }> {
     if (!input?.run?.id || !input.run.sessionId || typeof input.text !== 'string') throw invalid('A session turn needs a run id, a session, and text.')
     input = structuredClone(input)
+    const comments = parseReviewComments(input.reviewComments)
+    if (comments) input.text = withReviewComments(input.text, comments)
+    if (comments) input.reviewComments = comments
+    else delete input.reviewComments
+    // A turn names its space with `run.preset` (specs/spaces, spaces-02/03): old names map to a space,
+    // and a turn that chooses no variant runs on that space's default agent.
+    if (input.run.preset != null) {
+      const space = normalizeSpaceId(input.run.preset)
+      if (!space) throw invalid(`Unknown space '${String(input.run.preset)}'. Choose one of: chat, code, bench.`)
+      input.run.preset = space
+      if (!input.variant && !input.continueFrom) input.variant = { scope: space }
+    }
     const worktree = await this.enterWorktree(input)
     try {
       return await this.start(input)
@@ -720,15 +749,29 @@ export class Sessions {
       && !input.run.relation && (input.depth ?? 0) === 0 && (input.run.trigger == null || input.run.trigger === 'user')
       && this.options.capabilityRequests.descriptors().length > 0
     const extraTools = presetTools(input.run.preset)
+    // Next steps are offered to the person: never to a subagent, which never talks to them.
+    const canOfferNextSteps = input.run.relation !== 'subagent' && (input.depth ?? 0) === 0
     const requestedTools = [...new Set([
       ...input.tools.allow.filter((name) => name !== SPAWN_SUBAGENT && name !== WAIT_SUBAGENTS && (name !== ASK_USER || canAskUser) && (name !== REQUEST_CAPABILITY || canRequestCapability)),
-      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...extraTools, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...DEFAULT_TOOL_NAMES, ...MONITOR_TOOLS] : []),
+      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...(canOfferNextSteps ? [NEXT_STEPS] : []), ...extraTools, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...DEFAULT_TOOL_NAMES, ...MONITOR_TOOLS] : []),
       ...(goalWanted ? GOAL_TOOLS : []),
       ...(broker?.toolNames ?? []),
       ...(canSpawn ? [SPAWN_SUBAGENT, WAIT_SUBAGENTS] : [])
     ])]
+    // The agent's own plugin and skill choices come from its Variation, so they are versioned with it (caps-02).
+    let choices: AgentChoices | null = null
+    let resolved: Resolved | null = null
+    if (input.variant) {
+      try {
+        resolved = resolveVariant(root, input.variant)
+        choices = choicesOf(resolved.space, resolved.variant)
+        input.subagentProfileAllow = choices.allow
+      } catch {
+        // A variant that cannot be read fails below, where it is materialised.
+      }
+    }
     const available = this.options.resolveCapabilities
-      ? await this.options.resolveCapabilities(caller, requestedTools, input.cwd)
+      ? await this.options.resolveCapabilities(caller, requestedTools, input.cwd, choices)
       : { version: 1 as const, tools: requestedTools, connectors: [], contributions: [], unfiltered: true }
     const requested = input.capabilities ? parseCapabilitySet(input.capabilities) : available
     const allowedTools = available.tools.filter((tool) => requested.tools.includes(tool))
@@ -740,7 +783,6 @@ export class Sessions {
       // An explicit request narrows: it stays unfiltered only when it is unfiltered too.
       ...(available.unfiltered === true && (!input.capabilities || requested.unfiltered === true) ? { unfiltered: true } : {})
     }
-    freezeRun(root, runId, caller, capabilities)
 
     // The harness is resolved once and pinned: a child run or a later turn of this run uses the
     // same files even if the head moves meanwhile.
@@ -748,9 +790,10 @@ export class Sessions {
     if (input.variant) {
       const scope = input.variant.scope ?? null
       const trust = this.options.trust ?? null
-      variant = materialise(root, input.variant, { trust, probeCode: input.run.trigger === 'probe' && Boolean(scope && trust?.probeCode(scope)), subagents: capabilities.tools.includes(SPAWN_SUBAGENT) })
+      variant = materialiseResolved(resolved ?? resolveVariant(root, input.variant), { trust, probeCode: input.run.trigger === 'probe' && Boolean(scope && trust?.probeCode(scope)), subagents: capabilities.tools.includes(SPAWN_SUBAGENT) })
       input.variant = { dir: variant.dir, scope: variant.scope }
     }
+    freezeRun(root, runId, caller, capabilities, variant?.fingerprint ?? null)
 
     saveRun(root, {
       resumedFromRunId: input.run.resumedFromRunId ?? null,
@@ -782,10 +825,12 @@ export class Sessions {
       trigger: input.run.trigger ?? null,
       variantScope: variant?.scope ?? null,
       variantVersion: variant?.fingerprint ?? null,
+      ...(variant?.build ? { foundationRelease: variant.build.foundationRelease, foundationDefaults: variant.build.foundationDefaults } : {}),
       ...(input.run.profile ? { profile: input.run.profile } : {}),
       ...(input.run.title ? { title: input.run.title } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.effort ? { effort: input.effort } : {})
+      ...(input.effort ? { effort: input.effort } : {}),
+      ...(input.reviewComments?.length ? { reviewComments: input.reviewComments } : {})
     })
 
     // What the session is, kept with the run so later consolidation knows which memory it had.
@@ -846,7 +891,7 @@ export class Sessions {
       } : undefined
       if (capabilities.tools.includes(SPAWN_SUBAGENT) && loadPlugins && !input.automatic) input.packageProfiles = (await loadPlugins()).profilePaths
       const profiles = capabilities.tools.includes(SPAWN_SUBAGENT)
-        ? profileSection(root, input.cwd, variant?.dir ?? null, input.plan === true, researchContext, input.packageProfiles ?? [])
+        ? profileSection(root, input.cwd, variant?.dir ?? null, input.plan === true, researchContext, input.packageProfiles ?? [], input.subagentProfileAllow)
         : null
       if (profiles && variant) variant = { ...variant, sections: variant.sections.filter((section) => section.id !== profiles.id) }
       const own = [plan, resumed, profiles].filter((section): section is NonNullable<typeof section> => section !== null)
@@ -958,6 +1003,7 @@ export class Sessions {
           skillPaths,
           run,
           runId,
+          cwd: input.cwd,
           allowedTools: allow,
           harnessTools: harnessToolsEnabled,
           subagents: this.options.subagents,
@@ -965,6 +1011,8 @@ export class Sessions {
           monitorHost,
           sessionName: naming,
           ...(this.options.artifacts ? { artifacts: this.options.artifacts } : {}),
+          planMode: input.plan === true,
+          onFileWritten: (path, existed) => params0.onFileWritten?.(path, existed),
           capabilityRequests: canRequestCapability ? this.capabilityPort(input, runId, caller) : null,
           ...(broker ? { connectionTools: () => broker.tools(session, { readOnly: typeof input.connections === 'object' && input.connections.readOnly === true }) } : {})
         }),
@@ -985,12 +1033,34 @@ export class Sessions {
       const checkpointPlanInstructions = input.plan
         ? () => input.run.relation === 'subagent' ? PLAN_RESEARCH_SUBAGENT_INSTRUCTIONS : PLAN_INSTRUCTIONS
         : undefined
+      // What a plan turn read and wrote in its planning folder (specs/planning).
+      const params0: Pick<TurnParams, 'onFileWritten'> = {}
+      const planning = { cwd: input.cwd, forbidden: forbiddenPlanningRoots([root]) }
+      const planReads = new PlanReads()
+      const noteRead = (args: unknown) => {
+        const path = args && typeof args === 'object' ? (args as { path?: unknown }).path : null
+        if (typeof path === 'string' && path) planReads.note(resolve(input.cwd, path))
+      }
+      let excluded = false
+      if (input.plan) params0.onFileWritten = async (path, existed) => {
+        const file = planningFileOf(planning, path)
+        if (!file) return
+        planReads.note(resolve(input.cwd, path))
+        run.emit('planning.file.saved', { ...file, created: !existed })
+        if (!excluded) { excluded = true; await excludePlanningFolder(input.cwd).catch(() => false) }
+      }
       const planModeSafety = new Map<string, NonNullable<ToolSpec['planModeSafe']>>()
       for (const tool of tools) if (tool.planModeSafe) planModeSafety.set(tool.name, tool.planModeSafe)
       const gate = (() => {
         const baseGate = this.gate(run, caller, new Set((input.tools.gated ?? []).filter((name) => capabilities.tools.includes(name))), false, input.automatic === true)
         const checkDetailed = (name: string, args: unknown) => {
           if (input.run.relation === 'subagent' && !capabilities.tools.includes(name)) return Promise.resolve({ code: 'capability' as const, reason: 'This tool is outside the child capability snapshot.' })
+          if (input.plan && name === 'read') noteRead(args)
+          // Plan mode writes only inside the planning folder; such a write needs no other approval.
+          if (input.plan && PLAN_WRITE_TOOLS.has(name) && input.run.relation !== 'subagent' && capabilities.tools.includes(name)) {
+            const refusal = planWriteRefusal(planning, name, args, planReads)
+            return Promise.resolve(refusal ? { code: 'plan_mode' as const, reason: refusal } : null)
+          }
           const refusal = input.plan ? planRefusal(name, readOnly, args, planModeSafety.get(name)) : null
           return refusal ? Promise.resolve({ code: 'plan_mode' as const, reason: refusal }) : baseGate.checkDetailed!(name, args)
         }
@@ -999,6 +1069,7 @@ export class Sessions {
       const goalHandle: NonNullable<TurnParams['goal']> | undefined = goalController ? { controller: goalController } : undefined
       const goalParams: { goal?: NonNullable<TurnParams['goal']> } = { goal: goalHandle }
       const params: TurnParams = {
+        ...params0,
         runId,
         ...(input.initialBashCommand !== undefined && input.initialBashCommand !== null ? { initialBashCommand: input.initialBashCommand, initialBashAvailable: capabilities.tools.includes('bash') } : {}),
         ...(input.initialBashContext !== undefined && input.initialBashContext !== null ? { initialBashContext: input.initialBashContext } : {}),
@@ -1007,7 +1078,6 @@ export class Sessions {
         onRefusal: (toolCallId, name, refusal) => run.emit('tool.refused', { toolCallId, name, ...refusal, reason: refusal.reason.slice(0, 2000) }),
         restrictTools: input.run.relation === 'subagent',
         ...(input.plan ? { plan: true } : {}),
-        ...(stateEligible && input.plan ? { repairPlan: true } : {}),
         cwd: input.cwd,
         workspaceRoot,
         sessionDir: input.sessionDir,
@@ -1030,6 +1100,7 @@ export class Sessions {
           this.monitors.extension(runId),
           { name: 'image-pruning', factory: imagePruning() },
           { name: COMPACTION_CHECKPOINT_EXTENSION, factory: compactionCheckpoint({ initialTodo: continuation?.todo, planInstructions: checkpointPlanInstructions }) },
+          ...(allow.includes(TODO_WRITE) ? [{ name: TODO_REMINDER_EXTENSION, factory: todoReminder({ initialTodo: continuation?.todo }) }] : []),
           ...(sliceEnabled ? [{ name: WORK_SLICE_EXTENSION, factory: workSliceGuard({ policy: slicePolicy, state: sliceState, preserveCompactionsOnStart: carriedCompactions !== undefined, onRefuse: (event, reason) => { if (typeof event.toolCallId === 'string') run.emit('tool.refused', { toolCallId: event.toolCallId, name: event.toolName, code: 'work_slice', reason: reason.slice(0, 2000) }) } }) }] : []),
           // A goal continues a reply the model ended (ADR-0072).
           ...(goalController ? [{ name: GOAL_EXTENSION, factory: goalLoop({
@@ -1048,6 +1119,7 @@ export class Sessions {
         // A command sends no request of its own, so the context update waits for the next turn.
         update: input.command ? null : update,
         ...(hiddenNotes?.length && !input.command ? { hiddenNotes } : {}),
+        ...(this.options.redactSecrets ? { redactSecrets: this.options.redactSecrets } : {}),
         ...(input.command ? { command: input.command } : {})
       }
       const factoryInput: Parameters<SessionFactory>[0] = {
@@ -1073,7 +1145,6 @@ export class Sessions {
         workspaceRoot,
         sessionDir: input.sessionDir,
         plan: Boolean(input.plan),
-        repairPlan: Boolean(params.repairPlan),
         allow,
         tools: tools.map((tool) => tool.name),
         gated: input.tools.gated ?? [],
@@ -1138,6 +1209,11 @@ export class Sessions {
       })
       this.options.subagents.register(input, account.id, capabilities, Boolean(pi.sessionManager))
       if (openedModel) this.options.subagents.resolvedModel(runId, openedModel, pi.thinkingLevel)
+      // A plan turn ends ready on the last plan.md it wrote, or with no plan (specs/planning, plan-03).
+      if (stateEligible || input.plan) params.endTurn = async () => {
+        if (input.plan && input.run.relation !== 'subagent') recordPlanOutcome(root, runId)
+        if (stateEligible) await recordTurnEnd(root, runId)
+      }
       params.settle = () => this.options.subagents.verify(runId, opened.sessionManager ? subagentHistory(opened.sessionManager.getBranch()) : undefined)
       if (held) {
         this.live.started(held, runId)

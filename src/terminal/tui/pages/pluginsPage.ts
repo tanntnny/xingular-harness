@@ -19,6 +19,7 @@ import type { TerminalPage } from '../page'
 import { FilterList, type ListRow } from '../list'
 import type { TerminalMouseInput } from '../mouse'
 import { statusMark } from '../glyphs'
+import { lineDiff } from '../variantCommands'
 
 const SECTIONS = [
   { id: 'discovery', title: 'Discover' },
@@ -50,17 +51,41 @@ const settingValueText = (setting: Setting): string => isSwitch(setting)
 const settingsOf = (plugin: Plugin): Setting[] => plugin.settings ?? []
 // Where a plugin came from, in a word a person reads in the Source column.
 const SOURCE_WORD: Record<PluginSource, string> = { builtin: 'built-in', application: 'app', pi: 'Pi', yours: 'yours', shared: 'shared', package: 'package', project: 'project', home: 'home' }
-const BUILTIN_SOURCES: ReadonlySet<PluginSource> = new Set(['builtin', 'application', 'pi'])
 const TYPE_WORD: Record<ContributionKind, string> = { instruction: 'Instruction', skill: 'Skill', command: 'Command', agent: 'Agent', tool: 'Tool', connection: 'MCP', code: 'Extension', theme: 'Theme' }
 // Never execute or silently hide terminal controls in code being reviewed.
 const reviewText = (line: string): string => line.replace(/[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
+const proposalName = (proposal: Proposal): string => `${proposal.target === 'skill' ? '$' : ''}${proposal.name}`
+const skillEdit = (proposal: Proposal) => proposal.target === 'skill' ? proposal.edit : undefined
+
+function proposalReview(proposal: Proposal): string[] {
+  const skill = proposal.target === 'skill'
+  const edit = skillEdit(proposal)
+  const skillDir = `skills/${proposal.name}/`
+  const skillFile = `${skillDir}SKILL.md`
+  const files = Object.entries(proposal.files).sort(([a], [b]) => a === skillFile ? -1 : b === skillFile ? 1 : a < b ? -1 : a > b ? 1 : 0)
+  const scripts = skill && files.some(([path]) => path.startsWith(`${skillDir}scripts/`))
+  const kind = edit ? 'skill edit (Yours)' : skill ? 'new skill (Yours)' : 'plugin package'
+  const header = [`Name: ${proposalName(proposal)}`, `Description: ${proposal.description}`, `Kind: ${kind}`, `Status: ${proposal.status}`, `SHA-256: ${proposal.hash}`]
+  if (edit) header.push(`Base SHA-256: ${edit.baseHash}`)
+  if (skill) header.push(`${edit ? 'Changed files' : 'Files'}: ${files.length} in ${skillDir}`)
+  if (scripts) header.push('Includes scripts the agent can run; each run still passes through approvals.')
+  const body = files.flatMap(([path, after]) => {
+    if (!edit) return ['', `--- ${path} ---`, ...after.split('\n')]
+    const before = edit.before[path]
+    if (before === null) return ['', `--- ${path} (Added) ---`, ...(after ? after.split('\n').map(line => `+ ${line}`) : [])]
+    if (before === undefined) return ['', `--- ${path} (Previous contents unavailable) ---`, ...after.split('\n')]
+    return ['', `--- ${path} (Modified) ---`, ...lineDiff(before, after)]
+  })
+  return [...header.flatMap(line => line.split('\n')), '', ...(skill ? [] : ['--- package.json ---', ...proposal.manifest.split('\n')]), ...body].map(reviewText)
+}
 
 export class PluginsPage implements TerminalPage {
   readonly presentation = 'fullscreen'
   private plugins: Plugin[] | undefined
   private proposals: Proposal[] = []
   private proposalError: string | undefined
-  private preview: Proposal | undefined
+  private preview: { proposal: Proposal; lines: string[] } | undefined
   private previewOffset = 0
   private previewRows = 1
   private section: PluginSection
@@ -124,7 +149,7 @@ export class PluginsPage implements TerminalPage {
   title(): string { return 'Plugins' }
 
   hint(): string {
-    if (this.preview) return this.preview.status === 'pending' ? '↑↓ scroll · PgUp/PgDn page · Enter decide · Esc back' : '↑↓ scroll · PgUp/PgDn page · Esc back'
+    if (this.preview) return this.preview.proposal.status === 'pending' ? '↑↓ scroll · PgUp/PgDn page · Enter decide · Esc back' : '↑↓ scroll · PgUp/PgDn page · Esc back'
     if (this.settingsPlugin()) return this.settingsList.query ? 'Enter change · Esc clear' : 'Enter change · Esc back'
     if (this.section === 'discovery') return this.discoveryPage.hint()
     if (this.section === 'marketplaces') return 'Enter manage marketplace sources · type to search'
@@ -183,11 +208,16 @@ export class PluginsPage implements TerminalPage {
       const errors = this.errorRows()
       return errors.length ? errors : [{ id: 'action:none', label: 'No plugin errors: every part loaded.', disabled: true, searchText: '' }]
     }
-    if (this.section === 'proposals') return this.proposals.map(proposal => ({
-      id: `proposal:${proposal.id}`, label: safeText(proposal.name), detail: proposal.status,
-      tone: proposal.status === 'pending' ? 'warning' as const : 'muted' as const,
-      searchText: `${proposal.name} ${proposal.description} ${proposal.status}`
-    }))
+    if (this.section === 'proposals') return this.proposals.map(proposal => {
+      const name = proposalName(proposal)
+      const kind = skillEdit(proposal) ? 'Skill edit' : proposal.target === 'skill' ? 'New skill' : ''
+      const detail = kind ? `${kind} · ${proposal.status}` : proposal.status
+      return {
+        id: `proposal:${proposal.id}`, label: safeText(name), detail,
+        tone: proposal.status === 'pending' ? 'warning' as const : 'muted' as const,
+        searchText: `${name} ${proposal.description} ${detail}`
+      }
+    })
     if (this.section === 'discovery') return []
     if (this.section === 'marketplaces') {
       const state = (marketplace: NonNullable<HubOverview['marketplaces']>[number]): string => marketplace.error ? 'Needs attention' : marketplace.refreshedAt ? `${marketplace.pluginCount} plugins` : 'Not refreshed yet'
@@ -210,12 +240,13 @@ export class PluginsPage implements TerminalPage {
   }
 
   /**
-   * Installed, in three groups: what needs attention first, then the person's own plugins, then the
-   * built-in ones. A row is a whole plugin or one switchable part; Type and Source are its columns.
+   * Installed, in four groups: what needs attention first, then the person's own plugins, then
+   * third-party ones, then the built-in parts. A row is a whole plugin or one switchable part.
    */
   private installedRows(): ListRow<string>[] {
     const attention: ListRow<string>[] = []
-    const user: ListRow<string>[] = []
+    const yours: ListRow<string>[] = []
+    const thirdParty: ListRow<string>[] = []
     const builtin: ListRow<string>[] = []
     for (const row of this.menu()) {
       const plugin = row.plugin
@@ -233,13 +264,14 @@ export class PluginsPage implements TerminalPage {
         searchText: `${row.name} ${plugin.title} ${row.note}`
       }
       if (failed || unsafe) attention.push({ ...item, group: 'Needs attention', groupTone: 'warning' })
-      else if (BUILTIN_SOURCES.has(plugin.source)) builtin.push({ ...item, group: 'Built-in' })
-      else user.push({ ...item, group: 'User' })
+      else if (plugin.ownership === 'builtin') builtin.push({ ...item, group: 'Built-in' })
+      else if (plugin.ownership === 'yours') yours.push({ ...item, group: 'Yours' })
+      else thirdParty.push({ ...item, group: 'Third-party' })
     }
     for (const receipt of this.hubOverview?.installed ?? []) {
       if (receiptPackageSource(this.hubOverview?.dataRoot ?? null, receipt)) continue
-      user.push({
-        id: `${HUB_RECEIPT}${receipt.entry.id}@${receipt.entry.version}`, group: 'User', label: safeText(receipt.entry.title),
+      thirdParty.push({
+        id: `${HUB_RECEIPT}${receipt.entry.id}@${receipt.entry.version}`, group: 'Third-party', label: safeText(receipt.entry.title),
         glyph: receipt.state === 'installed' ? statusMark('on') : statusMark('attention'),
         cells: [{ text: 'Plugin', tone: 'muted' }, { text: `${safeText(receipt.entry.channel)} · ${receipt.entry.version}` }],
         searchText: `${receipt.entry.title} ${receipt.entry.id} ${receipt.entry.category} ${receipt.entry.channel} receipt ${receipt.state ?? ''}`
@@ -250,7 +282,7 @@ export class PluginsPage implements TerminalPage {
       { id: 'action:trust', group: 'Actions', label: 'Review code trust…', tone: 'muted', searchText: 'review trust code' },
       { id: 'action:proposals', group: 'Actions', label: 'Review proposals…', cells: [{ text: '' }, { text: `${this.proposals.filter(proposal => proposal.status === 'pending').length} pending` }], tone: 'muted', searchText: 'review proposals' }
     ]
-    return [...attention, ...user, ...builtin, ...actions]
+    return [...attention, ...yours, ...thirdParty, ...builtin, ...actions]
   }
 
   private sourceWord(plugin: Plugin): string {
@@ -400,7 +432,8 @@ export class PluginsPage implements TerminalPage {
       if (this.busy) return
       this.busy = true
       try {
-        this.preview = await this.options.call<Proposal>('plugins.proposals.preview', { id: id.slice('proposal:'.length) })
+        const proposal = await this.options.call<Proposal>('plugins.proposals.preview', { id: id.slice('proposal:'.length) })
+        this.preview = { proposal, lines: proposalReview(proposal) }
         this.previewOffset = 0
         this.pointerLayout = undefined
       } catch (error) { this.options.ui.notify(error instanceof Error ? error.message : String(error), 'error') }
@@ -431,18 +464,32 @@ export class PluginsPage implements TerminalPage {
   }
 
   private async decideProposal(): Promise<void> {
-    const preview = this.preview
+    const preview = this.preview?.proposal
     if (!preview || preview.status !== 'pending' || this.busy) return
     this.busy = true
     try {
-      const action = await this.options.ui.select(`Proposal ${safeText(preview.name)} · ${preview.hash}`, ['Accept proposal', 'Reject proposal', BACK])
-      if (action !== 'Accept proposal' && action !== 'Reject proposal') return
-      const accept = action === 'Accept proposal'
-      if (!await this.options.ui.confirm(action + '?', accept ? 'Install this reviewed proposal switched off and untrusted? Review and trust code separately.' : 'Reject this reviewed proposal?')) return
+      const skill = preview.target === 'skill'
+      const edit = skillEdit(preview)
+      const name = safeText(proposalName(preview))
+      const acceptLabel = edit ? 'Apply skill edit' : skill ? 'Add skill' : 'Accept proposal'
+      const rejectLabel = edit ? 'Reject skill edit' : 'Reject proposal'
+      const action = await this.options.ui.select(`Proposal ${name} · ${preview.hash}`, [acceptLabel, rejectLabel, BACK])
+      if (action !== acceptLabel && action !== rejectLabel) return
+      const accept = action === acceptLabel
+      let question = 'Reject this reviewed proposal?'
+      if (edit) question = accept
+        ? `Apply the reviewed changes to ${name} in your library (Yours)? Only the listed files will change. It loads on demand from the next reply.`
+        : `Reject the reviewed changes to ${name}? The skill will stay as it is.`
+      else if (accept) question = skill
+        ? `Add ${name} to your library (Yours)? It loads on demand from the next reply, and you can edit or remove it under /skills.`
+        : 'Install this reviewed proposal switched off and untrusted? Review and trust code separately.'
+      if (!await this.options.ui.confirm(action + '?', question)) return
       await this.options.call(accept ? 'plugins.proposals.accept' : 'plugins.proposals.reject', { id: preview.id, hash: preview.hash })
       this.preview = undefined
-      if (accept) this.restart = true
-      this.options.ui.notify(accept ? 'Accepted switched off and untrusted. Changes apply after restart.' : 'Proposal rejected.', 'info')
+      if (accept && !skill) this.restart = true
+      let notice = edit ? 'Skill edit rejected.' : 'Proposal rejected.'
+      if (accept) notice = edit ? `Updated ${name} in Yours.` : skill ? `Added ${name} to Yours. Edit or remove it under /skills.` : 'Accepted switched off and untrusted. Changes apply after restart.'
+      this.options.ui.notify(notice, 'info')
       await this.reload()
     } catch (error) {
       this.preview = undefined
@@ -627,9 +674,7 @@ export class PluginsPage implements TerminalPage {
     if (width < 1 || rows < 1) return []
     if (this.section === 'discovery' && !this.preview) return this.discoveryPage.render(width, rows)
     if (this.preview) {
-      const proposal = this.preview
-      const text = [`Name: ${proposal.name}`, `Description: ${proposal.description}`, `Status: ${proposal.status}`, `SHA-256: ${proposal.hash}`, '', '--- package.json ---', proposal.manifest, ...Object.entries(proposal.files).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).flatMap(([path, content]) => ['', `--- ${path} ---`, content])].join('\n')
-      const content = text.split('\n').flatMap(line => wrapTextWithAnsi(reviewText(line), width))
+      const content = this.preview.lines.flatMap(line => wrapTextWithAnsi(line, width))
       this.previewRows = Math.max(1, rows - 1)
       this.previewOffset = Math.min(this.previewOffset, Math.max(0, content.length - this.previewRows))
       return [theme.bold(`Proposal preview · ${this.previewOffset + 1}/${Math.max(1, content.length)}`), ...content.slice(this.previewOffset, this.previewOffset + this.previewRows)].slice(0, rows).map(line => truncateToWidth(line, width, ''))

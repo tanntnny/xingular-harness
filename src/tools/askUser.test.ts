@@ -78,7 +78,7 @@ test('ask_user rejects partial, unenabled, and out-of-bounds sketches', async ()
   const choice = { label: 'Plan A', description: 'Choose this plan.', recommended: true }
   const base = { summary: 'Plan choice', question: 'Which plan?' }
   await expect(tool.execute({ questions: [{ ...base, uiSketch: true, options: [choice] }] }))
-    .resolves.toBe('Sketch mode requires a sketch for every choice.')
+    .resolves.toBe('Sketch mode requires a sketch or a sketchFile for every choice.')
   await expect(tool.execute({ questions: [{ ...base, uiSketch: false, options: [choice] }] }))
     .resolves.toBe('Set uiSketch to true to enable question sketches.')
   await expect(tool.execute({ questions: [{ ...base, options: [{ ...choice, sketch: 'diagram' }] }] }))

@@ -15,6 +15,7 @@ export const FOUND_KINDS: Record<Found['kind'], ContributionKind> = { extension:
 /** The id of the plugin a found item is listed under. */
 export function pluginIdOf(item: Found): string {
   if (item.origin === 'builtin') return 'pi'
+  if (item.origin === 'yours') return 'yours'
   if (item.packageRoot) return `package:${packageManifest(item.packageRoot).name}`
   return item.origin === 'home' ? 'home' : item.origin === 'project' ? 'project' : 'shared'
 }

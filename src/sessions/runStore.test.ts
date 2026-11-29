@@ -50,6 +50,20 @@ test('trajectory evidence event payloads are validated', () => {
   expect(valid('retry.ended', { attempt: 1, success: 'yes' })).toBe(false)
 })
 
+test('reloads file tool counts and rejects invalid counts', () => {
+  const root = temp()
+  try {
+    fixtureRun(root, 'running')
+    const payload = { toolCallId: 'w', name: 'write', ok: true, lineChanges: { additions: 2, deletions: 1 } }
+    expect(persistEvent(root, fixtureEvent(0, 'tool.completed', payload))).toBe(true)
+    expect(readEvents(root, 'run-1')[0]?.payload).toEqual(payload)
+    expect(valid('tool.completed', { ...payload, lineChanges: { additions: -1, deletions: 0 } })).toBe(false)
+  } finally {
+    closeIndex(root)
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('pending decisions are the requests nothing answered', () => {
   const events = [
     fixtureEvent(0, 'approval.requested', { approvalId: 'a1', target: 'shell', action: 'ls' }),
@@ -169,6 +183,10 @@ test('active run filter includes only work in progress', () => {
 test('validates payloads by type', () => {
   expect(valid('message.delta', { messageId: 'm', text: 'hi' })).toBe(true)
   expect(valid('message.delta', { text: 'hi' })).toBe(false)
+  expect(valid('reasoning.delta', { messageId: 'm', blockIndex: 0, text: 'think' })).toBe(true)
+  expect(valid('reasoning.completed', { messageId: 'm', blockIndex: 1, text: 'x'.repeat(24_000), truncated: true })).toBe(true)
+  expect(valid('reasoning.delta', { messageId: 'm', blockIndex: -1, text: 'x' })).toBe(false)
+  expect(valid('reasoning.completed', { messageId: 'm', blockIndex: 0, text: 'x'.repeat(24_001) })).toBe(false)
   expect(valid('usage.updated', { inputTokens: 3, outputTokens: 1 })).toBe(true)
   expect(valid('usage.updated', { inputTokens: 3, cacheReadTokens: 9, reasoningTokens: 1, costUsd: 0.02, requests: 2, contextTokens: 12, contextWindow: 1000, model: 'm', provider: 'p' })).toBe(true)
   expect(valid('usage.updated', { inputTokens: 3, costUsd: '0.02' })).toBe(false)

@@ -14,6 +14,7 @@ import { BrowserExtensionBridge } from './extension/bridge'
 import { BraveBrowserSession, RemoteBrowserSession, type RemoteBrowser } from './extension/session'
 import { browserBackendTools, type BrowserBackend } from './backend'
 import { BROWSER_TOOL_NAMES, browserTools } from './tools'
+import type { PresenceSink } from '../presence/presence'
 
 export const BROWSER_PLUGIN: PluginDescriptor = {
   id: 'browser',
@@ -40,6 +41,8 @@ export interface BrowserPartOptions {
    * operations as the Brave extension, so every safety rule of the browser tools applies to it unchanged.
    */
   host?: (context: WorldContext) => RemoteBrowser | null
+  /** Whether the person wants the in-page presence overlay; on when no sink is given. */
+  presence?: PresenceSink
 }
 
 /** What a run whose chosen browser is the host's gets when the host is not connected: every call refuses, and nothing else answers. */
@@ -69,6 +72,7 @@ export function createBrowserEngine(options: BrowserPartOptions): BrowserEngine 
   const diagnosticKeys = new Set<string>()
   const config = () => readBrowserConfig(options.stateDir)
   const network = options.network ?? new NetworkPolicy(config)
+  const presence = (): boolean => options.presence?.enabled('browser') ?? true
   const extension = new BrowserExtensionBridge({ stateDir: options.stateDir, port: options.extensionPort })
   const releaseExact = async (key: string): Promise<void> => {
     const session = sessions.get(key)
@@ -97,9 +101,9 @@ export function createBrowserEngine(options: BrowserPartOptions): BrowserEngine 
       } else if (backend === 'host') {
         const driver = options.host?.(context)
         if (!driver) throw new Error('The host has no browser for this session.')
-        session = new RemoteBrowserSession({ bridge: driver, network, idleMs: options.idleMs ?? IDLE_MS, onIdle: () => void releaseExact(key), profileNote: HOST_NOTE, idPrefix: 'w', remoteName: 'built-in browser', tabName: 'Built-in browser tab' })
+        session = new RemoteBrowserSession({ bridge: driver, network, idleMs: options.idleMs ?? IDLE_MS, onIdle: () => void releaseExact(key), profileNote: HOST_NOTE, idPrefix: 'w', remoteName: 'built-in browser', tabName: 'Built-in browser tab', presence })
       } else if (backend === 'brave') {
-        session = new BraveBrowserSession({ bridge: extension, network, idleMs: options.idleMs ?? IDLE_MS, onIdle: () => void releaseExact(key) })
+        session = new BraveBrowserSession({ bridge: extension, network, idleMs: options.idleMs ?? IDLE_MS, onIdle: () => void releaseExact(key), presence })
       } else {
         const owner = context.caller.agentId ?? context.caller.projectId ?? 'default'
         session = new BrowserSession({
@@ -119,7 +123,7 @@ export function createBrowserEngine(options: BrowserPartOptions): BrowserEngine 
   }
   const toolsForContext = (context: WorldContext): ToolSpec[] => {
     // Nothing saved: the host's browser when it has one, else the isolated one. Once a person chooses, that is final.
-    const wanted = context.caller.surface === 'doctor' ? 'isolated' : savedBrowserBackend(options.stateDir) ?? (options.host ? 'host' : 'isolated')
+    const wanted = context.caller.surface === 'doctor' ? 'isolated' : savedBrowserBackend(options.stateDir) ?? (options.host?.(context) ? 'host' : 'isolated')
     if (wanted === 'host' && !options.host?.(context)) return browserBackendTools(HOST_UNAVAILABLE)
     const session = sessionFor(context, wanted)
     return browserTools(context, () => session)

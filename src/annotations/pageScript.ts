@@ -520,17 +520,39 @@ export const PAGE_SCRIPT = String.raw`(() => {
         // The tray is one flat frosted-glass surface: neutral chrome, the Workspace blue accent for
         // primary actions and the border-only outline with the impeccable live glide.
         const INSPECT_CSS = ':host{all:initial!important}' +
-          '.layer{--xann-accent:#b3b9f4;--xann-accent-hover:#c4c9f7;--xann-accent-foreground:#1d2252;--xann-primary:var(--xann-accent);--xann-primary-hover:var(--xann-accent-hover);--xann-ink:#f2f2f3;--xann-ink-dim:#a6a6ad;--xann-placeholder:#8a8a91;--xann-glass:rgba(20,20,22,.68);--xann-glass-strong:rgba(20,20,22,.86);--xann-hairline:rgba(255,255,255,.12);--xann-ease:cubic-bezier(.22,1,.36,1);--xann-radius:14px;--xann-radius-control:9px;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:light dark}' +
-          '.box{position:fixed;box-sizing:border-box;left:0;top:0;width:0;height:0;pointer-events:none;border:2px solid var(--xann-accent);border-radius:6px;opacity:0;transition:top 140ms var(--xann-ease),left 140ms var(--xann-ease),width 140ms var(--xann-ease),height 140ms var(--xann-ease),opacity 120ms ease,border-color 120ms ease}' +
+          '.layer{--xann-accent:#b3b9f4;--xann-accent-hover:#c4c9f7;--xann-accent-foreground:#1d2252;--xann-primary:var(--xann-accent);--xann-primary-hover:var(--xann-accent-hover);--xann-ink:#f2f2f3;--xann-ink-dim:#a6a6ad;--xann-placeholder:#8a8a91;--xann-glass:rgba(20,20,22,.68);--xann-glass-strong:rgba(20,20,22,.86);--xann-hairline:rgba(255,255,255,.12);--xann-ease:cubic-bezier(.22,1,.36,1);--xann-dur-fast:120ms;--xann-dur:180ms;--xann-dur-panel:220ms;--xann-live:#6298ff;--xann-radius:14px;--xann-radius-control:9px;position:fixed;inset:0;pointer-events:none;z-index:2147483647;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:light dark}' +
+          '.box{position:fixed;box-sizing:border-box;left:0;top:0;width:0;height:0;pointer-events:none;border:2px solid var(--xann-accent);border-radius:6px;opacity:0;transition:top var(--xann-dur) var(--xann-ease),left var(--xann-dur) var(--xann-ease),width var(--xann-dur) var(--xann-ease),height var(--xann-dur) var(--xann-ease),opacity var(--xann-dur-fast) ease,border-color var(--xann-dur) ease}' +
           '.box.on{opacity:1}' +
           '.box.frozen{border-color:#d8dcff}' +
+          '.brackets{position:fixed;box-sizing:border-box;left:0;top:0;width:0;height:0;pointer-events:none;opacity:0;transition:top var(--xann-dur) var(--xann-ease),left var(--xann-dur) var(--xann-ease),width var(--xann-dur) var(--xann-ease),height var(--xann-dur) var(--xann-ease),opacity var(--xann-dur-fast) ease}' +
+          '.brackets.on{opacity:1}' +
+          '.brackets i{position:absolute;width:11px;height:11px;border:2px solid #d8dcff;border-radius:3px}' +
+          '.brackets i:nth-child(1){left:-2px;top:-2px;border-right:0;border-bottom:0}' +
+          '.brackets i:nth-child(2){right:-2px;top:-2px;border-left:0;border-bottom:0}' +
+          '.brackets i:nth-child(3){left:-2px;bottom:-2px;border-right:0;border-top:0}' +
+          '.brackets i:nth-child(4){right:-2px;bottom:-2px;border-left:0;border-top:0}' +
+          '.brackets.on i{animation:xann-bracket var(--xann-dur) var(--xann-ease)}' +
           '@keyframes xann-rise{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}' +
-          '.chip{position:fixed;padding:3px 7px;border-radius:6px;background:var(--xann-glass-strong);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);color:var(--xann-ink);font-size:11px;white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis;border:1px solid var(--xann-hairline);opacity:0;transition:top 140ms var(--xann-ease),left 140ms var(--xann-ease),opacity 120ms ease}' +
+          '@keyframes xann-in-rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}' +
+          '@keyframes xann-out-drop{from{opacity:1;transform:none}to{opacity:0;transform:translateY(8px)}}' +
+          '@keyframes xann-out-scale{from{opacity:1;transform:none}to{opacity:0;transform:scale(.6)}}' +
+          '@keyframes xann-bracket{from{opacity:0;transform:scale(.6)}to{opacity:1;transform:none}}' +
+          '@keyframes xann-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-3px)}40%{transform:translateX(3px)}60%{transform:translateX(-2px)}80%{transform:translateX(2px)}}' +
+          '@keyframes xann-pin-drop{from{opacity:0;transform:translateY(-6px) scale(.82)}to{opacity:1;transform:none}}' +
+          '@keyframes xann-ripple{from{transform:scale(.3);opacity:.9}to{transform:scale(1.9);opacity:0}}' +
+          '@keyframes xann-row-out{from{max-height:60px;opacity:1;padding-top:6px;padding-bottom:6px}to{max-height:0;opacity:0;padding-top:0;padding-bottom:0}}' +
+          '@keyframes xann-sweep{0%{transform:scaleX(0);opacity:1}70%{transform:scaleX(1);opacity:1}100%{transform:scaleX(1);opacity:0}}' +
+          '.chip{position:fixed;padding:3px 7px;border-radius:6px;background:var(--xann-glass-strong);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);color:var(--xann-ink);font-size:11px;white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis;border:1px solid var(--xann-hairline);opacity:0;transition:top var(--xann-dur) var(--xann-ease),left var(--xann-dur) var(--xann-ease),opacity var(--xann-dur-fast) ease}' +
           '.chip.on{opacity:1}' +
+          '.chip.shake{animation:xann-shake 200ms ease}' +
           '.chip b{font-weight:600;color:#e9e9ec}' +
           '.chip.refused{color:#ffe6a8;border-color:rgba(255,214,102,.4)}' +
           '.pins{position:fixed;inset:0;pointer-events:none}' +
           '.pin{position:fixed;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#26262a;color:#fff;font-size:10px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.4);border:1.5px solid #fff}' +
+          '.pin .pin-label{position:relative;z-index:1}' +
+          '.pin.fresh{animation:xann-pin-drop var(--xann-dur) var(--xann-ease)}' +
+          '.pin.leaving{animation:xann-out-scale 160ms ease forwards}' +
+          '.pin-ripple{position:absolute;left:50%;top:50%;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;border:2px solid rgba(216,220,255,.8);pointer-events:none;animation:xann-ripple 600ms ease-out forwards}' +
           '.pop{position:fixed;display:none;width:320px;box-sizing:border-box;padding:10px;border-radius:var(--xann-radius);pointer-events:auto;background:var(--xann-glass-strong);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);color:var(--xann-ink);border:1px solid var(--xann-hairline);box-shadow:0 18px 44px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.12);animation:xann-rise 130ms var(--xann-ease)}' +
           '.what{font-size:11px;color:var(--xann-ink-dim);margin:0 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
           '.retarget{display:flex;gap:6px;margin:0 0 6px}' +
@@ -548,11 +570,43 @@ export const PAGE_SCRIPT = String.raw`(() => {
           'button.danger{background:#b93a3a;border-color:rgba(244,160,160,.5);color:#fff}button.danger:hover{background:#c94747}' +
           'button[disabled]{opacity:.45;cursor:default}' +
           '.hint{margin-top:6px;font-size:10px;color:var(--xann-ink-dim);text-align:right}' +
-          '.toast{position:fixed;right:16px;bottom:72px;padding:6px 10px;border-radius:var(--xann-radius-control);background:var(--xann-glass-strong);backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);color:var(--xann-ink);font-size:12px;display:none;border:1px solid var(--xann-hairline);box-shadow:0 10px 26px rgba(0,0,0,.34)}' +
+          '.toast{position:fixed;right:16px;bottom:72px;padding:6px 10px;border-radius:var(--xann-radius-control);background:var(--xann-glass-strong);backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);color:var(--xann-ink);font-size:12px;display:none;border:1px solid var(--xann-hairline);box-shadow:0 10px 26px rgba(0,0,0,.34);opacity:0;transform:translateY(8px);transition:opacity var(--xann-dur) ease,transform var(--xann-dur) var(--xann-ease)}' +
+          '.toast.on{opacity:1;transform:none}' +
+          '.toast.warn{border-color:rgba(255,214,102,.45);color:#ffe6a8}' +
           '.bar{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);width:max-content;pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;row-gap:6px;padding:6px 8px;border-radius:var(--xann-radius);background:var(--xann-glass);backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);color:var(--xann-ink);box-shadow:0 18px 44px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.1);max-width:calc(100vw - 24px);box-sizing:border-box}' +
-          '.dot{width:8px;height:8px;border-radius:50%;background:#3ecf8e;flex-shrink:0}' +
-          '.dot.working{background:#f0b04b;box-shadow:0 0 0 3px rgba(240,176,75,.25)}' +
-          '.dot.review{background:#cfcfd6;box-shadow:0 0 0 3px rgba(207,207,214,.25)}' +
+          '.bar.in{animation:xann-in-rise var(--xann-dur) var(--xann-ease)}' +
+          '.bar.out{animation:xann-out-drop 160ms var(--xann-ease) forwards}' +
+          '.bar.panel{transition:width var(--xann-dur-panel) var(--xann-ease);flex-wrap:nowrap}' +
+          '.bar.flash{animation:xann-flash 240ms ease}' +
+          '.bar .group.enter{animation:xann-in-rise var(--xann-dur) var(--xann-ease)}' +
+          '.bar .sweep{position:absolute;left:10px;right:10px;top:0;height:2px;border-radius:2px;pointer-events:none;opacity:0;background:linear-gradient(90deg,transparent,#9cc0ff,#fff,#9cc0ff,transparent)}' +
+          '.bar .sweep.go{animation:xann-sweep 900ms cubic-bezier(.3,.7,.2,1) forwards}' +
+          '.live{position:fixed;inset:0;pointer-events:none;display:none}' +
+          '.live.on{display:block}' +
+          '.live-box{position:absolute;border:2px solid var(--xann-live);border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px rgba(98,152,255,.35);animation:xann-live-in var(--xann-dur) var(--xann-ease),xann-live-glow 2.6s ease-in-out infinite}' +
+          '.live-box.still{animation:none;box-shadow:0 0 0 1px rgba(98,152,255,.45)}' +
+          '.live-box .scan{position:absolute;left:0;right:0;top:0;height:42%;background:linear-gradient(to bottom,transparent,rgba(98,152,255,.3),transparent);animation:xann-live-scan 2.4s ease-in-out infinite}' +
+          '.live-box.still .scan{display:none}' +
+          '.live-box.leaving{animation:none;opacity:0;transition:opacity 160ms ease}' +
+          '@keyframes xann-live-in{from{opacity:0}to{opacity:1}}' +
+          '@keyframes xann-live-glow{0%,100%{box-shadow:0 0 0 1px rgba(98,152,255,.35),0 0 12px rgba(98,152,255,.2)}50%{box-shadow:0 0 0 1px rgba(98,152,255,.6),0 0 24px rgba(98,152,255,.38)}}' +
+          '@keyframes xann-live-scan{0%{transform:translateY(-120%)}100%{transform:translateY(260%)}}' +
+          '.veil{position:fixed;inset:0;pointer-events:none;background:rgba(16,15,24,.18);opacity:0;transition:opacity var(--xann-dur-fast) ease}' +
+          '.veil.on{opacity:1}' +
+          '.flyer{position:fixed;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#26262a;color:#fff;font-size:10px;font-weight:700;border:1.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.4);pointer-events:none;transition:transform 320ms var(--xann-ease),opacity 320ms ease}' +
+          // The agent's work shows as the app's thinking orbit: four blue dots circling a shared
+          // vertical axis, with a bob and a depth fade. The bar carries no status dot any more.
+          '.state{position:relative;display:none;width:20px;height:20px;flex:0 0 auto;perspective:48px;transform-style:preserve-3d}' +
+          '.state.working{display:inline-block}' +
+          '.orbit{position:absolute;inset:0;--xann-orbit-duration:3.2s;transform:rotateX(90deg);transform-style:preserve-3d;animation:xann-orbit-bob var(--xann-orbit-duration) ease-in-out infinite;animation-delay:calc(var(--xann-orbit-index) * -0.8s)}' +
+          '.orbit:nth-child(1){--xann-orbit-index:0;--xann-orbit-size:4px;--xann-orbit-radius:6px;--xann-orbit-phase:0deg;--xann-orbit-counter-phase:0deg;--xann-orbit-bob:1px;--xann-orbit-color:#6298ff}' +
+          '.orbit:nth-child(2){--xann-orbit-index:1;--xann-orbit-size:3px;--xann-orbit-radius:7px;--xann-orbit-phase:90deg;--xann-orbit-counter-phase:-90deg;--xann-orbit-bob:1.5px;--xann-orbit-color:#5cb1f6}' +
+          '.orbit:nth-child(3){--xann-orbit-index:2;--xann-orbit-size:2px;--xann-orbit-radius:6.5px;--xann-orbit-phase:180deg;--xann-orbit-counter-phase:-180deg;--xann-orbit-bob:2px;--xann-orbit-color:#99bcff}' +
+          '.orbit:nth-child(4){--xann-orbit-index:3;--xann-orbit-size:3px;--xann-orbit-radius:6px;--xann-orbit-phase:270deg;--xann-orbit-counter-phase:-270deg;--xann-orbit-bob:1.25px;--xann-orbit-color:#4972df}' +
+          '.orbit i{position:absolute;left:calc(50% - var(--xann-orbit-size) / 2);top:calc(50% - var(--xann-orbit-size) / 2);width:var(--xann-orbit-size);height:var(--xann-orbit-size);border-radius:50%;background:radial-gradient(circle at 30% 25%,#fff,var(--xann-orbit-color) 55%,#12306b);box-shadow:0 0 2px rgba(98,152,255,.45);animation:xann-orbit-spin var(--xann-orbit-duration) linear infinite,xann-orbit-depth var(--xann-orbit-duration) linear infinite;animation-delay:calc(var(--xann-orbit-index) * -0.8s)}' +
+          '@keyframes xann-orbit-spin{from{transform:rotateZ(0deg) translateX(var(--xann-orbit-radius)) rotateZ(0deg) rotateX(-90deg)}to{transform:rotateZ(360deg) translateX(var(--xann-orbit-radius)) rotateZ(-360deg) rotateX(-90deg)}}' +
+          '@keyframes xann-orbit-bob{0%,50%,100%{transform:translateY(0) rotateX(90deg)}25%{transform:translateY(calc(0px - var(--xann-orbit-bob))) rotateX(90deg)}75%{transform:translateY(var(--xann-orbit-bob)) rotateX(90deg)}}' +
+          '@keyframes xann-orbit-depth{0%,50%,100%{opacity:.8}25%{opacity:1}75%{opacity:.5}}' +
           '.bar .group{display:inline-flex;align-items:center;gap:6px}' +
           '.bar .group+.group{border-left:1px solid var(--xann-hairline);padding-left:8px;margin-left:2px}' +
           '.bar button{background:rgba(255,255,255,.06);border-color:transparent;color:var(--xann-ink);padding:5px 10px;border-radius:var(--xann-radius-control);white-space:nowrap;font-weight:500}' +
@@ -565,6 +619,13 @@ export const PAGE_SCRIPT = String.raw`(() => {
           '.bar button.danger{background:#b93a3a;border-color:rgba(244,160,160,.5);color:#fff}' +
           '.bar button.danger:hover{background:#c94747}' +
           '.bar button.icon-only,button.icon-only{width:28px;height:28px;padding:0;justify-content:center}' +
+          '.bar button:active{transform:scale(.97)}' +
+          '.bar .queue-count{display:inline-block}' +
+          '.bar .queue-count.tick{animation:xann-tick 220ms var(--xann-ease)}' +
+          '@keyframes xann-tick{0%,100%{transform:scale(1)}45%{transform:scale(1.35)}}' +
+          '.box.flash{animation:xann-flash 240ms ease}' +
+          '@keyframes xann-flash{50%{box-shadow:0 0 0 4px rgba(179,185,244,.4)}}' +
+          '.layer.paused *{animation-play-state:paused!important}' +
           '.bar-prompt{all:unset;box-sizing:border-box;width:210px;padding:5px 10px;border-radius:var(--xann-radius-control);background:rgba(255,255,255,.07);border:1px solid var(--xann-hairline);color:var(--xann-ink);font-size:12px;transition:border-color 120ms ease,background 120ms ease}' +
           '.bar-prompt::placeholder{color:var(--xann-placeholder)}' +
           '.bar-prompt:focus{border-color:rgba(255,255,255,.4);background:rgba(255,255,255,.12);box-shadow:0 0 0 2px rgba(255,255,255,.1)}' +
@@ -573,14 +634,20 @@ export const PAGE_SCRIPT = String.raw`(() => {
           '.seg-group button{border:none;background:transparent;padding:3px 9px;font-size:11px;border-radius:7px}' +
           '.seg-group button[aria-pressed="true"]{background:rgba(255,255,255,.22);color:#fff}' +
           '.drawer{position:fixed;bottom:72px;left:50%;transform:translateX(-50%);pointer-events:auto;display:none;width:min(420px,calc(100vw - 24px));max-height:240px;overflow:auto;padding:10px;border-radius:var(--xann-radius);background:var(--xann-glass-strong);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);color:var(--xann-ink);border:1px solid var(--xann-hairline);box-shadow:0 18px 44px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.12);box-sizing:border-box;animation:xann-rise 130ms var(--xann-ease)}' +
+          '.drawer.out{animation:xann-out-drop 160ms var(--xann-ease) forwards}' +
           '.drawer-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:11px;color:var(--xann-ink-dim)}' +
           '.drawer-list{display:flex;flex-direction:column;gap:6px}' +
           '.drawer-item{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:var(--xann-radius-control);background:rgba(255,255,255,.06);font-size:12px}' +
+          '.drawer-item.fresh{animation:xann-in-rise var(--xann-dur) var(--xann-ease)}' +
+          '.drawer-item.removing{overflow:hidden;animation:xann-row-out 160ms ease forwards}' +
           '.drawer-item-meta{font-size:11px;color:var(--xann-ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
           '.status-pill{font-size:11px;color:var(--xann-ink-dim);padding:0 4px;white-space:nowrap}' +
+          '.status-pill.shine{background-image:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);background-size:220% 100%;animation:xann-shine 400ms ease}' +
+          '@keyframes xann-shine{from{background-position:180% 0}to{background-position:-80% 0}}' +
           '@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.bar{background:rgba(16,15,24,.95)}.pop,.drawer,.chip,.toast{background:rgba(16,15,24,.97)}}' +
-          '@media (forced-colors:active){.bar,.pop,.drawer,.chip,.toast{background:Canvas!important;backdrop-filter:none!important;color:CanvasText!important;border-color:ButtonText!important}.box{border-color:Highlight!important;background:transparent!important}.bar button{color:ButtonText!important;border-color:ButtonText!important}}' +
-          '@media (prefers-reduced-motion:reduce){.box,.chip,.pop,.drawer{transition:none!important;animation:none!important}}'
+          '@media (forced-colors:active){.bar,.pop,.drawer,.chip,.toast{background:Canvas!important;backdrop-filter:none!important;color:CanvasText!important;border-color:ButtonText!important}.box{border-color:Highlight!important;background:transparent!important}.bar button{color:ButtonText!important;border-color:ButtonText!important}.orbit i{background:ButtonText;box-shadow:none}.live-box{border-color:Highlight!important;box-shadow:none!important}.live-box .scan{display:none!important}.veil{display:none!important}}' +
+          // Reduced motion keeps the four dots, in their resting ring, without sweeping or bobbing.
+          '@media (prefers-reduced-motion:reduce){.box,.chip,.pop,.drawer{transition:none!important;animation:none!important}.state{perspective:none}.orbit,.orbit i{animation:none!important}.orbit i{transform:rotateZ(var(--xann-orbit-phase)) translateX(var(--xann-orbit-radius)) rotateZ(var(--xann-orbit-counter-phase)) rotateX(-90deg);opacity:1}.bar,.bar .group,.bar .sweep,.chip.shake,.toast,.pin,.pin-ripple,.drawer-item,.live-box,.live-box .scan,.veil,.flyer,.brackets,.brackets i,.status-pill{animation:none!important;transition:none!important}.veil,.pin-ripple{display:none!important}.live-box .scan{display:none!important}}'
         // Small original glyphs: no icon library reaches an injected page, and page CSP does not block
         // inline SVG markup. Strokes use currentColor so pressed and primary states recolor them.
         const ICONS = {
@@ -596,6 +663,8 @@ export const PAGE_SCRIPT = String.raw`(() => {
           options: '<path d="M4 5h6v6H4zM14 5h6v6h-6zM9 14h6v6H9z"/>'
         }
         const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>'
+        // One track per orbiting dot; INSPECT_CSS places and staggers them.
+        const ORBIT = '<span class="orbit"><i></i></span>'.repeat(4)
         const label = element => {
           const tag = element.tagName.toLowerCase()
           const id = element.id ? '#' + element.id : ''
@@ -637,7 +706,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
           host.setAttribute('data-harness-annotation-overlay', '')
           host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;'
           const shadow = host.attachShadow({ mode: 'closed' })
-          shadow.innerHTML = '<style>' + INSPECT_CSS + '</style><div class="layer"><div class="pins"></div><div class="box"></div><div class="chip"></div>' +
+          shadow.innerHTML = '<style>' + INSPECT_CSS + '</style><div class="layer"><div class="pins"></div><div class="live"></div><div class="box"></div><div class="brackets"><i></i><i></i><i></i><i></i></div><div class="chip"></div><div class="veil"></div>' +
             '<div class="pop" role="dialog" aria-label="Annotate"><p class="what"></p>' +
             '<div class="retarget" role="group" aria-label="Change the target component" style="display:none">' +
             '<button data-retarget="parent" title="Annotate the component around this one (Alt+Up)">' + icon('parent') + 'Parent</button>' +
@@ -648,7 +717,8 @@ export const PAGE_SCRIPT = String.raw`(() => {
             '<div class="hint">Esc cancel · ⌘↵ annotate &amp; send · ⌥↑ parent · the agent can read every annotation</div></div>' +
             '<div class="drawer" role="region" aria-label="Queued annotations"><div class="drawer-head"><span class="drawer-title">Queued annotations</span><button data-bar-action="clear-queue">Clear</button></div><div class="drawer-list"></div></div>' +
             '<div class="bar" role="toolbar" aria-label="Live annotator">' +
-            '<span class="dot" title="Annotator status"></span>' +
+            '<span class="sweep" aria-hidden="true"></span>' +
+            '<span class="state" title="Agent working…" aria-hidden="true">' + ORBIT + '</span>' +
             '<span class="group">' +
             '<button data-bar-action="toggle-pick" aria-pressed="' + (pickActive ? 'true' : 'false') + '" title="Toggle element picker (disable to click and navigate normally)">' + icon('pick') + 'Pick</button>' +
             '<button data-bar-action="toggle-queue" title="View queued annotations">' + icon('queue') + '<span class="queue-count">0</span> queued</button>' +
@@ -683,13 +753,16 @@ export const PAGE_SCRIPT = String.raw`(() => {
             '</div>' +
             '<div class="toast" role="status"></div></div>'
           const $ = selector => shadow.querySelector(selector)
+          const reducedMotion = () => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches } catch { return false } }
           const state = {
             captureId, host, shadow, listeners: [], hovered: null, refusal: null, pointer: null, frozen: null, frame: 0,
             pickActive, drawerOpen: false, localQueued: [], syncedQueued: null, agentBusy: false, review: null, alternatives: false, variants: null, variant: 1,
+            activeNotes: [], motion: !reducedMotion(), mode: 'steer', swapTimer: 0, shownRefusal: '', pinNodes: new Map(), rowNodes: new Map(), liveNodes: new Map(),
             events: [],
+            layer: $('.layer'), live: $('.live'), brackets: $('.brackets'), veil: $('.veil'), sweep: $('.sweep'),
             pins: $('.pins'), box: $('.box'), chip: $('.chip'), pop: $('.pop'), what: $('.what'), input: $('textarea'),
             retargetRow: $('.retarget'), parentBtn: $('[data-retarget="parent"]'), childBtn: $('[data-retarget="child"]'), path: [],
-            drawer: $('.drawer'), drawerList: $('.drawer-list'), bar: $('.bar'), dot: $('.dot'),
+            drawer: $('.drawer'), drawerList: $('.drawer-list'), bar: $('.bar'), stateDot: $('.state'),
             pickBtn: $('[data-bar-action="toggle-pick"]'), queueBtn: $('[data-bar-action="toggle-queue"]'), queueCount: $('.queue-count'),
             steerGroup: $('.steer-group'), barPrompt: $('.bar-prompt'), sendBatchBtn: $('[data-bar-action="send-batch"]'), sendLabel: $('[data-bar-action="send-batch"] .label'),
             altBtn: $('[data-bar-action="toggle-alternatives"]'), variantsGroup: $('.variants-group'),
@@ -698,6 +771,12 @@ export const PAGE_SCRIPT = String.raw`(() => {
             toast: $('.toast'), toastTimer: 0
           }
           inspect = state
+          try {
+            const motionQuery = matchMedia('(prefers-reduced-motion: reduce)')
+            const updateMotion = event => { state.motion = !event.matches }
+            motionQuery.addEventListener('change', updateMotion)
+            state.listeners.push(() => motionQuery.removeEventListener('change', updateMotion))
+          } catch {}
           const on = (node, type, handler, options = true) => {
             node.addEventListener(type, handler, options)
             state.listeners.push(() => node.removeEventListener(type, handler, options))
@@ -727,15 +806,120 @@ export const PAGE_SCRIPT = String.raw`(() => {
               }
             }
           }
+          // ---- Motion. Every effect follows a change of state, never the 300ms poll: entrances sit on
+          // newly created nodes, and the tray morphs only when its group changes.
+          const animateOnce = (node, name, ms) => {
+            if (!state.motion || !node) return
+            node.classList.remove(name)
+            void node.offsetWidth
+            node.classList.add(name)
+            setTimeout(() => node.classList.remove(name), ms)
+          }
+          const targetRect = item => {
+            if (!item || !item.target || item.target.kind === 'page') return null
+            if (item.url && item.url !== location.href) return null
+            try {
+              const matched = resolve(item.target)
+              if (matched.state !== 'matched') return null
+              const rect = matched.element ? matched.element.getBoundingClientRect() : matched.range ? matched.range.getBoundingClientRect() : matched.segments?.length ? unionRect(segmentRects(matched.segments)) : null
+              if (!rect || (rect.width <= 0 && rect.height <= 0)) return null
+              return rect
+            } catch { return null }
+          }
+          const groupFor = mode => mode === 'review' ? state.reviewGroup : mode === 'variants' ? state.variantsGroup : state.steerGroup
+          const showGroups = mode => {
+            state.variantsGroup.style.display = mode === 'variants' ? 'flex' : 'none'
+            state.steerGroup.style.display = mode === 'steer' ? 'flex' : 'none'
+            state.reviewGroup.style.display = mode === 'review' ? 'flex' : 'none'
+          }
+          // The tray glides to the width its new controls need, measured once per mode change. Width is
+          // a layout property, so this runs only on a group swap and is cleared when it settles; reduced
+          // motion swaps instantly.
+          const swapTray = mode => {
+            if (mode === state.mode) { showGroups(mode); return }
+            const bar = state.bar
+            state.mode = mode
+            bar.classList.remove('panel')
+            bar.style.transition = 'none'
+            const from = bar.getBoundingClientRect().width
+            if (!state.motion || from < 1 || from >= innerWidth - 26) { showGroups(mode); bar.style.transition = ''; return }
+            bar.style.width = from + 'px'
+            showGroups(mode)
+            bar.style.width = 'max-content'
+            const to = bar.getBoundingClientRect().width
+            bar.style.width = from + 'px'
+            if (to < 1) { bar.style.width = ''; bar.style.transition = ''; return }
+            void bar.offsetWidth
+            bar.style.transition = ''
+            bar.classList.add('panel')
+            bar.style.width = to + 'px'
+            const incoming = groupFor(mode)
+            incoming.classList.remove('enter')
+            void incoming.offsetWidth
+            incoming.classList.add('enter')
+            if (mode === 'review') animateOnce(incoming.querySelector('.status-pill'), 'shine', 400)
+            if (state.swapTimer) clearTimeout(state.swapTimer)
+            state.swapTimer = setTimeout(() => {
+              state.swapTimer = 0
+              bar.style.width = ''
+              bar.classList.remove('panel')
+              incoming.classList.remove('enter')
+            }, 300)
+          }
+          // Rows are keyed by note id so the poll re-renders text instead of replaying an entrance.
+          const renderDrawer = list => {
+            const seen = new Set()
+            list.forEach((item, index) => {
+              const key = item.id || 'i' + index
+              seen.add(key)
+              let row = state.rowNodes.get(key)
+              if (!row) {
+                row = document.createElement('div')
+                row.className = 'drawer-item fresh'
+                const info = document.createElement('div')
+                info.style.minWidth = '0'
+                const title = document.createElement('div')
+                title.className = 'drawer-item-title'
+                const meta = document.createElement('div')
+                meta.className = 'drawer-item-meta'
+                info.append(title, meta)
+                const del = document.createElement('button')
+                del.className = 'icon-only'
+                del.innerHTML = icon('close')
+                del.setAttribute('aria-label', 'Remove annotation')
+                row.append(info, del)
+                state.rowNodes.set(key, row)
+                if (state.motion) row.style.animationDelay = Math.min(index, 6) * 30 + 'ms'
+                row.addEventListener('animationend', () => { row.classList.remove('fresh'); row.style.animationDelay = '' }, { once: true })
+              }
+              row.querySelector('.drawer-item-title').textContent = '#' + (index + 1) + ' ' + bounded(item.body, 80)
+              row.querySelector('.drawer-item-meta').textContent = item.label || ''
+              const del = row.querySelector('button.icon-only')
+              if (item.id) del.setAttribute('data-remove-id', item.id)
+              else del.removeAttribute('data-remove-id')
+              del.setAttribute('data-remove-index', String(index))
+              state.drawerList.append(row)
+            })
+            for (const [key, row] of state.rowNodes) {
+              if (seen.has(key)) continue
+              state.rowNodes.delete(key)
+              row.classList.remove('fresh')
+              row.classList.add('removing')
+              setTimeout(() => row.remove(), 170)
+            }
+          }
           const renderToolbar = () => {
             const list = currentQueue()
             state.pickBtn.setAttribute('aria-pressed', state.pickActive ? 'true' : 'false')
-            state.queueCount.textContent = String(list.length)
+            const count = String(list.length)
+            if (state.queueCount.textContent !== count) {
+              state.queueCount.textContent = count
+              animateOnce(state.queueCount, 'tick', 220)
+            }
             const working = state.agentBusy || state.review?.status === 'working'
             const reviewing = state.review?.status === 'review'
             const choosing = Boolean(state.variants) && !reviewing
             state.altBtn.setAttribute('aria-pressed', state.alternatives ? 'true' : 'false')
-            state.variantsGroup.style.display = choosing ? 'flex' : 'none'
             if (choosing) {
               state.variantBtns.forEach((button, index) => {
                 button.setAttribute('aria-pressed', state.variant === index + 1 ? 'true' : 'false')
@@ -743,10 +927,8 @@ export const PAGE_SCRIPT = String.raw`(() => {
               })
               applyVariant()
             }
-            state.dot.className = 'dot' + (working ? ' working' : reviewing ? ' review' : '')
+            state.stateDot.className = working ? 'state working' : 'state'
             state.sendLabel.textContent = working ? 'Queue' : 'Send'
-            state.steerGroup.style.display = reviewing || choosing ? 'none' : 'flex'
-            state.reviewGroup.style.display = reviewing ? 'flex' : 'none'
             if (reviewing) {
               const view = state.review.view === 'before' ? 'before' : 'after'
               state.beforeBtn.setAttribute('aria-pressed', view === 'before' ? 'true' : 'false')
@@ -754,51 +936,126 @@ export const PAGE_SCRIPT = String.raw`(() => {
               state.beforeBtn.disabled = !state.review.canToggle
               state.afterBtn.disabled = !state.review.canToggle
             }
+            // Everything that changes the tray's content is set before it is measured, so the morph
+            // lands on the width the tray actually settles at.
+            swapTray(reviewing ? 'review' : choosing ? 'variants' : 'steer')
             if (!list.length) state.drawerOpen = false
             state.drawer.style.display = state.drawerOpen ? 'block' : 'none'
-            if (state.drawerOpen) {
-              state.drawerList.innerHTML = ''
-              list.forEach((item, index) => {
-                const row = document.createElement('div')
-                row.className = 'drawer-item'
-                const info = document.createElement('div')
-                info.style.minWidth = '0'
-                const title = document.createElement('div')
-                title.textContent = '#' + (index + 1) + ' ' + bounded(item.body, 80)
-                const meta = document.createElement('div')
-                meta.className = 'drawer-item-meta'
-                meta.textContent = item.label || ''
-                info.append(title, meta)
-                const del = document.createElement('button')
-                del.className = 'icon-only'
-                del.innerHTML = icon('close')
-                del.setAttribute('aria-label', 'Remove annotation')
-                if (item.id) del.setAttribute('data-remove-id', item.id)
-                del.setAttribute('data-remove-index', String(index))
-                row.append(info, del)
-                state.drawerList.append(row)
-              })
-            }
+            if (state.drawerOpen) renderDrawer(list)
           }
           const renderPins = () => {
-            state.pins.innerHTML = ''
             const list = currentQueue()
+            const seen = new Set()
             list.forEach((item, index) => {
-              if (!item.target || item.target.kind === 'page') return
-              if (item.url && item.url !== location.href) return
-              try {
-                const matched = resolve(item.target)
-                if (matched.state !== 'matched') return
-                const rect = matched.element ? matched.element.getBoundingClientRect() : matched.range ? matched.range.getBoundingClientRect() : matched.segments?.length ? unionRect(segmentRects(matched.segments)) : null
-                if (!rect || (rect.width <= 0 && rect.height <= 0)) return
-                const pin = document.createElement('div')
-                pin.className = 'pin'
-                pin.textContent = String(index + 1)
-                pin.style.left = Math.max(2, Math.min(innerWidth - 22, rect.left - 6)) + 'px'
-                pin.style.top = Math.max(2, Math.min(innerHeight - 22, rect.top - 8)) + 'px'
+              const rect = targetRect(item)
+              if (!rect) return
+              const key = item.id || 'i' + index
+              seen.add(key)
+              let pin = state.pinNodes.get(key)
+              if (!pin) {
+                pin = document.createElement('div')
+                pin.className = 'pin fresh'
+                pin.innerHTML = '<span class="pin-label"></span>'
+                const ripple = document.createElement('span')
+                ripple.className = 'pin-ripple'
+                pin.append(ripple)
+                state.pinNodes.set(key, pin)
                 state.pins.append(pin)
-              } catch {}
+                if (state.motion) pin.addEventListener('animationend', () => pin.classList.remove('fresh'), { once: true })
+                else pin.classList.remove('fresh')
+                setTimeout(() => ripple.remove(), 620)
+              }
+              pin.querySelector('.pin-label').textContent = String(index + 1)
+              pin.style.left = Math.max(2, Math.min(innerWidth - 22, rect.left - 6)) + 'px'
+              pin.style.top = Math.max(2, Math.min(innerHeight - 22, rect.top - 8)) + 'px'
             })
+            for (const [key, pin] of state.pinNodes) {
+              if (seen.has(key)) continue
+              state.pinNodes.delete(key)
+              if (!state.motion) { pin.remove(); continue }
+              pin.classList.add('leaving')
+              setTimeout(() => pin.remove(), 170)
+            }
+          }
+          // The components of the batch the agent is changing: one blue box each, with a scan band that
+          // moves while the work runs. Drawn on the overlay only; the page is never touched.
+          const renderLive = () => {
+            const list = Array.isArray(state.activeNotes) ? state.activeNotes : []
+            const seen = new Set()
+            list.forEach((item, index) => {
+              const rect = targetRect(item)
+              if (!rect) return
+              const key = item.id || 'i' + index
+              seen.add(key)
+              let box = state.liveNodes.get(key)
+              if (!box) {
+                box = document.createElement('div')
+                box.className = 'live-box' + (index > 5 ? ' still' : '')
+                if (index <= 5 && state.motion) {
+                  const scan = document.createElement('span')
+                  scan.className = 'scan'
+                  scan.style.animationDelay = '-' + index * 180 + 'ms'
+                  box.append(scan)
+                  box.style.animationDelay = '-' + index * 180 + 'ms'
+                }
+                state.liveNodes.set(key, box)
+                state.live.append(box)
+              }
+              box.style.left = rect.left + 'px'
+              box.style.top = rect.top + 'px'
+              box.style.width = rect.width + 'px'
+              box.style.height = rect.height + 'px'
+            })
+            for (const [key, box] of state.liveNodes) {
+              if (seen.has(key)) continue
+              state.liveNodes.delete(key)
+              if (!state.motion) { box.remove(); continue }
+              box.classList.add('leaving')
+              setTimeout(() => box.remove(), 170)
+            }
+            state.live.classList.toggle('on', state.liveNodes.size > 0)
+          }
+          // Sending: the queued pins leave together, the tray sweeps once, and the orbit starts before
+          // the next poll so the click has an answer at once.
+          const flyPins = () => {
+            if (!state.motion || !state.pinNodes.size) return
+            const target = state.queueBtn.getBoundingClientRect()
+            const to = { x: target.left + target.width / 2, y: target.top + target.height / 2 }
+            let count = 0
+            for (const pin of state.pinNodes.values()) {
+              if (count >= 8) break
+              const rect = pin.getBoundingClientRect()
+              if (!rect.width) continue
+              const flyer = document.createElement('div')
+              flyer.className = 'flyer'
+              flyer.textContent = pin.querySelector('.pin-label')?.textContent || ''
+              flyer.style.left = rect.left + 'px'
+              flyer.style.top = rect.top + 'px'
+              state.layer.append(flyer)
+              const dx = to.x - (rect.left + rect.width / 2)
+              const dy = to.y - (rect.top + rect.height / 2)
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                flyer.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(.4)'
+                flyer.style.opacity = '0'
+              }))
+              setTimeout(() => flyer.remove(), 380)
+              count += 1
+            }
+          }
+          const sweepTray = () => {
+            if (!state.motion) return
+            state.sweep.classList.remove('go')
+            void state.sweep.offsetWidth
+            state.sweep.classList.add('go')
+            setTimeout(() => state.sweep.classList.remove('go'), 950)
+          }
+          // A view swap darkens the page for one beat, so Before/After and a chosen variant land as one
+          // change rather than a flash. Nothing on the page itself is styled or hidden.
+          const veil = work => {
+            if (!state.motion) { work(); return }
+            state.veil.classList.add('on')
+            work()
+            setTimeout(() => state.veil.classList.remove('on'), 140)
           }
           const hideBox = () => state.box.classList.remove('on')
           const hideChip = () => state.chip.classList.remove('on')
@@ -815,23 +1072,32 @@ export const PAGE_SCRIPT = String.raw`(() => {
           // ease-out-quint), snaps into place the first time, then fades in.
           const placeBox = rect => {
             const firstShow = !state.box.classList.contains('on')
-            if (firstShow) state.box.style.transition = 'none'
+            if (firstShow) { state.box.style.transition = 'none'; state.brackets.style.transition = 'none' }
             Object.assign(state.box.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' })
-            if (firstShow) { void state.box.offsetWidth; state.box.style.transition = ''; state.box.classList.add('on') }
+            Object.assign(state.brackets.style, { left: rect.left - 3 + 'px', top: rect.top - 3 + 'px', width: rect.width + 6 + 'px', height: rect.height + 6 + 'px' })
+            if (firstShow) { void state.box.offsetWidth; state.box.style.transition = ''; state.brackets.style.transition = ''; state.box.classList.add('on') }
           }
           const paint = () => {
             state.frame = 0
             renderPins()
+            renderLive()
             if (!state.pickActive) {
               hideBox()
               hideChip()
+              state.brackets.classList.remove('on')
               return
             }
             const current = state.frozen ?? (state.hovered ? { element: state.hovered } : null)
             state.chip.classList.remove('refused')
+            if (!state.refusal) state.shownRefusal = ''
             if (!current && state.refusal && state.pointer) {
               // Say why nothing is outlined instead of staying silent.
               hideBox()
+              state.brackets.classList.remove('on')
+              if (state.shownRefusal !== state.refusal) {
+                state.shownRefusal = state.refusal
+                animateOnce(state.chip, 'shake', 200)
+              }
               state.chip.textContent = state.refusal
               state.chip.classList.add('refused')
               showChip(() => place(state.chip, { left: state.pointer.x + 12, top: state.pointer.y + 14, bottom: state.pointer.y + 14 }, Math.min(360, state.chip.offsetWidth || 240), 20, 0))
@@ -841,11 +1107,13 @@ export const PAGE_SCRIPT = String.raw`(() => {
             if (!current || detached) {
               hideBox()
               hideChip()
+              state.brackets.classList.remove('on')
               return
             }
             const rect = rectOf(current)
             placeBox(rect)
             state.box.classList.toggle('frozen', Boolean(state.frozen))
+            state.brackets.classList.toggle('on', Boolean(state.frozen))
             if (state.frozen) {
               hideChip()
               place(state.pop, rect, 320, state.pop.offsetHeight || 170, 8)
@@ -895,7 +1163,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
             if (!current) return
             if (direction === 'parent') {
               const found = ancestorOf(current)
-              if (!found.element) { showToast(found.stop); return }
+              if (!found.element) { showToast(found.stop, 'warn'); return }
               state.path.push(found.element)
               showTarget({ target: describe(found.element, true), element: found.element })
               return
@@ -936,6 +1204,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
               state.localQueued = sync.queued.slice()
             }
             if (typeof sync.agentBusy === 'boolean') state.agentBusy = sync.agentBusy
+            if ('active' in sync) state.activeNotes = Array.isArray(sync.active) ? sync.active : []
             if ('review' in sync) state.review = sync.review ?? null
             if ('variants' in sync) {
               const next = sync.variants && typeof sync.variants === 'object' ? sync.variants : null
@@ -988,12 +1257,15 @@ export const PAGE_SCRIPT = String.raw`(() => {
             const prompt = state.barPrompt.value.trim()
             const list = currentQueue()
             if (!list.length && !prompt) {
-              showToast('Pick an element to annotate or type instructions first.')
+              showToast('Pick an element to annotate or type instructions first.', 'warn')
               state.barPrompt.focus()
               return
             }
             state.barPrompt.value = ''
             state.drawerOpen = false
+            flyPins()
+            sweepTray()
+            state.agentBusy = true
             state.localQueued = []
             if (state.syncedQueued) state.syncedQueued = []
             pushCommand({ kind: 'sendBatch', prompt: cp(prompt).slice(0, 10000).join(''), url: location.href, title: bounded(document.title, 200), documentId, alternatives: state.alternatives })
@@ -1050,14 +1322,26 @@ export const PAGE_SCRIPT = String.raw`(() => {
               setPick(!state.pickActive)
               pushCommand({ kind: 'pick', active: state.pickActive })
             } else if (action === 'toggle-queue') {
+              if (state.drawerOpen && state.motion) {
+                // Close the drawer with its rows sliding away, then settle the state.
+                const drawer = state.drawer
+                drawer.classList.add('out')
+                setTimeout(() => {
+                  drawer.classList.remove('out')
+                  state.drawerOpen = false
+                  renderToolbar()
+                }, 160)
+                return
+              }
               state.drawerOpen = !state.drawerOpen
               renderToolbar()
             } else if (action === 'toggle-alternatives') {
               state.alternatives = !state.alternatives
               renderToolbar()
             } else if (action === 'variant-1' || action === 'variant-2' || action === 'variant-3') {
-              state.variant = Number(action.slice(-1))
-              renderToolbar()
+              const chosen = Number(action.slice(-1))
+              if (chosen === state.variant) return
+              veil(() => { state.variant = chosen; renderToolbar() })
             } else if (action === 'variant-accept') {
               if (!state.variants) return
               pushCommand({ kind: 'variantAccept', variant: state.variant })
@@ -1067,16 +1351,20 @@ export const PAGE_SCRIPT = String.raw`(() => {
               submitBatch()
             } else if (action === 'view-before' || action === 'view-after') {
               const view = action === 'view-before' ? 'before' : 'after'
-              if (state.review) state.review.view = view
-              pushCommand({ kind: 'reviewPreview', view })
-              renderToolbar()
+              veil(() => {
+                if (state.review) state.review.view = view
+                pushCommand({ kind: 'reviewPreview', view })
+                renderToolbar()
+              })
             } else if (action === 'review-apply') {
               state.review = null
               pushCommand({ kind: 'reviewApply' })
+              animateOnce(state.bar, 'flash', 240)
               renderToolbar()
             } else if (action === 'review-discard') {
               state.review = null
               pushCommand({ kind: 'reviewDiscard' })
+              animateOnce(state.bar, 'flash', 200)
               renderToolbar()
             } else if (action === 'review-more') {
               state.review = null
@@ -1086,8 +1374,20 @@ export const PAGE_SCRIPT = String.raw`(() => {
             } else if (action === 'close') {
               pushCommand({ kind: 'detach' })
               setPick(false)
-              state.bar.style.display = 'none'
-              state.drawer.style.display = 'none'
+              state.live.classList.remove('on')
+              if (!state.motion) {
+                state.bar.style.display = 'none'
+                state.drawer.style.display = 'none'
+              } else {
+                state.bar.classList.add('out')
+                state.drawer.classList.add('out')
+                setTimeout(() => {
+                  state.bar.style.display = 'none'
+                  state.drawer.style.display = 'none'
+                  state.bar.classList.remove('out')
+                  state.drawer.classList.remove('out')
+                }, 170)
+              }
             }
           }, false)
           on(state.drawer, 'click', event => {
@@ -1150,13 +1450,13 @@ export const PAGE_SCRIPT = String.raw`(() => {
                 let selected = null
                 try { selected = currentSelection() } catch { selected = null }
                 if (selected) openPopover(selected)
-                else if (!getSelection()?.isCollapsed) showToast('This selection can\u2019t be annotated: it is too long or crosses a form field or private content.')
+                else if (!getSelection()?.isCollapsed) showToast('This selection can\u2019t be annotated: it is too long or crosses a form field or private content.', 'warn')
                 return
               }
               if (event.type !== 'click' || moved) return
               down = null
               const found = pick(event)
-              if (found.refusal) { showToast(found.refusal); return }
+              if (found.refusal) { showToast(found.refusal, 'warn'); return }
               if (!found.element || found.element !== start.element) return
               openPopover({ target: describe(found.element, true), element: found.element })
             }, { capture: true, passive: false })
@@ -1179,16 +1479,25 @@ export const PAGE_SCRIPT = String.raw`(() => {
           on(window, 'hashchange', repaint)
           on(window, 'scroll', repaint, { capture: true, passive: true })
           on(window, 'resize', repaint)
+          // Loops stop while the tab is hidden; they resume when it is shown again.
+          on(document, 'visibilitychange', () => {
+            state.layer.classList.toggle('paused', document.visibilityState === 'hidden')
+          }, false)
           document.documentElement.append(host)
           return state
         }
-        const showToast = text => {
+        const showToast = (text, tone) => {
           if (!inspect) return
           const state = inspect
           state.toast.textContent = bounded(text, 120)
+          state.toast.classList.toggle('warn', tone === 'warn')
           state.toast.style.display = 'block'
+          requestAnimationFrame(() => state.toast.classList.add('on'))
           clearTimeout(state.toastTimer)
-          state.toastTimer = setTimeout(() => { state.toast.style.display = 'none' }, 2200)
+          state.toastTimer = setTimeout(() => {
+            state.toast.classList.remove('on')
+            state.toastTimer = setTimeout(() => { state.toast.style.display = 'none' }, 200)
+          }, 2200)
         }
         return operation => {
           switch (operation.operation) {
@@ -1355,6 +1664,8 @@ export interface ToolbarReviewState {
 export interface ToolbarSyncState {
   pickActive?: boolean
   queued?: ToolbarQueuedItem[]
+  /** The notes of the batch the agent is changing now (null when nothing is in flight). */
+  active?: ToolbarQueuedItem[] | null
   agentBusy?: boolean
   review?: ToolbarReviewState | null
   /** Three alternatives are in the source and the person is choosing one (Annotate live). */

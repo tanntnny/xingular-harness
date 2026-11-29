@@ -12,9 +12,17 @@ description: Use when designing, building, testing, packaging, or installing a H
 5. For a TUI audit, examine information hierarchy, layout, navigation, keyboard and focus, states, errors, accessibility and narrow and wide terminals. Study source and published screenshots as available; record which claims each source supports. Capture terminal images only with an available, authorized capture mechanism. A PTY text capture is not a screenshot; explicitly report unavailable visual evidence.
 6. Test registration, behavior, failure and cancellation paths, non-interactive fallback, and trust/permission boundaries. Run relevant checks. Use `plugin_propose` with a name, description and complete text files (omit `package.json`) to submit the package for person-controlled review. It does not install, enable or trust the plugin. Report the proposal ID, evidence and checks actually performed.
 
+## Creating a new skill
+
+A skill you write for the person goes through `request_skill`, never `plugin_propose`, and never a file you write into `.agents/skills`, `.pi/skills` or another skills folder. The person reviews it and saves it to their library.
+
+- `instructions` is the `SKILL.md` body: when it applies, the steps, and how to check the result. The harness writes the `name` and `description` frontmatter.
+- `files` carries the rest of the folder, keyed by path inside it: long or optional material in `references/<topic>.md`, deterministic helpers in `scripts/<name>.py` (or `.sh`, `.js`), templates and data in `assets/`. Keep `SKILL.md` short and point to each file by its relative path, such as "read `references/api.md` when…" or "run `python3 scripts/check.py`". Scripts are saved as text, not executable.
+- Use files only when the skill needs them; a short procedure is one `SKILL.md`.
+
 ## Installing an existing skill or plugin
 
-A skill is a folder with a `SKILL.md`. Copy the whole folder, never only the `SKILL.md`, into a scope a session reads:
+This section is for copying a skill or plugin someone else already wrote. A skill is a folder with a `SKILL.md`. Copy the whole folder, never only the `SKILL.md`, into a scope a session reads:
 
 | Scope | Folder | Who writes it |
 |---|---|---|
@@ -27,7 +35,7 @@ A skill is a folder with a `SKILL.md`. Copy the whole folder, never only the `SK
 - For a pasted folder or repository address, clone it into a temporary folder inside the workspace, find `<name>/SKILL.md`, and copy that folder whole. A `tree` or `blob` page address is not a package address: install the repository itself, or copy the skill folder as above. Never write into `.claude/skills`; this harness does not read it.
 - A skill installed this way is available in the next session, not this one; say so.
 - A variant holds `SKILL.md` and flat `scripts/` files only, so a skill with a `reference/` folder stays in the scopes above.
-- `plugin_propose` is for a package you write. Do not propose someone else's skill as a way to install it: a proposal carries text only, is capped at 1 MiB, and becomes a local copy with no update path.
+- `plugin_propose` is for a package with extensions or other parts you write; a skill on its own goes through `request_skill`. Do not propose someone else's skill as a way to install it: a proposal carries text only, is capped at 1 MiB, and becomes a local copy with no update path.
 
 When the person asks for a variant, library, Hub or package install, name the exact step (`/skills`, `/components`, `/hub`, `/plugins`) and the source, and leave the commit to them.
 

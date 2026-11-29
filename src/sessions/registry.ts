@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { log } from '../core/bus'
 import { HarnessError } from '../core/errors'
 import type { AutomaticReason } from './approvals'
-import { isActiveStatus, questionAnswerProblem, questionSketchError, runEventSchema, type QuestionOption, type RunEvent, type RunEventType, type RunRecord, type RunStopCode } from './contracts'
+import { isActiveStatus, questionAnswerProblem, questionSketchError, runEventSchema, type QuestionFile, type QuestionOption, type RunEvent, type RunEventType, type RunRecord, type RunStopCode } from './contracts'
 import { findRun, persistEvent, readEvents, runFamily } from './runStore'
 
 export type ApprovalDecision = 'approved' | 'denied' | 'native'
@@ -45,6 +45,8 @@ export interface QuestionInput {
   question: string
   uiSketch?: true
   options: QuestionOption[]
+  /** Files the question links, such as its Sketch drafts (specs/ask-user). */
+  files?: QuestionFile[]
   multiSelect: boolean
   allowText: boolean
 }

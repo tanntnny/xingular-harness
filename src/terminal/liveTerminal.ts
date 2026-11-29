@@ -1,3 +1,5 @@
+import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, sep } from 'node:path'
 // The terminal as a client of the harness (ADR-0083, phase 2). The terminal frontend no longer runs
 // Pi: each turn it sends is a `sessions.run { live: true }` of this terminal's conversation, and the
 // frontend draws from the live session's native events and its own read of the history file.
@@ -31,6 +33,7 @@ export interface LiveTerminalContext {
   accountId: string
   cwd: string
   sessionDir: string
+  initialHistoryFile?: string | null
   caller: CallerContext
   variant: VariantChoice | null
   launch: Launch | undefined
@@ -84,6 +87,7 @@ export class LiveTerminal {
   private readonly settledListeners = new Set<() => void>()
 
   constructor(private readonly context: LiveTerminalContext, private readonly sessions: Sessions, private readonly runs: RunRegistry) {
+    this.selectHistory(context.initialHistoryFile ?? null)
     this.decisions = new LiveDecisions({ root: context.root, runs, activeRun: () => this.activeRunId, allowTool: (target) => context.allowTool(target), allowOutside: context.allowOutside })
     this.stops.push(sessions.live.watch(context.sessionId, (event) => this.append(event)))
     this.stops.push(runs.listen((event) => {
@@ -162,6 +166,11 @@ export class LiveTerminal {
 
   private known: { nativeSessionId: string | null; sessionFile: string | null } = { nativeSessionId: null, sessionFile: null }
 
+  private selectHistory(file: string | null): void {
+    const id = historyConversationId(file, this.context.sessionDir, this.context.cwd)
+    this.known = id ? { nativeSessionId: id, sessionFile: file } : { nativeSessionId: null, sessionFile: null }
+  }
+
   /** Pi's id of this terminal's conversation, as its harness runs record it. */
   get nativeSessionId(): string | null {
     const live = this.sessions.live.status(this.context.sessionId)
@@ -217,7 +226,7 @@ export class LiveTerminal {
       case 'terminal.live.close': {
         void this.nativeSessionId
         // A new or switched conversation: what this terminal knows comes from its next run.
-        if (params.forget === true) this.known = { nativeSessionId: null, sessionFile: null }
+        if (params.forget === true) this.selectHistory(typeof params.sessionFile === 'string' ? params.sessionFile : null)
         if (params.reload === true) this.listed = null
         return this.sessions.closeLive(this.context.sessionId)
       }
@@ -417,5 +426,34 @@ function sessionView(session: LiveSessionView): Record<string, unknown> {
     followUp: [...(session.getFollowUpMessages?.() ?? [])],
     context: usage ? { percent: usage.percent ?? null, window: usage.contextWindow ?? 0 } : null,
     commands
+  }
+}
+
+/**
+ * The conversation id a native history file names in its header, when the file is inside this
+ * terminal's history folder and was written for the same working folder; otherwise null.
+ */
+export function historyConversationId(sessionFile: string | null, sessionDir: string, cwd: string): string | null {
+  if (!sessionFile || !isAbsolute(sessionFile)) return null
+  try {
+    const path = realpathSync(sessionFile)
+    const fromHistory = relative(realpathSync(sessionDir), path)
+    if (!fromHistory || fromHistory === '..' || fromHistory.startsWith(`..${sep}`) || isAbsolute(fromHistory) || !path.endsWith('.jsonl') || !statSync(path).isFile()) return null
+    const fd = openSync(path, 'r')
+    let header: { type?: unknown; id?: unknown; cwd?: unknown }
+    try {
+      const bytes = Buffer.alloc(65_536)
+      const size = readSync(fd, bytes, 0, bytes.length, 0)
+      const text = bytes.subarray(0, size).toString('utf8').replace(/^\uFEFF/u, '')
+      const end = text.indexOf('\n')
+      if (end < 0 && size === bytes.length) return null
+      header = JSON.parse(end < 0 ? text : text.slice(0, end))
+    } finally {
+      closeSync(fd)
+    }
+    if (header.type !== 'session' || typeof header.id !== 'string' || typeof header.cwd !== 'string' || !isAbsolute(header.cwd) || realpathSync(header.cwd) !== realpathSync(cwd)) return null
+    return header.id
+  } catch {
+    return null
   }
 }

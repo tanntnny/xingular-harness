@@ -19,13 +19,19 @@ describe('what is switched on, and for whom', () => {
       ['skill', {}, true],
       ['skill', { projectId: 'p1' }, false],
       ['skill', { projectId: 'p2' }, true],
-      // An agent's own choice holds in every project it works in.
-      ['skill', { agentId: 'a1', projectId: 'p1' }, true],
+      // A project's off wins over an agent's on (caps-03).
+      ['skill', { agentId: 'a1', projectId: 'p1' }, false],
+      ['skill', { agentId: 'a1', projectId: 'p2' }, true],
       ['skill', { agentId: 'a2', projectId: 'p1' }, false],
       ['other', { agentId: 'a2' }, false],
       ['other', {}, null]
     ]
     for (const [id, caller, expected] of rows) expect([id, caller, decided(choices, [id], caller)]).toEqual([id, caller, expected])
+    // The agent's Variation sits above an old agent-scope choice, and the Foundation below it (caps-02, caps-07).
+    expect(decided(choices, ['other'], { agentId: 'a2', variation: { on: ['other'], off: [] } })).toBe(true)
+    expect(decided(choices, ['other'], { agentId: 'a2', foundation: ['other'] })).toBe(false)
+    expect(decided(choices, ['web'], { foundation: ['web'] })).toBe(true)
+    expect(decided(choices, ['skill'], { projectId: 'p1', variation: { on: ['skill'], off: [] } })).toBe(false)
     // With no entry, a thing keeps its own default.
     expect([attached(choices, ['other'], {}, true), attached(choices, ['other'], {}, false)]).toEqual([true, false])
   })

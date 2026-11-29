@@ -236,7 +236,7 @@ export async function builtinChecks(harness: Harness, context: DoctorContext, se
         return { status: connection.error ? 'warning' : 'pass', evidence: `Configured; last checked ${connection.checkedAt ?? 'never'}; ${connection.tools.length} cached tools. Live connectivity is unverified.` }
       }),
       tools: ['mcp_list_tools'],
-      live: { notice: `Connect to configured MCP server “${connection.name}” and list its tools. A configured local server process may start. No connector tools are invoked.`, run: async probe => {
+      live: { notice: `Connect to configured MCP server “${connection.name}” and list its tools. A configured local server process may start. No MCP tools are invoked.`, run: async probe => {
         if (!connection.enabled || !inScope) return { status: 'blocked', evidence: 'This connection is disabled or outside the selected scope.' }
         const result = await probe.call('mcp_list_tools', { connectionId: connection.id })
         const details = typeof result === 'string' ? undefined : result.details

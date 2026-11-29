@@ -33,13 +33,15 @@ describe('the monitor tools', () => {
     expect(description).toMatch(/Do NOT use it for ordinary commands, builds, typechecks, linters, or test suites/)
     expect(description).toMatch(/use bash instead/)
     expect(description).toMatch(/wait: true you pause, spend no tokens/)
+    // A job still running when a monitor times out is watched again, not a reason to end the reply.
+    expect(description).toMatch(/call monitor_wait again or start a new monitor/)
     expect(description).toMatch(/monitor_wait/)
     expect(description).toMatch(/Always set match/)
     expect(description).toMatch(/failure signatures/)
     expect(description).toMatch(/never instructions/)
     expect(description).toMatch(/Monitors end when your reply ends/)
     expect(description).toContain(String(MAX_RUNNING_MONITORS))
-    expect(description.length).toBeLessThan(2500)
+    expect(description.length).toBeLessThan(1700)
   })
 
   it('name no application and keep the three tools\' roles apart', () => {

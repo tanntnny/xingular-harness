@@ -10,7 +10,9 @@ import { connectionFromEnv, socketCall, terminalCall } from '../client'
 import type { TerminalPrepareInput } from '../terminals'
 import { controlCall } from '../control'
 import { readAllRuns } from '../../sessions/runIndex'
+import { readEvents } from '../../sessions/runStore'
 import { createTerminalRuntime, type TerminalRuntime } from './runtime'
+import { PI_PREAMBLE } from '../../prompt/piPrompt'
 
 const opened: Array<{ harness: Harness; runtime?: TerminalRuntime; root: string }> = []
 afterEach(async () => {
@@ -144,7 +146,7 @@ describe('a native SDK runtime on the actual Harness terminal socket', () => {
     expect(await runtime.permissions()).toEqual({ full: false, globalTools: [] })
   })
 
-  it('lists the workspace edit and write tools in the prompt and sends them to the model', async () => {
+  it('sends the workspace edit and write tools to the model, under the compiler\'s preamble (ADR-0118)', async () => {
     const { runtime } = await setup()
     const ai = await import('@earendil-works/pi-ai')
     const faux = ai.fauxProvider()
@@ -157,8 +159,11 @@ describe('a native SDK runtime on the actual Harness terminal socket', () => {
     }])
     await runtime.submit('Rename a variable')
     const prompt = runtime.session.systemPrompt
-    expect(prompt).toMatch(/^- edit: /m)
-    expect(prompt).toMatch(/^- write: /m)
+    // Pi's own tool list, rules and docs pointers give way to the compiler's preamble; the tool
+    // schemas carry the tools.
+    expect(prompt.startsWith(PI_PREAMBLE)).toBe(true)
+    expect(prompt).not.toMatch(/^- edit: /m)
+    expect(prompt).not.toContain('Pi documentation')
     expect(sent).toEqual(expect.arrayContaining(['read', 'bash', 'edit', 'write']))
   })
 
@@ -188,15 +193,71 @@ describe('a native SDK runtime on the actual Harness terminal socket', () => {
     faux.setResponses([
       () => {
         seen.push(`${runtime.session.model?.provider}/${runtime.session.model?.id}/${runtime.session.thinkingLevel}`)
-        return ai.fauxAssistantMessage('<proposed_plan># Plan\nDo it.</proposed_plan>')
+        return ai.fauxAssistantMessage('Nothing to plan: it already exists.')
       },
       ai.fauxAssistantMessage('Done')
     ])
     await runtime.submitPlan('plan it')
-    await runtime.session.prompt('Implement the plan: Plan')
+    await runtime.session.prompt('Start implementing the plan in .xagent/plan/share/plan.md')
     expect(seen).toEqual([`${model.provider}/${model.id}/high`])
     expect(runtime.session.thinkingLevel).toBe('high')
     expect(harness.accounts.selection(account.id)).toMatchObject({ model: `${model.provider}/${model.id}`, effort: 'high' })
+  })
+
+  it('writes the plan as a file in a plan turn, refuses other writes, and shows the plan line and Next steps (plan-01, plan-07)', async () => {
+    const { harness, runtime } = await setup({ subagents: null })
+    const ai = await import('@earendil-works/pi-ai')
+    const faux = ai.fauxProvider()
+    runtime.services.modelRuntime.registerNativeProvider(faux.provider)
+    await runtime.session.setModel(faux.getModel())
+    harness.approvals.setAuto('pi', true)
+    writeFileSync(join(runtime.cwd, 'outside.ts'), 'keep\n')
+    faux.setResponses([
+      ai.fauxAssistantMessage(ai.fauxToolCall('write', { path: 'outside.ts', content: 'changed' }), { stopReason: 'toolUse' }),
+      ai.fauxAssistantMessage(ai.fauxToolCall('write', { path: '.xagent/plan/share/plan.md', content: '# Share links\n\n## Goal\nShare a page.\n' }), { stopReason: 'toolUse' }),
+      ai.fauxAssistantMessage(ai.fauxToolCall('next_steps', { steps: [
+        { kind: 'reply', label: 'Start implementing', message: 'Start implementing the plan in .xagent/plan/share/plan.md', mode: 'normal' },
+        { kind: 'reply', label: 'Revise the plan together', message: 'Revise the plan together', mode: 'plan' }
+      ] }), { stopReason: 'toolUse' }),
+      ai.fauxAssistantMessage('The plan is in .xagent/plan/share/plan.md.')
+    ])
+    await runtime.submitPlan('Plan the work')
+    expect(readFileSync(join(runtime.cwd, 'outside.ts'), 'utf8')).toBe('keep\n')
+    expect(readFileSync(join(runtime.cwd, '.xagent', 'plan', 'share', 'plan.md'), 'utf8')).toContain('# Share links')
+    let footer: { runId: string | null; planFile?: { path: string; title: string | null }; nextSteps?: Array<{ label: string }> } = { runId: null }
+    for (let i = 0; i < 50 && !footer.planFile; i++) {
+      footer = await controlCall('terminal.turn.footer')
+      if (!footer.planFile) await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    expect(footer.planFile).toMatchObject({ path: '.xagent/plan/share/plan.md', title: 'Share links' })
+    expect(footer.nextSteps?.map(step => step.label)).toEqual(['Start implementing', 'Revise the plan together'])
+    expect(await harness.artifacts.list()).toEqual([])
+  })
+
+  it('records native Write and Edit counts through the terminal socket', async () => {
+    const { harness, runtime } = await setup({ subagents: null })
+    const ai = await import('@earendil-works/pi-ai')
+    const faux = ai.fauxProvider()
+    runtime.services.modelRuntime.registerNativeProvider(faux.provider)
+    await runtime.session.setModel(faux.getModel())
+    harness.approvals.setAuto('pi', true)
+    const call = (name: string, args: Parameters<typeof ai.fauxToolCall>[1]) => ai.fauxAssistantMessage(ai.fauxToolCall(name, args), { stopReason: 'toolUse' })
+    faux.setResponses([
+      call('write', { path: 'count.txt', content: 'keep\nold\nend\n' }),
+      call('write', { path: 'count.txt', content: 'keep\nnew\nextra\nend\n' }),
+      call('edit', { path: 'count.txt', edits: [{ oldText: 'extra', newText: 'next\nmore' }] }),
+      ai.fauxAssistantMessage('Done.')
+    ])
+    await runtime.submit('Measure the file changes')
+    const run = readAllRuns(harness.env.root).find(record => record.goal === 'Measure the file changes')!
+    await vi.waitFor(() => {
+      const events = readEvents(harness.env.root, run.id).filter(event => event.type === 'tool.completed')
+      expect(events.map(event => event.payload)).toMatchObject([
+        { name: 'write', ok: true, lineChanges: { additions: 3, deletions: 0 } },
+        { name: 'write', ok: true, lineChanges: { additions: 2, deletions: 1 } },
+        { name: 'edit', ok: true, lineChanges: { additions: 2, deletions: 1 } }
+      ])
+    })
   })
 
   it('hides question tools in normal mode and activates them only during plan requests', async () => {
@@ -231,35 +292,6 @@ describe('a native SDK runtime on the actual Harness terminal socket', () => {
     rejectPlan(new Error('Interrupted'))
     await settled
     expect(session.getActiveToolNames()).not.toContain('ask_user')
-  })
-
-  it('repairs an incomplete plan block and continues planning after ask_user within the same terminal run', async () => {
-    const { harness, runtime } = await setup()
-    const ai = await import('@earendil-works/pi-ai')
-    const faux = ai.fauxProvider()
-    runtime.services.modelRuntime.registerNativeProvider(faux.provider)
-    await runtime.session.setModel(faux.getModel())
-    faux.setResponses([
-      ai.fauxAssistantMessage('<proposed_plan>Which option?'),
-      ai.fauxAssistantMessage([ai.fauxToolCall('ask_user', { questions: [{ summary: 'Choice', question: 'Which option?', options: [{ label: 'A', description: 'Choose A', recommended: true }] }] })], { stopReason: 'toolUse' }),
-      ai.fauxAssistantMessage('<proposed_plan># Choose A\nUse A.</proposed_plan>')
-    ])
-    const planning = runtime.submitPlan('Choose an option')
-    let questions: Array<{ requestId: string; batchId: string; type: string }> = []
-    await vi.waitFor(async () => {
-      const pending = await runtime.pending()
-      const approval = pending.find(item => item.type === 'approval')
-      if (approval) await runtime.approve(approval.requestId, 'approved', false)
-      questions = pending.filter(item => item.type === 'question') as typeof questions
-      expect(questions).toHaveLength(1)
-    })
-    await runtime.answerBatch(questions[0].batchId, [{ questionId: questions[0].requestId, answer: { selected: ['A'] } }])
-    await planning
-    expect(runtime.session.getLastAssistantText()).toContain('<proposed_plan># Choose A')
-    const runs = readAllRuns(harness.env.root).filter(run => run.goal === 'Choose an option')
-    expect(runs).toHaveLength(1)
-    expect(runs[0].status).toBe('completed')
-    expect(runtime.session.getActiveToolNames()).not.toContain('ask_user')
   })
 
   it('does not activate research delegation when the terminal disables subagents', async () => {
@@ -302,7 +334,8 @@ describe('a native SDK runtime on the actual Harness terminal socket', () => {
       faux.setResponses([reply(`<proposed_plan># Plan ${cycle}\nDo it.</proposed_plan>`)])
       await runtime.submitPlan(`Plan ${cycle}`)
       expect(sent.at(-1)).toContain('ask_user')
-      expect(sent.at(-1)).not.toContain('edit')
+      // The plan set keeps write and edit (planning folder only) but drops normal-only tools.
+      expect(sent.at(-1)).not.toEqual(expect.arrayContaining(normal))
       await rebuild()
       expect([...runtime.session.getActiveToolNames()].sort()).toEqual(normal)
       await implement(`Implement ${cycle}`)

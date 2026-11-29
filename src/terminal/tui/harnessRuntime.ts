@@ -628,7 +628,7 @@ export async function createHarnessTerminalRuntime(args: string[], host: Termina
     for (const listener of beforeChanges) listener()
     // The live session holds the old conversation; the next run opens the new one.
     generation += 1
-    await controlCall('terminal.live.close', { forget: true }).catch(() => undefined)
+    await controlCall('terminal.live.close', { forget: true, sessionFile: file })
     live = { ...live, live: null, session: null }
     sessionFile = file
     pendingUsageMessages = []

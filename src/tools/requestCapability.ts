@@ -54,9 +54,9 @@ export function requestCapabilityTool(options: {
     name: REQUEST_CAPABILITY,
     label: 'Request a capability',
     description:
-      'Ask the person to switch on a capability that is off. Use it when the work needs one of the capabilities below and you cannot do it with the tools you have; never ask in prose and never ask for work the tools you have can do. ' +
-      'The person answers a card, and nothing is switched on until they choose Enable. A capability that is switched on is not part of this reply: it loads from the next message, and the harness continues for you. ' +
-      'If the person says Not now or Don\'t ask again, respect it and carry on without it. Give a short reason in the person\'s terms.\n' +
+      'Ask the person to switch on a capability that is off, when the work needs one of those below and the tools you have cannot do it; never ask in prose. ' +
+      'The person answers a card. A capability they enable loads from the next message, and the harness continues for you. ' +
+      'Respect Not now and Don\'t ask again, and carry on without it. Give a short reason in the person\'s terms.\n' +
       `Capabilities that can be requested:\n${optionalManifest(options.descriptors)}`,
     parameters: (Type) =>
       Type.Object({

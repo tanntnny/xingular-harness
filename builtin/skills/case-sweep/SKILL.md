@@ -58,12 +58,12 @@ Do not dismiss a case because its status looks healthy.
    are listed separately.
 
 5. **Find the mechanism.** Search the owning source for the refusal text, the tool name, the prompt
-   section id or the behavior you observed. Cite `path:line`, not a paraphrase. Read the spec page or
-   `INV-*` that governs it. If you cannot find the mechanism, say so and mark the finding unconfirmed.
+   section id or the behavior you observed. Cite `path:line`, not a paraphrase. Read the code and test that
+   govern it. If you cannot find the mechanism, say so and mark the finding unconfirmed.
    Done when each non-intended group has a source citation or an explicit "unconfirmed" note.
 
 6. **Route the fix.** Use [repo routing](references/repo-routing.md) and the family `AGENTS.md`. Name
-   the repository, the files, the spec pages or invariants, and the test that would go red today. If
+   the repository, the files, the rule it must respect, and the test that would go red today. If
    the fix is a variant or prompt change, say so and route it to a variant through refinement; do not
    propose a Harness release for it.
 

@@ -90,7 +90,7 @@ describe('person-controlled components in a terminal', () => {
 
   it('requires the private control key for browser reads, imports and connection mutations', async () => {
     const { connection, call } = await setup()
-    for (const method of ['terminal.browser.snapshot', 'terminal.browser.read', 'terminal.browser.importSkill', 'terminal.browser.importDocument', 'terminal.browser.createComponent', 'terminal.browser.connections.save']) {
+    for (const method of ['terminal.browser.snapshot', 'terminal.browser.read', 'terminal.browser.importSkill', 'terminal.browser.importDocument', 'terminal.browser.createComponent', 'terminal.browser.removeComponent', 'terminal.browser.validateComponent', 'terminal.browser.connections.save']) {
       await expect(socketCall(connection, method, { id: 'variant:systemprompt.md', path: '/tmp', input: {} })).rejects.toMatchObject({ code: 'unauthorized' })
     }
     const snapshot = await call<{ variant: { pinned: string; latest: string }; items: { id: string }[] }>('terminal.browser.snapshot')

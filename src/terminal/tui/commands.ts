@@ -1,4 +1,5 @@
-import { formatInspection } from '../../presets/format'
+import { formatInspection, formatSection } from '../../presets/format'
+import { changesArguments } from './pages/changesPage'
 import type { PresetInspection } from '../../presets/inspect'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -64,6 +65,8 @@ export interface TerminalCommandHost {
   todo(): Promise<readonly TodoEntry[]>
   showTodo(items: readonly TodoEntry[]): void
   plan(brief: string): void
+  /** Switches the composer's plan mode, for `/plan on|off|toggle` and when Super Agent takes over. */
+  setPlanMode(mode: 'on' | 'off' | 'toggle'): void
   /** Sends a person's text as a normal reply in this conversation. */
   run(text: string): Promise<void>
   /** Runs `/goal` and returns the text to show (ADR-0072). */
@@ -162,7 +165,7 @@ export function createTerminalCommands(host: TerminalCommandHost) {
     }, { overlay: true, overlayOptions: pageOverlayOptions('fullscreen') })
   }
 
-  async function openPage(id: CommandPageId, options: { runId?: string; url?: string; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; contextTab?: 'details' | 'request' | 'growth'; caseQuery?: string } = {}) {
+  async function openPage(id: CommandPageId, options: { runId?: string; url?: string; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; contextTab?: 'details' | 'request' | 'growth'; caseQuery?: string; changes?: { scope: 'uncommitted' | 'turn' | 'branch'; paths: string[] } } = {}) {
     let close = () => {}
     const page = createCommandPage(host, id, {
       ...options,
@@ -332,7 +335,9 @@ export function createTerminalCommands(host: TerminalCommandHost) {
       switch (name) {
         case 'help': host.showHelp(groupTerminalCommands(completions())); break
         case 'plan': {
-          if (!argument || ['on', 'off', 'toggle'].includes(argument.toLowerCase())) throw new Error('Use /plan <plan brief>.')
+          const lower = argument.toLowerCase()
+          if (!argument) { host.setPlanMode('on'); break }
+          if (lower === 'on' || lower === 'off' || lower === 'toggle') { host.setPlanMode(lower); break }
           host.plan(argument)
           break
         }
@@ -345,55 +350,78 @@ export function createTerminalCommands(host: TerminalCommandHost) {
           const lower = argument.toLowerCase()
           if (!argument || lower === 'toggle' || lower === 'on' || lower === 'off') {
             superModeActive = lower === 'on' ? true : lower === 'off' ? false : !superModeActive
+            if (superModeActive) host.setPlanMode('off')
             host.ui.setStatus('super', superModeActive ? 'super' : undefined)
             notify(superModeActive
               ? 'Super Agent mode enabled: heavy tasks delegate to non-blocking background subagents.'
               : 'Super Agent mode disabled.')
             break
           }
-          superModeActive = true
-          host.ui.setStatus('super', 'super')
           await host.run(`[Super Agent Mode: Stay responsive in the main session and delegate heavy multi-step work via spawn_subagent with background: true.]\n\n${argument}`)
           break
         }
+        case 'space':
         case 'preset': {
+          // `/space` (and its old name `/preset`) shows or switches the space: Chat, Code or Bench (spaces-04).
           const choices = [
+            { id: 'chat', label: 'Chat — Everyday Q&A, research, interactive cards & visuals' },
             { id: 'code', label: 'Code — Software engineering, local repo & shell' },
-            { id: 'workbench', label: 'Workbench — Local files, research, documents & software' },
-            { id: 'chat', label: 'Chat — Everyday Q&A, research & interactive OpenUI cards' }
+            { id: 'bench', label: 'Bench — Inspect, edit, version and experiment on every agent' }
           ]
+          const spaceOf = (word: string): string | null => word === 'bench' || word === 'workbench' ? 'workbench' : word === 'office' ? 'chat' : ['chat', 'code'].includes(word) ? word : null
           let target = argument.toLowerCase()
           const [first, ...restWords] = target.split(/\s+/)
+          if (first === 'agents' || first === 'fork') {
+            // A space's agents, and a fork of the current one (spaces-06).
+            if (first === 'fork') {
+              const name = argument.split(/\s+/).slice(1).join(' ').trim()
+              if (!name) throw new Error('Use /space fork <name>, for example /space fork Tutor.')
+              const agent = await host.withStatus('Making the agent…', () => host.control<{ scope: string; name: string }>('terminal.space.fork', { name }))
+              notify(`Made ${agent.name} (${agent.scope}). It has its own history; the agent it came from is unchanged.`)
+              break
+            }
+            const agents = await host.control<{ scope: string; name: string; default: boolean; head: string | null }[]>('terminal.space.agents')
+            await showText('Agents in this space', agents.map(agent => `${agent.name}${agent.default ? ' (default)' : ''} · ${agent.scope} · ${agent.head?.slice(0, 8) ?? 'no version'}`).join('\n'))
+            break
+          }
           if (first === 'inspect') {
             const words = restWords.filter(Boolean)
             const view = words.includes('prompt') ? 'prompt' : 'breakdown'
-            const named = words.find(word => ['chat', 'workbench', 'code'].includes(word))
-            const inspected = await host.withStatus('Reading the preset…', () => host.control<PresetInspection>('terminal.preset.inspect', named ? { preset: named } : {}))
-            await showText(`${inspected.preset.label} preset${view === 'prompt' ? ': system prompt' : ''}`, formatInspection(inspected, view))
+            const named = words.map(spaceOf).find(Boolean)
+            const sectionWords = words.filter(word => word !== 'prompt' && !spaceOf(word))
+            const inspected = await host.withStatus('Reading the space…', () => host.control<PresetInspection>('terminal.preset.inspect', named ? { preset: named } : {}))
+            if (sectionWords.length) {
+              const one = formatSection(inspected, sectionWords.join(' '))
+              if (!one) throw new Error(`No section named "${sectionWords.join(' ')}". Type /space inspect to list them.`)
+              await showText(`${inspected.preset.label} · ${one.title}`, one.text)
+              break
+            }
+            await showText(`${inspected.preset.label}${view === 'prompt' ? ': system prompt' : ''}`, formatInspection(inspected, view))
             break
           }
           if (!target) {
-            const state = await host.control<{ preset?: string }>('terminal.preset.state').catch(() => ({ preset: 'code' }))
-            const picked = await choose(`Preset (current: ${state.preset ?? 'code'})`, [...choices, { id: 'inspect', label: 'Inspect — what the current preset tells the model' }], item => item.label)
+            const state = await host.control<{ preset?: string; label?: string }>('terminal.space.state').catch(() => ({ preset: 'code', label: 'Code' }))
+            const picked = await choose(`Space (current: ${state.label ?? state.preset ?? 'Code'})`, [...choices, { id: 'inspect', label: 'Inspect — what the current space tells the model' }], item => item.label)
             if (!picked) break
             if (picked.id === 'inspect') {
-              const inspected = await host.withStatus('Reading the preset…', () => host.control<PresetInspection>('terminal.preset.inspect', {}))
-              await showText(`${inspected.preset.label} preset`, formatInspection(inspected))
+              const inspected = await host.withStatus('Reading the space…', () => host.control<PresetInspection>('terminal.preset.inspect', {}))
+              await showText(inspected.preset.label, formatInspection(inspected))
               break
             }
             target = picked.id
           }
-          if (!['chat', 'workbench', 'code'].includes(target)) {
-            throw new Error('Use /preset chat, /preset workbench, or /preset code.')
-          }
-          const result = await host.withStatus(`Switching preset to ${target}…`, () =>
-            host.control<{ preset: string; switching: boolean }>('terminal.preset.switch', { preset: target })
+          const space = spaceOf(target)
+          if (!space) throw new Error('Use /space chat, /space code or /space bench.')
+          const result = await host.withStatus(`Switching to ${target}…`, () =>
+            host.control<{ preset: string; label?: string; switching: boolean; build?: string | null }>('terminal.space.switch', { space })
           )
+          const label = result.label ?? space
+          host.ui.setStatus('space', label)
           if (!result.switching) {
-            notify(`Already using the ${target} preset.`)
+            notify(`Already in ${label}${result.build ? ` (build ${result.build})` : ''}.`)
             break
           }
-          notify(`Switching to the ${target} preset…`)
+          notify(`Switching to ${label}${result.build ? `, build ${result.build}` : ''}…`)
           host.shutdown()
           break
         }
@@ -511,6 +539,7 @@ export function createTerminalCommands(host: TerminalCommandHost) {
         case 'settings': await openPage('settings'); break
         case 'doctor': await openPage('doctor'); break
         case 'worktree': await openPage('worktree'); break
+        case 'changes': await openPage('changes', { changes: changesArguments(argument) }); break
         case 'follow-up': await openPage('follow-up'); break
         case 'trajectory': await openPage('trajectory', { runId: argument }); break
         case 'todo': {
@@ -566,7 +595,7 @@ export function createTerminalCommands(host: TerminalCommandHost) {
           break
         }
         case 'compact': await session.compact(argument || undefined); break
-        case 'reload': await host.withStatus('Reloading plugins, skills and connections…', () => host.runtime().reload()); notify('Trusted resources reloaded'); break
+        case 'reload': await host.withStatus('Reloading plugins, skills and MCP servers…', () => host.runtime().reload()); notify('Trusted resources reloaded'); break
         case 'copy': {
           const response = session.getLastAssistantText()
           if (!response) throw new Error('No assistant response to copy yet')

@@ -1,12 +1,11 @@
 import { runDetails } from '../context/runDetails'
 import { caseMethods } from '../cases/serverMethods'
 import { filesMethods } from '../files/methods'
-import { visualSpecMethods } from '../visualSpec/methods'
 // A host owns the PTY and process supervision; Harness owns the terminal application inside it.
 // This service prepares the isolated account, compiled context, trusted resource selection and
 // socket bridge. The default launch runs our frontend with Pi's persistent SDK runtime.
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { Type } from 'typebox'
@@ -15,6 +14,8 @@ import type { Monitors } from '../monitor/monitors'
 import type { ArtifactStore } from '../artifacts/store'
 import { ARTIFACT_TOOL_NAMES, artifactTools } from '../artifacts/tools'
 import { artifactMethods } from '../artifacts/serverMethods'
+import { artifactShareMethods } from '../artifacts/share/methods'
+import type { ArtifactSharing } from '../artifacts/share/service'
 import type { CapabilitySet } from '../capabilities/types'
 import { freezeRun } from '../capabilities/runSnapshot'
 import { WorkSliceSettingsStore } from '../sessions/workSliceSettings'
@@ -55,7 +56,7 @@ const LIVE_DECISION_CALLS: Record<string, string> = {
 }
 import { dispatch } from '../tools/dispatch'
 import { defaultSkillPaths } from '../tools/defaultSkills'
-import { materialise, type Materialised, type VariantChoice } from '../variant/materialise'
+import { materialise, resolve as resolveVariant, type Materialised, type VariantChoice } from '../variant/materialise'
 import * as componentLibrary from '../variant/components'
 import * as variantStore from '../variant/store'
 import type { VariantTrust } from '../variant/trust'
@@ -74,6 +75,7 @@ import { findRun, listRuns, loadRun, readEvents, recordedSubagents, saveRun, upd
 import { combineWorkspaceScope, inspectRunWorkspaceWrite } from '../sessions/workspaceBoundary'
 import type { ToolSpec } from '../tools/types'
 import { TODO_WRITE } from '../tools/todo'
+import { NEXT_STEPS } from '../tools/nextSteps'
 import { GOAL_TOOLS } from '../sessions/goal'
 import { DEFAULT_TOOL_NAMES } from '../tools/definitions'
 import { harnessTools } from '../tools/harnessTools'
@@ -108,15 +110,24 @@ import { BrowserControl } from './browserControl'
 import type { RemoteControl, RemoteSessionPort } from '../remote/service'
 import type { RemoteSessions } from '../remote/sessionRemotes'
 import type { RemoteInterfaceChoice } from '../remote/addresses'
+import { recordTurnEnd } from '../changes/turn'
+import { changesDiff, changesStatus, parseScope } from '../changes/service'
+import { planTitle } from '../sessions/planOutcome'
+import { designFileTarget } from '../artifacts/design/fileTarget'
+import { recordPlanOutcome } from '../sessions/planOutcome'
+import { forbiddenPlanningRoots, planningFileOf } from '../sessions/planningFolder'
 import { snapshotWorkingTree } from '../worktrees/snapshot'
 import { refineCall, variantCall, type VariantControlContext } from './variantControl'
 import type { Refinements } from '../refine/service'
 import { DEFAULT_TUI_PRESET, isPresetId, parseSelectablePresetId, PRESET_IDS, PRESETS, type PresetId } from '../presets/presets'
 import { officeTools } from '../office/tools'
 import type { InspectInput, PresetInspection } from '../presets/inspect'
-import { presetTools, usesOfficeTools } from '../presets/tools'
+import { presetTools, usesOfficeTools, usesWidgets } from '../presets/tools'
 import { renderUiTool } from '../tools/openui'
+import { renderWidgetTool } from '../tools/widget'
 import { seedVariant } from '../variant/seed'
+import { foundationId, normalizeSpaceId, SPACE_IDS } from '../spaces/foundation'
+import { choicesOf, type AgentChoices } from '../spaces/choices'
 
 /** Identity of the exact resource decision that this terminal was prepared with. */
 function resourceIdentity(loading: Loading | null): string {
@@ -220,17 +231,24 @@ interface Live {
   variant: Materialised | null
 }
 
+/** A presence cue older than this says nothing about now. */
+const PRESENCE_CUE_TTL_MS = 10_000
+
 export interface TerminalsOptions {
   doctor?: import('../doctor/service').Doctor
+  /** What the agent does in a browser or on the desktop, for the window's presence line, and its switches. */
+  presence?: import('../presence/presence').Presence
   monitors?: Monitors
   /** The shared artifact store behind the `artifact_*` tools. */
   artifacts?: ArtifactStore
+  /** Share links for artifacts on the network. */
+  artifactSharing?: ArtifactSharing
   /** Which plugin code in variants a person trusted. */
   trust?: VariantTrust | null
   subagents?: Subagents
   /** Shared tool-free side-question runs. */
   sideQuestions?: SideQuestions
-  resolveCapabilities?: (caller: CallerContext, tools: readonly string[], cwd: string) => Promise<CapabilitySet>
+  resolveCapabilities?: (caller: CallerContext, tools: readonly string[], cwd: string, choices?: AgentChoices | null) => Promise<CapabilitySet>
   env: HarnessEnv
   stateDir: string
   workSliceSettings?: WorkSliceSettingsStore
@@ -279,6 +297,8 @@ export interface PluginControl {
   configure(params: PluginScope & { pluginId: string; settings: Record<string, unknown> }): Promise<Plugin[]>
   install?(params: PluginScope & { source: string }): Promise<Plugin[]>
   remove?(params: PluginScope & { pluginId: string }): Promise<Plugin[]>
+  /** Forgets the switches saved for one of a person's own skills, after it was removed. */
+  forgetSkill?(name: string): Promise<void> | void
   proposals?: {
     list(): Proposal[] | Promise<Proposal[]>
     preview(id: string): Proposal | Promise<Proposal>
@@ -369,7 +389,24 @@ export class Terminals {
     }
   }
 
+  /** The latest presence cue of each terminal session, kept only while it is fresh. */
+  private readonly cues = new Map<string, { cue: Record<string, unknown>; at: number }>()
+
+  private latestCue(sessionId: string): Record<string, unknown> | null {
+    const entry = this.cues.get(sessionId)
+    if (!entry) return null
+    if (Date.now() - entry.at > PRESENCE_CUE_TTL_MS) {
+      this.cues.delete(sessionId)
+      return null
+    }
+    return entry.cue
+  }
+
   constructor(private readonly options: TerminalsOptions) {
+    options.bus.on((notice) => {
+      if (notice.type !== 'presence.cue' || typeof notice.sessionId !== 'string' || !this.sessions.has(notice.sessionId)) return
+      this.cues.set(notice.sessionId, { cue: { ...notice }, at: Date.now() })
+    })
     this.assets = options.assets ?? defaultAssets()
     this.workSliceSettings = options.workSliceSettings ?? new WorkSliceSettingsStore(options.stateDir)
     options.runs.listen(event => {
@@ -462,16 +499,53 @@ export class Terminals {
   }
 
   private readonly ownNames = new Map<string, Set<string>>()
+  // Only a trusted native begin event sets this. Listing tools, tool inputs, and subagent
+  // registration cannot turn an ordinary or inactive run into a planning run.
+  private readonly nativePlanTurns = new WeakMap<ActiveRun, { historyId: string }>()
+
+  /**
+   * Why a stored-object tool may not run in this turn, or null. In a plan turn, artifacts may only be
+   * read: plans, sketches and designs are files in the planning folder.
+   */
+  private planTurnRefusal(_live: Live, run: ActiveRun, name: string, args?: unknown): string | null {
+    if (!this.nativePlanTurns.has(run)) return null
+    if (!(ARTIFACT_TOOL_NAMES as readonly string[]).includes(name) || name === 'artifact_list' || name === 'artifact_read') return null
+    if (designFileTarget(name, args)) return null
+    return 'Plan Mode only reads artifacts. Write plans, sketches and designs as files under .xagent/plan/.'
+  }
 
   private async ownTools(live: Live, listing: boolean): Promise<ToolSpec[]> {
     const sessionId = live.caller.sessionId!
     const caller = { ...live.caller, runId: live.controller.activeRun?.runId ?? null }
+    const run = live.controller.activeRun
     const all = [
       ...harnessTools(this.options.env, caller, { variantDir: this.variantDirs.get(sessionId) ?? null, builtinContributions: this.builtinContributions.get(sessionId) ?? [], skillPaths: this.discoveredSkills.get(sessionId) ?? [] })
         .filter((tool) => DEFAULT_TOOL_NAMES.includes(tool.name)),
-      ...(this.options.artifacts ? artifactTools({ store: this.options.artifacts, caller, run: live.controller.activeRun, runId: caller.runId }) : []),
+      ...(this.options.artifacts
+        ? artifactTools({
+            store: this.options.artifacts, caller, run, runId: caller.runId, cwd: live.input.cwd, planMode: Boolean(run && this.nativePlanTurns.has(run)),
+            // A design file written in a plan turn is a planning file (specs/planning, plan-02).
+            onFileSaved: (path, created) => {
+              if (!run || !this.nativePlanTurns.has(run)) return
+              const file = planningFileOf({ cwd: live.input.cwd, forbidden: forbiddenPlanningRoots([this.options.env.root]) }, path)
+              if (file) run.emit('planning.file.saved', { ...file, created })
+            }
+          })
+        : []),
       ...(usesOfficeTools(live.input.run?.preset)
         ? [...officeTools({ dataRoot: this.options.env.root, caller, run: live.controller.activeRun, runId: caller.runId }), renderUiTool(live.controller.activeRun)]
+        : []),
+      // The terminal cannot run a visual: it saves it as a Web artifact and prints the text fallback.
+      ...(usesWidgets(live.input.run?.preset)
+        ? [renderWidgetTool(live.controller.activeRun, this.options.artifacts
+          ? (spec, document) => this.options.artifacts!.create({
+              type: 'web',
+              title: spec.title,
+              files: [{ path: 'index.html', text: document }],
+              author: { kind: 'agent', runId: caller.runId, name: caller.agentName ?? null },
+              origin: { sessionId: caller.sessionId ?? null, runId: caller.runId, agentId: caller.agentId ?? null, projectId: caller.projectId ?? null }
+            })
+          : undefined)]
         : [])
     ]
     if (!listing) return all.filter((tool) => this.ownNames.get(sessionId)?.has(tool.name) ?? false)
@@ -540,7 +614,15 @@ export class Terminals {
         return { plugins: FIRST_PARTY_PLUGINS.filter((plugin) => plugin.code?.some((code) => on.has(`${plugin.id}/code/${code.name}`))).map((plugin) => ({ id: plugin.id, settings: settings[plugin.id] ?? {} })) }
       }
       case 'tools.call': {
-        const tool = (await this.tools(session, false)).find((candidate) => candidate.name === params.name)
+        const live = this.sessions.get(session.sessionId)
+        const run = live?.controller.activeRun
+        const name = String(params.name)
+        const stored = (ARTIFACT_TOOL_NAMES as readonly string[]).includes(name)
+        const tools = await this.tools(session, false)
+        if (stored && (!live || !run || live.controller.activeRun !== run || this.planTurnRefusal(live, run, name, params.input))) {
+          throw new HarnessError('tool_denied', 'The artifact call has no permitted active turn, or Plan Mode only reads artifacts.')
+        }
+        const tool = tools.find((candidate) => candidate.name === name)
         if (!tool) throw new HarnessError('unknown_method', `Unknown tool ${String(params.name)}.`)
         const result = await tool.execute((params.input && typeof params.input === 'object' ? params.input : {}) as Record<string, unknown>)
         if (typeof result === 'string') return { text: result }
@@ -920,12 +1002,14 @@ export class Terminals {
       handoffId: null,
       accountId: live.account.id,
       variantScope: live.variant?.scope ?? null,
-      variantVersion: live.variant?.fingerprint ?? null
+      variantVersion: live.variant?.fingerprint ?? null,
+      preset: live.variant?.space ?? input.run?.preset ?? null,
+      ...(live.variant?.build ? { foundationRelease: live.variant.build.foundationRelease, foundationDefaults: live.variant.build.foundationDefaults } : {})
     }
   }
 
   /** The run a native turn reports into: the one reserved by `send`, or a new one for what the person typed. */
-  private begin(live: Live, reservedRunId: string | null, text: string, launch: { model?: string | null; effort?: string | null } = {}): ActiveRun {
+  private begin(live: Live, reservedRunId: string | null, text: string, launch: { model?: string | null; effort?: string | null; plan?: boolean; historyId?: string } = {}): ActiveRun {
     const { root } = this.options.env
     const { sessionId } = live.input
     if (this.options.runs.activeForSession(sessionId)) throw new HarnessError('session_busy', 'A native turn already owns this session.')
@@ -944,7 +1028,10 @@ export class Terminals {
         if (launch.effort) record.effort = launch.effort
       })
     }
-    return this.options.runs.start(sessionId, runId)
+    if (launch.plan) updateRun(root, runId, (record) => { record.effectiveMode = 'plan' })
+    const run = this.options.runs.start(sessionId, runId)
+    if (launch.plan) this.nativePlanTurns.set(run, { historyId: launch.historyId ?? '' })
+    return run
   }
 
   /** Records the working tree as a typed turn found it, before the agent acts (refinement replays from it). */
@@ -959,6 +1046,8 @@ export class Terminals {
     if (!isActiveStatus(record.status)) throw invalid(`The run is no longer active (its status is ${record.status}).`)
     const name = tool.toLowerCase()
     const workspaceRoot = record.workspaceRoot ?? resolveWorkspaceRoot(record.workingDirectory ?? live.input.cwd)
+    const planRefusal = this.planTurnRefusal(live, run, name, args)
+    if (planRefusal) return { allowed: false, reason: planRefusal, workspaceRoot }
     if (live.input.readOnly && ['bash', 'edit', 'write'].includes(name)) return { allowed: false, reason: 'This session is read-only.', workspaceRoot }
 
     let inspection: ReturnType<typeof inspectRunWorkspaceWrite>
@@ -990,7 +1079,7 @@ export class Terminals {
       }
     }
     if (inspection.outside) return { allowed: false, requiresApproval: true, rememberable: false, rememberOutside: true, standing: 'workspace', reason: inspection.reason, workspaceRoot }
-    if (name === SESSION_NAME || name === TODO_WRITE || (GOAL_TOOLS as readonly string[]).includes(name) || name === SPAWN_SUBAGENT || name === WAIT_SUBAGENTS || READ_ONLY_TOOLS.has(name) || this.worldReadOnly.has(name) || this.options.apps.toolNames.includes(name as never) || ['bash', 'edit', 'write'].includes(name)) {
+    if (name === SESSION_NAME || name === TODO_WRITE || name === NEXT_STEPS || (GOAL_TOOLS as readonly string[]).includes(name) || name === SPAWN_SUBAGENT || name === WAIT_SUBAGENTS || READ_ONLY_TOOLS.has(name) || this.worldReadOnly.has(name) || this.options.apps.toolNames.includes(name as never) || ['bash', 'edit', 'write'].includes(name)) {
       return { allowed: true, workspaceRoot }
     }
     return { allowed: false, requiresApproval: true, rememberable: true, reason: 'This native action requires approval.', workspaceRoot }
@@ -1100,22 +1189,29 @@ export class Terminals {
       if (!Array.isArray(params.tools) || params.tools.some((name: unknown) => typeof name !== 'string')) throw invalid('Native tool names are required.')
       if (params.plan !== undefined && typeof params.plan !== 'boolean') throw invalid('plan must be a boolean.')
       const readOnly = live.input.readOnly === true
-      const readTools = new Set([...READ_ONLY_TOOLS, SESSION_NAME, TODO_WRITE, SPAWN_SUBAGENT, WAIT_SUBAGENTS, 'ask_user', 'mcp_list_tools', 'mcp_call_tool', 'history_search', 'history_read', 'wiki_search', 'wiki_read', 'wiki_list', 'memory_facts', 'skill_load'])
+      const readTools = new Set([...READ_ONLY_TOOLS, SESSION_NAME, TODO_WRITE, NEXT_STEPS, SPAWN_SUBAGENT, WAIT_SUBAGENTS, 'ask_user', 'mcp_list_tools', 'mcp_call_tool', 'history_search', 'history_read', 'wiki_search', 'wiki_read', 'wiki_list', 'memory_facts', 'skill_load'])
       const tools = [...new Set(params.tools as string[])].filter(name =>
         (!readOnly || readTools.has(name)) && (params.plan === true || (name !== 'ask_user' && name !== 'ask_user_question')))
       const caller = { ...live.caller, runId: run.runId }
-      const capabilities = this.options.resolveCapabilities ? await this.options.resolveCapabilities(caller, tools, live.input.cwd) : { version: 1 as const, tools, connectors: [], contributions: [], unfiltered: true }
       const variantDir = this.variantDirs.get(live.input.sessionId) ?? null
+      let choices: AgentChoices | null = null
+      try {
+        const resolved = live.input.variant ? resolveVariant(this.options.env.root, live.input.variant) : null
+        if (resolved) choices = choicesOf(resolved.space, resolved.variant)
+      } catch {
+        // An unreadable variant keeps the stored choices only.
+      }
+      const capabilities = this.options.resolveCapabilities ? await this.options.resolveCapabilities(caller, tools, live.input.cwd, choices) : { version: 1 as const, tools, connectors: [], contributions: [], unfiltered: true }
       const packaged = this.packageProfiles.get(live.input.sessionId) ?? []
       const subagentProfiles = {
-        normal: profileSection(this.options.env.root, live.input.cwd, variantDir, false, undefined, packaged).body,
+        normal: profileSection(this.options.env.root, live.input.cwd, variantDir, false, undefined, packaged, choices?.allow).body,
         plan: profileSection(this.options.env.root, live.input.cwd, variantDir, true, {
           frozenTools: capabilities.tools,
           contributions: capabilities.contributions,
           descriptors: HARNESS_PLUGINS
-        }, packaged).body
+        }, packaged, choices?.allow).body
       }
-      freezeRun(this.options.env.root, run.runId, caller, capabilities)
+      freezeRun(this.options.env.root, run.runId, caller, capabilities, live.variant?.fingerprint ?? null)
       updateRun(this.options.env.root, run.runId, (record) => { record.effectiveMode = params.plan === true ? 'plan' : 'normal' })
       if (!service || live.input.subagents === null) return { runId: run.runId, connectors: capabilities.connectors, subagentProfiles }
       service.register({
@@ -1128,6 +1224,7 @@ export class Terminals {
         plan: params.plan === true,
         variant: live.variant ? { dir: live.variant.dir, scope: live.variant.scope } : null,
         packageProfiles: packaged,
+        subagentProfileAllow: choices?.allow,
         capabilities
       }, live.account.id, capabilities)
       const history = params.history ?? { owners: [], receipts: [] }
@@ -1329,7 +1426,7 @@ export class Terminals {
       const builtinContributions = listed.flatMap(plugin => plugin.contributions.filter(item => item.state === 'on').map(item => item.id))
       this.builtinContributions.set(sessionId, builtinContributions)
       this.discoveredSkills.set(sessionId, loading?.skillPaths ?? [])
-      const launchTools = [...new Set([...(input.launch?.tools ?? []), TODO_WRITE, SESSION_NAME, ...ownTools, ...(broker ? apps.toolNames : []), ...worldTools])]
+      const launchTools = [...new Set([...(input.launch?.tools ?? []), TODO_WRITE, NEXT_STEPS, SESSION_NAME, ...ownTools, ...(broker ? apps.toolNames : []), ...worldTools])]
       // The profiles replace the variant's own subagent list, which they include.
       const profiles = this.options.subagents && input.subagents !== null ? profileSection(root, input.cwd, variant?.dir ?? null, false, undefined, loading?.profilePaths ?? []) : null
       const launchSections = profiles ? [...(input.launch?.sections ?? []).filter((section) => section.id !== profiles.id), profiles] : input.launch?.sections
@@ -1350,8 +1447,12 @@ export class Terminals {
         controller: new TerminalController({
           sessionId,
           nativeSessionId: input.nativeSessionId ?? null,
-          begin: ({ reservedRunId, text, model, effort }) => this.begin(live, reservedRunId, text, { model, effort }),
+          begin: ({ reservedRunId, text, model, effort, plan, historyId }) => this.begin(live, reservedRunId, text, { model, effort, plan, historyId }),
           afterBegin: (run, text) => this.snapshotTurn(live, run, text),
+          beforeSettle: async run => {
+            if (this.nativePlanTurns.has(run)) recordPlanOutcome(this.options.env.root, run.runId)
+            await recordTurnEnd(this.options.env.root, run.runId)
+          },
           hydrate: (owners) => this.hydrateMonitor(live, owners),
           policy: (run, tool, args) => this.decide(live, run, tool, args),
           workspaceRoot: run => {
@@ -1376,8 +1477,21 @@ export class Terminals {
         caller: () => ({ ...caller, runId: live.controller.activeRun?.runId ?? null }),
         broker,
         terminal: { accept: (event, data) => live.controller.accept(event, data), disconnected: () => live.controller.disconnected(), control: async (call, params) => {
+          // A library skill cannot take a name another plugin already offers, or its switch would name the wrong copy.
+          const assertSkillNameFree = async (name: string): Promise<void> => {
+            if (!this.options.pluginControl) return
+            const current = await this.options.pluginControl.list({ cwd: input.cwd, accountId: preparedAccount.id, projectId: input.projectId ?? null })
+            const owner = current.find(plugin => plugin.contributions.some(entry => entry.kind === 'skill' && entry.name === name))?.title
+            if (owner) throw invalid(`A skill named “${name}” already comes from ${owner}. Choose another name.`)
+          }
           if (call === 'terminal.workSlice.settings.get') return this.workSliceSettings.read()
           if (call === 'terminal.workSlice.settings.update') return this.workSliceSettings.update(params.maxCompactions)
+          if (call === 'terminal.presence') {
+            const presence = this.options.presence
+            if (!presence) throw invalid('Agent effects are unavailable in this host.')
+            return { config: presence.config(), cue: this.latestCue(sessionId) }
+          }
+          if (call === 'terminal.presence.configure') return this.options.presence?.configure(params) ?? Promise.reject(invalid('Agent effects are unavailable in this host.'))
           if (call === 'terminal.browser.config') {
             const world = this.options.world
             if (!world) throw invalid('Browser settings are unavailable in this host.')
@@ -1439,6 +1553,7 @@ export class Terminals {
           }
           if (call === 'terminal.browser.createComponent') {
             if (typeof params.kind !== 'string' || typeof params.name !== 'string') throw invalid('A component kind and name are required.')
+            if (params.kind === 'skills') await assertSkillNameFree(componentLibrary.componentSlug(params.name))
             componentLibrary.create(this.options.env.root, params.kind as componentLibrary.ComponentKind, params.name)
             bus.emit({ type: 'plugins.changed' })
             return {}
@@ -1451,9 +1566,22 @@ export class Terminals {
           }
           if (call === 'terminal.browser.importSkill') {
             if (typeof params.path !== 'string' || !params.path.trim()) throw invalid('A skill folder is required.')
+            await assertSkillNameFree(componentLibrary.skillFolderOf(resolve(input.cwd, params.path)).name)
             browser.importSkill(params.path)
             bus.emit({ type: 'plugins.changed' })
             return {}
+          }
+          if (call === 'terminal.browser.removeComponent') {
+            if (typeof params.id !== 'string') throw invalid('A library item is required.')
+            const id = params.id
+            browser.removeComponent(id, typeof params.hash === 'string' ? params.hash : null)
+            if (id.startsWith('skills/')) await this.options.pluginControl?.forgetSkill?.(id.slice('skills/'.length))
+            bus.emit({ type: 'plugins.changed' })
+            return {}
+          }
+          if (call === 'terminal.browser.validateComponent') {
+            if (typeof params.id !== 'string') throw invalid('A library item is required.')
+            return browser.validateComponent(params.id)
           }
           if (call.startsWith('terminal.browser.connections.')) return browser.connection(call.slice('terminal.browser.connections.'.length), params)
           if (call === 'terminal.browser.hubPreview') {
@@ -1506,12 +1634,33 @@ export class Terminals {
             if (current === null || snapshotSize > current) throw invalid('The diagnostics snapshot is no longer available.')
             return readHarnessLogChunk(this.options.stateDir, snapshotSize, offset)
           }
-          if (['terminal.variant.switch', 'terminal.variant.restore', 'terminal.variant.tag', 'terminal.variant.untag', 'terminal.variant.revert', 'terminal.refine.prepare', 'terminal.refine.start', 'terminal.refine.adopt', 'terminal.refine.recoverLegacy'].includes(call)) {
+          if (['terminal.variant.switch', 'terminal.variant.reset', 'terminal.space.fork', 'terminal.variant.restore', 'terminal.variant.tag', 'terminal.variant.untag', 'terminal.variant.revert', 'terminal.refine.prepare', 'terminal.refine.start', 'terminal.refine.adopt', 'terminal.refine.recoverLegacy'].includes(call)) {
             const plugins = await this.pluginsCall(live.input.sessionId, 'plugins.list', {}, true) as { id: string; contributions: { kind: string; name: string; state: string }[] }[]
             const management = plugins.find(plugin => plugin.id === 'variant-management')
             if (!management?.contributions.some(item => item.kind === 'command' && item.name === 'manage' && item.state === 'on')) {
               throw invalid('Variant management is disabled or unavailable; enable its plugin before making changes.')
             }
+          }
+          if (call === 'terminal.space.agents' || call === 'terminal.space.fork') {
+            const space = normalizeSpaceId(live.input.run?.preset ?? live.input.variant?.scope) ?? variantStore.spaceOf(root, live.input.variant?.scope)
+            if (!space) throw invalid('This terminal is not in a space.')
+            if (call === 'terminal.space.agents') return variantStore.agentsOf(root, space, PRESETS[space].defaultAgent)
+            const agent = variantStore.fork(root, space, live.input.variant?.scope ?? space, typeof params.name === 'string' ? params.name : '')
+            this.options.bus?.emit({ type: 'variants.changed', scope: agent.scope })
+            return agent
+          }
+          if (call === 'terminal.space.state' || call === 'terminal.space.switch') {
+            const current: string = live.input.run?.preset ?? normalizeSpaceId(live.input.variant?.scope) ?? DEFAULT_TUI_PRESET
+            const space = call === 'terminal.space.switch' ? normalizeSpaceId(typeof params.space === 'string' ? params.space : null) : normalizeSpaceId(current)
+            if (!space) throw invalid('Use chat, code or bench.')
+            if (!variantStore.head(root, space)) variantStore.seed(root, space, seedVariant(root, { agentId: space }), `Initial ${space} agent`)
+            const id = foundationId(space)
+            const build = `${id.release} · ${id.defaults.slice(0, 8)} · ${variantStore.head(root, space)!.fingerprint.slice(0, 8)}`
+            const label = PRESETS[space].label
+            if (call === 'terminal.space.state') return { preset: space, label, build, spaces: SPACE_IDS.map((sid) => PRESETS[sid]) }
+            if (normalizeSpaceId(current) === space && live.input.variant?.scope === space) return { preset: space, label, build, switching: false }
+            this.relaunches.set(sessionId, { accountId: live.account.id, nativeSessionId: this.historyFileOf(live), preset: space })
+            return { preset: space, label, build, switching: true }
           }
           if (call === 'terminal.preset.state') {
             const currentPreset: PresetId = live.input.run?.preset ?? (isPresetId(live.input.variant?.scope) ? live.input.variant.scope : DEFAULT_TUI_PRESET)
@@ -1537,10 +1686,25 @@ export class Terminals {
           if (call.startsWith('terminal.refine.')) return refineCall(this.variantContext(live), call, params)
           if (call.startsWith('terminal.components.')) return this.componentsCall(live, call, params)
           if (call.startsWith('terminal.trajectory.')) return this.trajectoryCall(live, call, params)
-          if (call.startsWith('terminal.visualSpec.')) {
-            const method = visualSpecMethods({ env: this.options.env })[call.slice('terminal.'.length)]
-            if (!method) throw invalid(`Unknown Visual Spec method ${call}.`)
-            return method(params)
+          if (call === 'terminal.turn.footer') {
+            // What the last reply left under it: its plan file, change summary and Next steps (specs/planning plan-07, next-steps next-05).
+            const runId = live.controller.lastRun
+            const record = runId ? findRun(this.options.env.root, runId) : null
+            if (!record || isActiveStatus(record.status)) return { runId: null }
+            const title = record.planFile ? planTitle(join(record.workingDirectory ?? live.input.cwd, record.planFile.path)) : null
+            return {
+              runId: record.id,
+              ...(record.planOutcome ? { planOutcome: record.planOutcome } : {}),
+              ...(record.planFile ? { planFile: { ...record.planFile, absolutePath: join(record.workingDirectory ?? live.input.cwd, record.planFile.path), title } } : {}),
+              ...(record.changeSummary ? { changeSummary: record.changeSummary } : {}),
+              ...(record.nextSteps?.length ? { nextSteps: record.nextSteps } : {})
+            }
+          }
+          if (call === 'terminal.changes.status' || call === 'terminal.changes.diff') {
+            const context = { root: this.options.env.root, baseRefOf: async (repo: string) => (await this.options.worktrees?.list().catch(() => []) ?? []).find(entry => entry.path === repo)?.baseRef ?? null }
+            const scope = params.scope === 'turn' ? (live.controller.lastRun ? { turn: live.controller.lastRun } : 'uncommitted') : parseScope(params.scope)
+            if (call === 'terminal.changes.status') return changesStatus(context, live.input.cwd, scope, Array.isArray(params.paths) ? params.paths as string[] : undefined)
+            return changesDiff(context, live.input.cwd, scope, String(params.path ?? ''))
           }
           if (call.startsWith('terminal.files.')) {
             const method = filesMethods(() => this.options.env.root)[call.slice('terminal.'.length)]
@@ -1550,6 +1714,12 @@ export class Terminals {
           if (call.startsWith('terminal.cases.')) {
             const method = caseMethods(() => this.options.env.root)[call.slice('terminal.'.length)]
             if (!method) throw invalid(`Unknown case method ${call}.`)
+            return method(params)
+          }
+          if (call.startsWith('terminal.artifacts.share.')) {
+            const sharing = this.options.artifactSharing
+            const method = sharing ? artifactShareMethods(() => sharing)[call.slice('terminal.'.length)] : undefined
+            if (!method) throw invalid('Sharing is not available here.')
             return method(params)
           }
           if (call.startsWith('terminal.artifacts.')) {
@@ -1625,6 +1795,9 @@ export class Terminals {
         args,
         env: {
           ...launch,
+          // On macOS ⌘+click is the terminal's own gesture on an OSC 8 link, so the renderer must
+          // emit them even when it cannot detect support. Elsewhere the Harness opens on Ctrl+click.
+          ...(process.platform === 'darwin' ? { FORCE_HYPERLINK: '1' } : {}),
           XINGULAR_HARNESS_NAME: env.productName,
           ...(process.platform === 'win32' ? { XINGULAR_HARNESS_NODE: this.assets.node, XINGULAR_HARNESS_CLI: this.assets.cli } : {}),
           ...prependSearchPath(this.ensureCommands(), searchPath()),
@@ -1833,6 +2006,7 @@ export class Terminals {
       accountId: live.account.id,
       cwd: input.cwd,
       sessionDir: this.historyDir(input),
+      initialHistoryFile: input.nativeSessionId,
       caller: live.caller,
       // The version this terminal was prepared on stays pinned; a switch restarts the frontend (ADR-0065).
       variant: live.variant ? { dir: live.variant.dir, scope: live.variant.scope ?? undefined } as VariantChoice : null,

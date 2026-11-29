@@ -12,6 +12,7 @@ import type { Browser, Page } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { defaultSkillPath } from '../../tools/defaultSkills'
+import { injectScript, removeScript } from '../autoInject'
 import { NotesBridge } from '../bridge'
 import { AnnotationCapture } from '../capture'
 import { LiveAnnotate } from './service'
@@ -27,6 +28,7 @@ let live: LiveAnnotate
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
 const html = (style = '') => `<!doctype html><title>Demo</title><main><h1 id="t"${style ? ` style="${style}"` : ''}>Hello</h1><p>Body</p></main>`
+const protectedHtml = () => html().replace('<title>', `<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'"><title>`).replace('</title>', '</title></head><body>') + '</body></html>'
 const file = () => join(repo, 'index.html')
 const read = () => readFileSync(file(), 'utf8')
 
@@ -42,7 +44,9 @@ beforeAll(async () => {
   }
   server = createServer((request, response) => {
     response.setHeader('content-type', 'text/html')
-    const bridge = new URL(request.url ?? '/', 'http://x').searchParams.get('bridge')
+    const params = new URL(request.url ?? '/', 'http://x').searchParams
+    if (params.has('restrict')) response.setHeader('Content-Security-Policy', "script-src 'self'")
+    const bridge = params.get('bridge')
     // The page is whatever is on disk now: Apply and Discard change the file, a reload shows it.
     response.end(`${readFileSync(file(), 'utf8')}${bridge ? `<script src="${bridge}"></script>` : ''}`)
   })
@@ -58,9 +62,12 @@ afterAll(async () => {
   rmSync(repo, { recursive: true, force: true })
 })
 
+let bridgeScript = ''
+
 beforeEach(async (context) => {
   if (!app) context.skip()
-  writeFileSync(file(), html())
+  const csp = context.task.name.startsWith('on a CSP-protected page')
+  writeFileSync(file(), csp ? protectedHtml() : html())
   rmSync(join(repo, '.git'), { recursive: true, force: true })
   git('init', '-q')
   git('config', 'user.email', 't@t.t')
@@ -79,7 +86,9 @@ beforeEach(async (context) => {
     proto.attachShadow = function (this: unknown, init: { mode: string }) { return native.call(this, { ...init, mode: 'open' }) }
   })
   const info = await capture.attach('s1', { kind: 'bridge', name: 'Demo' })
-  await page.goto(`${origin}?bridge=${encodeURIComponent(info.bridge.scriptUrl)}`)
+  bridgeScript = info.bridge.scriptUrl
+  if (csp) expect(injectScript(file(), bridgeScript)).toBeTruthy()
+  await page.goto(csp ? origin : `${origin}?bridge=${encodeURIComponent(bridgeScript)}`)
   expect((await capture.waitForPages(10_000)).length).toBe(1)
   await live.open({ sessionId: 's1', runId: 'r1', cwd: repo })
   expect(await live.connect('s1')).toMatchObject({ status: 'connected' })
@@ -115,6 +124,25 @@ const shot = (name: string): string => { const dir = join(tmpdir(), 'annotate-e2
 const bar = (action: string) => page.locator(`[data-bar-action="${action}"]`)
 
 describe('Annotate live in a real browser', () => {
+  it('on a CSP-protected page connects, sends a batch, and restores the policy', async () => {
+    const waiting = poll()
+    await annotate('Make this heading huge')
+    expect(await waiting).toMatchObject({ type: 'batch', batchId: 'b1' })
+    await live.closeAll()
+
+    const blocked = page.waitForEvent('console', { predicate: message =>
+      /content security policy/i.test(message.text()) && /page-notes\.js/.test(message.text()),
+    })
+    await page.goto(`${origin}?restrict`)
+    await blocked
+    expect(await bar('close').count()).toBe(0)
+
+    expect(removeScript(file())).toBeTruthy()
+    expect(read()).toBe(protectedHtml())
+    await page.goto(origin)
+    expect(await page.locator('script[src*="page-notes.js"]').count()).toBe(0)
+  }, 30_000)
+
   it('fixes a batch: the helper wakes the agent, the person reviews Before and After in the toolbar and applies', async () => {
     const waiting = poll()
     await annotate('Make this heading huge')

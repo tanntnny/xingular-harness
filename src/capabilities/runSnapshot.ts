@@ -11,6 +11,7 @@ export interface RunCapabilitySnapshot {
   tools: string[]
   connectors: string[]
   contributions: string[]
+  variantVersion?: string | null
   /** Always written. A record from before the marker is read as unfiltered when it has no contributions, as it behaved then. */
   unfiltered: boolean
 }
@@ -40,7 +41,7 @@ function unfilteredOf(record: Record<string, unknown>): boolean {
 }
 
 /** Writes a run's capability set once. A resumed or duplicate launch cannot replace it. */
-export function freezeRun(root: string, runId: string, caller: { agentId?: string | null; projectId?: string | null }, set: CapabilitySet): RunCapabilitySnapshot {
+export function freezeRun(root: string, runId: string, caller: { agentId?: string | null; projectId?: string | null }, set: CapabilitySet, variantVersion?: string | null): RunCapabilitySnapshot {
   const target = path(root, runId)
   const snapshot: RunCapabilitySnapshot = {
     version: 1,
@@ -48,14 +49,20 @@ export function freezeRun(root: string, runId: string, caller: { agentId?: strin
     tools: tools(set.tools),
     connectors: strings(set.connectors),
     contributions: strings(set.contributions),
-    unfiltered: set.unfiltered === true
+    unfiltered: set.unfiltered === true,
+    ...(variantVersion === undefined ? {} : { variantVersion })
   }
   const stored = existsSync(target) ? readJson<RunCapabilitySnapshot>(target) : null
   const existing = stored ? { ...stored, tools: tools(stored.tools) } : null
   if (existing) {
     // A record from before the marker cannot say; it is compared without it and keeps its old reading.
     const legacy = typeof stored?.unfiltered !== 'boolean'
-    const same = legacy ? JSON.stringify({ ...existing, unfiltered: undefined }) === JSON.stringify({ ...snapshot, unfiltered: undefined }) : JSON.stringify(existing) === JSON.stringify(snapshot)
+    const comparable = (value: RunCapabilitySnapshot) => ({
+      ...value,
+      unfiltered: legacy ? undefined : value.unfiltered,
+      variantVersion: stored?.variantVersion === undefined ? undefined : value.variantVersion
+    })
+    const same = JSON.stringify(comparable(existing)) === JSON.stringify(comparable(snapshot))
     if (!same) throw new HarnessError('capabilities_frozen', 'This run already has a different frozen capability set.')
     return { ...existing, unfiltered: unfilteredOf(existing as unknown as Record<string, unknown>) }
   }
@@ -74,6 +81,7 @@ export function loadRun(root: string, runId: string): RunCapabilitySnapshot | nu
     tools: tools(record.tools),
     connectors: strings(record.connectors),
     contributions: strings(record.contributions),
-    unfiltered: unfilteredOf(record)
+    unfiltered: unfilteredOf(record),
+    ...(typeof record.variantVersion === 'string' || record.variantVersion === null ? { variantVersion: record.variantVersion } : {})
   }
 }

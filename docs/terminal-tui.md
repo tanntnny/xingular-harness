@@ -44,18 +44,19 @@ history shortcuts from anywhere. History includes
 user messages and Bash commands from the active Pi session; recalled Bash commands return to `!`
 mode. Executed slash commands from this terminal instance are included too, across session switches.
 `/new` and `/session` (also `/resume`) switch the saved-message and Bash history to that session.
-The `/session` page marks each conversation that is working, waiting, paused, interrupted or failed at the row's right edge (an open idle one reads `○ open`); `Ctrl+P` pauses the reply the selected session is working on, and `Ctrl+E` pressed twice ends the session. Enter on a paused or interrupted conversation reopens its history and says so; send a message such as "continue" to pick it up.
+The `/session` page marks each conversation that is working, waiting, paused, interrupted or failed at the row's right edge (an open idle one reads `○ open`, and one whose last reply completed with todo items open reads `○ N todos open`, ADR-0119); `Ctrl+P` pauses the reply the selected session is working on, and `Ctrl+E` pressed twice ends the session. Enter on a paused or interrupted conversation reopens its history and says so; send a message such as "continue" to pick it up. A reply that completes with todo items open shows one notice, `N todo items left open · next: <first open item>. Send "continue" to resume.`, which never reaches the model.
 The terminal requests the kitty keyboard protocol when supported so modified keys can be distinguished. On macOS, Option shortcuts in terminals without that protocol require configuring Option to send Escape (in Apple Terminal: Settings → Profiles → Keyboard → Use Option as Meta key; in iTerm2: Profiles → Keys → Left/Right Option Key → Esc+). This changes Option's normal text-entry behavior. Cmd shortcuts work only when the terminal forwards them; Cmd+Backspace deletes from the cursor to the start of the current composer line when reported, and Ctrl+U provides the same editing action otherwise. Modified Enter shortcuts likewise depend on the terminal reporting the modifier distinctly. In the composer, `Tab` opens up to eight matching filesystem entries for the path token at the cursor, or current-folder entries when the token is empty. The list has no heading or hint row. Up/Down select; Enter or Tab inserts the selection; Escape closes the list. Directories end in `/`, and Bash mode escapes shell-special characters. Use `/effort` or Shift+Up/Down to change effort. The command palette opens above the composer under a muted (`dim`) top rule, and has no other border. Its rows align slash commands and descriptions in two columns: the command column sizes to the widest visible name, bounded to preserve description space, and both columns wrap instead of truncating. The plan-choice rule, question block's top-only divider, and `/btw` block's top rule use the same muted color as the normal composer divider. The console has no background of its own: the renderer, root surface
 and transcript are transparent, so the terminal's own background shows through, while panels,
 dialogs and the scrim stay opaque. The composer has no panel background: it is bounded by a top and
-a bottom rule, with the working status and spinner above it and a wrapping status bar below it. Its
+a bottom rule, with the working status and spinner above it and a wrapping status bar below it. The
+bar keeps the rows its figures took: a hovered link's destination takes the first row and the rows
+below keep the figures, so pointing at a link never moves the transcript. Its
 fixed-width left gutter shows `❯` on the first input row and leaves continuation rows blank, including
-explicit newlines and soft wraps; Bash mode shows `!` on the first row instead. In plan mode,
-`plan mode` is right-aligned within the top rule, followed by exactly one divider character. The status bar shows the working folder's name and Git branch together as `<repo>:<branch>`, followed by the account, model and effort separated by spaces, and input (`↑`) and output (`↓`) token counts with each glyph adjacent to its count; `|` separates the groups. Token counts
+explicit newlines and soft wraps; Bash mode shows `!` on the first row instead. In plan mode the
+gutter reads `plan ❯` on the first row, in the plan blue, and its continuation rows stay blank. The status bar shows the working folder's name and Git branch together as `<repo>:<branch>`, followed by the account, model and effort separated by spaces, and input (`↑`) and output (`↓`) token counts with each glyph adjacent to its count; `|` separates the groups. Token counts
 are cumulative across the session's recorded usage, including entries before compaction and across runs; input includes cache reads. The cache hit rate is a separate recent-request diagnostic. Counts below 1,000 show as whole numbers and larger counts use K/M/B suffixes. A leading `!`
 enters Bash mode: the chevron becomes `!`, and the marker and both rules use the `bashMode` colour.
-In plan mode, the marker and rules use the plan blue and `plan mode` is right-aligned within the
-top rule with exactly one divider character after it; in the normal prompt, the marker matches the divider. The command body keeps the normal
+In plan mode, the marker and rules use the plan blue and the gutter reads `plan ❯`; in the normal prompt, the marker matches the divider. The command body keeps the normal
 text color. Every terminal animates the same star
 glyphs (`·✢✳✶✻✽`) while working, with Ghostty's existing variant; there is no ASCII line fallback.
 Extension dialogs, pages, custom editors, widgets, headers and footers keep using Pi's component
@@ -154,6 +155,33 @@ ctrl+d removes, ctrl+r reloads. `/artifacts:new <type> <title>` makes one withou
 The agent can also call the gated `artifact_import_web` tool to copy one generated HTML file by absolute path into a web artifact, or replace one at a specified revision, without copying its content into the conversation.
 A terminal shows every type as text; it has no visual editor.
 
+### Plans are files
+
+In Plan Mode (`/plan` or `/plan <brief>`), the agent may write only in the planning folder
+`.xagent/plan/` of the session's folder, one folder per plan: `<slug>/plan.md` is the Plan draft,
+`<slug>/sketches/*.html` are Sketch drafts and `<slug>/designs/*.fig` are Design drafts. Every other
+write is refused, Bash stays in the read-only sandbox, and the folder is kept out of git through the
+repository's local `info/exclude`. A plan turn that wrote a `plan.md` ends ready; one that wrote none
+ends with the agent's explanation and no plan.
+
+Under a ready plan, a line shows the Plan draft's title and path. Press Enter with an empty composer,
+or click the line, to read it in the reader; edit it in your own editor like any file. The agent's
+Next steps follow as a numbered strip, for example `1 Start implementing · 2 Revise the plan
+together`: Alt+1–4 sends that step as your own message (switching Plan Mode off or on when the step
+says so), Alt+Shift+1–4 puts its text in the composer, and Escape dismisses the strip. Any message
+you send clears it. There is no plan review page and no `/plan review`.
+
+In a question, a choice with a linked Sketch draft shows its path; `o` opens the focused choice's file
+in the reader as source. The terminal never opens a sketch in your browser.
+
+### Changes
+
+`/changes [uncommitted|turn|branch] [path…]` opens what changed in this session's folder: the
+uncommitted work (the default), the last turn, or the branch against its base. `u`, `t` and `b`
+switch scope; Enter opens a file's unified diff, with a frame summary for a board. In a diff, `c`
+comments on the line under the cursor and `s` sends every comment as one message. A reply whose turn
+changed files ends with a line such as `3 files changed (+120 −4) · /changes`.
+
 `/session-meta:` (or `/session-meta:list [query]`) opens the full-screen Cases page when the `session-meta`
 plugin is enabled: saved cases newest first, with their date, title, project, run count, last
 status and tags. Enter reads the note and frozen transcript; ctrl+d moves the case to trash after a
@@ -229,7 +257,7 @@ dropped and the lines stand alone. Once a message
 exists, a scrollable transcript fills the space above the composer. Assistant replies, plan bodies,
 and other transcript Markdown use one renderer. Single-line notices
 can appear with the welcome, while multiline notices such as `/help` switch to the transcript layout
-so their output cannot overlap it. The composer is a single top and bottom rule, with the right-aligned `plan mode` label followed by one divider character in the top rule,
+so their output cannot overlap it. The composer is a single top and bottom rule, with the gutter leading the input row (`plan ❯` in plan mode, `!` in Bash mode),
 and the textarea in the middle.
 The working status row shows the active verb with a soft, warm glint that feathers across it and
 fades past its edges, followed by run duration and the latest completed assistant response's output
@@ -339,19 +367,24 @@ restores the terminal's alternate-screen state when the application exits.
 ### Markdown transcript
 
 Assistant replies, plan-card bodies and Markdown image-result text share one style map. Heading
-levels use the Harness palette; links are blue and underlined, and only their labels appear in the
-transcript. Pointer movement does not change the terminal pointer or recolour link text. The gesture
-that opens a link is
-the one the platform uses: **Ctrl+click** where the terminal reports the modifier, and on macOS the
-**primary click**, because ⌘ is not part of the terminal mouse protocol (a macOS terminal opens an
-OSC 8 link itself on ⌘+click). Either way the link opens with the operating system's handler for
-its kind: a web address in the browser, `mailto:` in the mail client, a file in its default
-application, a folder in Finder. A click that opens a link leaves the composer focused. `core/links.ts` decides what
-may open (ADR-0047): a relative path resolves against the session's folder, and an application
-bundle, an installer, a launchable script or an executable file is refused with a notice instead of
-being run. The launcher receives the address as one argument without a shell. OSC 8 metadata is
-emitted where available, but link activation does not depend on terminal OSC 8 support; a terminal
-that opens OSC 8 links itself acts on its own modifier, so the Harness keeps the primary click.
+levels use the Harness palette; links are blue and underlined, and their labels are shown where the
+address can still be opened. A link under the pointer is drawn as one solid block, the pointer turns
+into a hand where the terminal reports OSC 22, and the first row of the status bar names where it
+goes; the bar keeps the rows it had, so the transcript does not move under the pointer. The gesture
+that opens a link is the platform's: **Ctrl+click** on Windows and Linux, and **⌘+click** on macOS.
+The terminal mouse protocol carries Ctrl but not ⌘, so the Harness opens on Ctrl+click wherever the
+terminal reports it, and on macOS the terminal opens the emitted OSC 8 link on ⌘+click itself. A
+plain click stays with the text, and a press that drags is a selection, not a link. A link is
+opened only when the press and release stay in one cell, because OpenTUI reports every release
+after starting a selection as dragging. Either way the link opens with the operating system's
+handler for its kind: a web address in the browser, `mailto:` in the mail client, a file in its
+default application, a folder in Finder. A click that opens a link leaves the composer focused.
+`core/links.ts` decides what may open (ADR-0047): a relative path resolves against the session's
+folder, and an application bundle, an installer, a launchable script or an executable file is
+refused with a notice instead of being run. The launcher receives the address as one argument
+without a shell. Off macOS the Harness conceals destinations because it handles Ctrl+click itself;
+on macOS the terminal's answer stands, so a terminal without OSC 8 support shows the address and
+the macOS launch forces OSC 8 emission for the terminals that do.
 Inline code uses a subtle panel fill. Fenced code appears in a bordered panel labeled with the
 opening fence's language; JavaScript, TypeScript/TSX, Zig and other bundled grammars use tree-sitter,
 while Python, shell and JSON receive lightweight token highlighting. Unknown or unlabeled languages
@@ -427,7 +460,10 @@ option, which Pi's own dialogs ignore, so the same extension code runs in either
 
 The broad Harness resource browser (PROP-0013) unifies Overview, Foundation, Variant, Prompt,
 Plugins, Skills, MCPs and Tools. `/harness` opens Overview; `/prompt`, `/skills`, `/mcp` and
-`/tools` open sections. Prompt holds reusable prompts and rules, and Skills holds reusable skills.
+`/tools` open sections. Prompt holds reusable prompts and rules, and Skills holds every skill the
+session can offer, grouped Yours, Third-party and Built-in. A Yours skill is created, imported,
+edited in the person's own editor (validated when it closes) and deleted here; the others are
+read-only. `/plugins` reviews skill requests alongside plugin proposals.
 `/plugins` opens a full-screen manager with Discover, Installed, Marketplaces, Errors and Stats
 tabs; trust and proposal review are available under Installed. `/marketplace` and its `/hub` alias open that same
 manager on Marketplaces. The Marketplaces tab lists the Xingular Hub, the two built-in Claude Code
@@ -610,19 +646,8 @@ Commands still run as commands. The model may run Bash during a plan request, on
 switches to plan mode and keeps the draft text. Turning plan mode off returns to normal mode. The old
 on/off/toggle forms are rejected; a bare `/plan` is the switch.
 
-When a plan request ends with a complete `<proposed_plan>` block, the terminal shows it as a bordered
-card at the end of the reply, with the text around the block left as ordinary assistant text. A choice
-block then appears above the composer with `Plan ready`, a blank row, then `Implement "<title>"` or
-`Edit the plan`, followed by a blank row and the hint. Up and Down choose, Enter confirms, and Escape
-dismisses it; the block yields to the composer as soon as the draft has text.
-Implement leaves plan mode, so the normal tools return while the model and effort stay as they were, and sends
-`Implement the plan: <title>`; the plan itself is already in the conversation. Edit the plan stays in plan
-mode and focuses the composer, so the next message revises the plan and offers a new choice. A plan run
-that was interrupted, failed, or had work queued behind it is not offered. A plan request whose reply
-needs no plan — the work already exists, or the person asked not to plan — ends as ordinary text with
-no card, notice or warning. If a completed plan run left its block incomplete after the harness's one
-repair attempt, the terminal shows a warning notice instead of a plan choice; the plan request can be
-sent again.
+A reply saved before plans became files may hold a `<proposed_plan>` block; the terminal still shows its
+text as a card. New plans are files (see **Plans are files**).
 
 A recognized leading slash command uses the selected theme's link color while typing and in its
 user-message bubble. Only the command token is accented; arguments and unknown slash tokens keep the
@@ -942,8 +967,10 @@ answer streams, and follows a resize; the footer names the key and says `full pa
 A new question or a dismissal starts compact again. Escape or either command with no
 question dismisses the dock and interrupts
 only that side run; the main reply continues. `/stop` interrupts the current main reply. The `/accounts` page handles sign-in
-and sign-out. `/skills` browses reusable skills, and `/prompt` browses prompts and rules; a confirmed skill or rule addition
-creates a variant version for future sessions while the current terminal keeps its pinned version. `/reload` applies trusted resource and keybinding changes.
+and sign-out. `/skills` browses every skill by owner, edits and deletes the person's own, and
+`/prompt` browses prompts and rules; a confirmed skill or rule addition creates a variant version for
+future sessions while the current terminal keeps its pinned version. A new Yours skill is on demand
+from the next reply; `/reload` or a restart picks it up in a running session. `/reload` applies trusted resource and keybinding changes.
 
 `/variant:` opens Variant management when its plugin is enabled. Components lists all eight
 components for inspection only; Versions offers switch, restore, compare, tag and selective component

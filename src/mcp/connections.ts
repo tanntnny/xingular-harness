@@ -11,6 +11,7 @@ import { findBinary, pathVariableName, searchPath } from '../core/path'
 import { isDir } from '../core/fs'
 import type { RunEvent } from '../sessions/contracts'
 import * as attachments from '../plugins/attachments'
+import { ownNodeEnv } from '../core/ownNode'
 import { connectionScopeMigrationComplete } from './scopeMigration'
 import { connectionCapabilityId, connectionInputSchema, connectionSchema, type AppOAuthClients, type Connection, type ConnectionInput, type LaunchConfig, type Scope } from './types'
 
@@ -430,10 +431,15 @@ export class Connections {
     return scrubWith(value, this.known.get(connectionId) ?? [])
   }
 
+  /** Secret values currently known for all connections, for redaction. */
+  knownSecrets(): string[] {
+    return [...this.known.values()].flat()
+  }
+
   /** Removes credentials from the evidence a run event carries. */
   redactEvent(event: RunEvent): void {
-    if (!event.type.startsWith('tool.') && !['context.snapshot', 'retry.started', 'retry.ended', 'compaction.started', 'compaction.ended'].includes(event.type)) return
-    const secrets = [...this.known.values()].flat()
+    if (!event.type.startsWith('tool.') && !['context.snapshot', 'retry.started', 'retry.ended', 'compaction.started', 'compaction.ended', 'reasoning.delta', 'reasoning.completed'].includes(event.type)) return
+    const secrets = this.knownSecrets()
     event.payload = scrubWith(event.payload, secrets)
     if (event.native !== undefined) event.native = scrubWith(event.native, secrets)
   }
@@ -464,6 +470,9 @@ export class Connections {
       command = process.execPath
       if (connection.expectedVaultId && !args.includes('--expected-vault-id')) args.push('--expected-vault-id', connection.expectedVaultId)
     }
+    // The built-in servers and the workspace launcher run on this process's executable, which inside
+    // the App is the Electron binary.
+    if (command === process.execPath) Object.assign(env, ownNodeEnv())
     return { id: connection.id, name: connection.name, transport: 'stdio', command, args, cwd: connection.cwd, env }
   }
 

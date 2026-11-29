@@ -166,11 +166,14 @@ describe('a pi terminal session', () => {
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('web-artifacts-builder'),
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'),
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('slide-authoring'),
+      '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('excalidraw-authoring'),
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('plan-spec'),
       '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('to-ticket'),
       '--extension', '/opt/harness/terminal-pi.js', '--session-dir', join(sessionFolder, 'pi')
     ])
     expect(launch.env.PI_CODING_AGENT_DIR).toBe(join(harness.accounts.dir, account.id, 'home', 'pi'))
+    // macOS opens a link on ⌘+click through the terminal, so the renderer must emit OSC 8.
+    expect(launch.env.FORCE_HYPERLINK).toBe(process.platform === 'darwin' ? '1' : undefined)
     expect(String(launch.env.PATH).split(':')[0]).toBe(join(harness.stateDir, 'run', 'bin'))
     expect(readFileSync(join(harness.stateDir, 'run', 'bin', 'xagent-wiki'), 'utf8')).toBe("#!/bin/sh\nexec '/opt/node' '/opt/harness/cli.js' wiki \"$@\"\n")
     expect(readFileSync(join(harness.stateDir, 'run', 'bin', 'xagent-mcp'), 'utf8')).toContain("'/opt/harness/cli.js' mcp")
@@ -223,7 +226,7 @@ describe('a pi terminal session', () => {
 
     const loaded = [
       '--extension', '/shared/extensions/mine.ts', '--extension', join(version, 'plugins/guard.ts'),
-      '--skill', join(version, 'skills'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath(), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('web-artifacts-builder'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('slide-authoring'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('plan-spec'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('to-ticket'), '--skill', '/shared/skills/alpha/SKILL.md',
+      '--skill', join(version, 'skills'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath(), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('web-artifacts-builder'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('tui-inspection'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('slide-authoring'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('excalidraw-authoring'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('plan-spec'), '--skill', (await import('../tools/defaultSkills')).defaultSkillPath('to-ticket'), '--skill', '/shared/skills/alpha/SKILL.md',
       '--prompt-template', '/shared/prompts/p.md',
       '--theme', '/shared/themes/dark.json',
       '--extension', '/opt/harness/terminal-pi.js', '--session-dir', join(root, 'sessions', 'p1', 'term-1', 'pi')
@@ -675,7 +678,7 @@ describe('a pi terminal session', () => {
     expect(await socketCall<string>(connection, 'skill.load')).toContain('plugin-authoring')
     expect(await socketCall<string>(connection, 'wiki.list')).toContain('home')
     const listed = await socketCall<{ tools: { name: string; parameters: { type: string } }[] }>(connection, 'tools.list')
-    expect(listed.tools.map((tool) => tool.name)).toEqual(['history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'wiki_search', 'wiki_read', 'wiki_list', 'skill_load', 'plugin_propose', 'artifact_list', 'artifact_read', 'artifact_create', 'artifact_update', 'artifact_import_web', 'artifact_comment', 'design_run', 'design_import_html', 'design_render', 'mcp_list_tools', 'mcp_call_tool', 'web_search', 'web_fetch', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs'])
+    expect(listed.tools.map((tool) => tool.name)).toEqual(['history_search', 'history_read', 'trajectory_search', 'trajectory_read', 'wiki_search', 'wiki_read', 'wiki_list', 'skill_load', 'plugin_propose', 'request_skill', 'artifact_list', 'artifact_read', 'artifact_create', 'artifact_update', 'artifact_import_web', 'artifact_comment', 'design_run', 'design_import_html', 'design_render', 'mcp_list_tools', 'mcp_call_tool', 'web_search', 'web_fetch', 'web_browse', 'browser_navigate', 'browser_snapshot', 'browser_read', 'browser_screenshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_tabs'])
     expect(listed.tools[0].parameters.type).toBe('object')
     // Account calls exist, but only the session's extension holds the key that unlocks them.
     await expect(socketCall(connection, 'accounts.list')).rejects.toMatchObject({ code: 'unauthorized' })

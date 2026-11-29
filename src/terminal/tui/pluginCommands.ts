@@ -70,6 +70,10 @@ export function createBuiltinPluginCommandHandlers(host: TerminalCommandHost, op
       host.ui.notify(`Saved case ${saved.case.id} with ${count} settled run${count === 1 ? '' : 's'}.${saved.runningExcluded ? ' The reply in progress is not included.' : ''} /session-meta: reads it.`, 'info')
     }],
     ['artifacts:open', async argument => openPage('artifacts', { caseQuery: argument.trim() || undefined })],
+    ['artifacts:share', async argument => {
+      host.ui.notify('Choose an artifact and press enter, then Share on network.', 'info')
+      await openPage('artifacts', { caseQuery: argument.trim() || undefined })
+    }],
     ['artifacts:new', async argument => {
       const [type = '', ...rest] = argument.trim().split(/\s+/)
       const title = rest.join(' ').trim()

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { addHeadingOneSpacing, codeFenceLanguageInfo, fallbackCodeHighlights, markdownSyntaxStyles } from './markdown'
+import { addHeadingOneSpacing, codeFenceLanguageInfo, fallbackCodeHighlights, linkifyMarkdown, markdownSyntaxStyles } from './markdown'
 import { opentuiTheme } from './theme'
 
 describe('level-one heading spacing', () => {
@@ -85,3 +85,36 @@ describe('markdown syntax styles', () => {
   })
 })
 
+
+describe('linking file paths in replies', () => {
+  const existing = new Set(['/work/app/src/a.ts', '/work/app/README.md', '/etc/hosts'])
+  const linkify = (content: string) => linkifyMarkdown(content, { base: '/work/app', exists: path => existing.has(path) })
+
+  it('links bare paths that exist, keeping their line', () => {
+    expect(linkify('See src/a.ts:12 and /etc/hosts, not and/or.')).toBe('See [src/a.ts:12](file:///work/app/src/a.ts:12) and [/etc/hosts](file:///etc/hosts), not and/or.')
+  })
+
+  it('links a code span that is only a path and keeps its code look', () => {
+    expect(linkify('Open `README.md` or `npm test`.')).toBe('Open [`README.md`](file:///work/app/README.md) or `npm test`.')
+  })
+
+  it('leaves fences, indented code, existing links and web addresses alone', () => {
+    const content = ['```ts', 'import x from "src/a.ts"', '```', '    src/a.ts', '[a](src/a.ts) https://example.test/src/a.ts'].join('\n')
+    expect(linkify(content)).toBe(content)
+  })
+
+  it('leaves a path that does not exist as text', () => {
+    expect(linkify('Create src/new.ts next.')).toBe('Create src/new.ts next.')
+  })
+
+  it('normalizes full and ./ paths inside base to relative display paths', () => {
+    expect(linkify('See /work/app/src/a.ts:12 and `./src/a.ts` and [/work/app/src/a.ts](/work/app/src/a.ts).'))
+      .toBe('See [src/a.ts:12](file:///work/app/src/a.ts:12) and [`src/a.ts`](file:///work/app/src/a.ts) and [src/a.ts](file:///work/app/src/a.ts).')
+  })
+
+  it('resolves subfolder-relative paths and normalizes their displayed path when a resolver is provided', () => {
+    const resolve = (raw: string) => raw === 'src/sub.ts' || raw === 'src/sub.ts:5' ? '/work/app/packages/web/src/sub.ts' : null
+    expect(linkifyMarkdown('See src/sub.ts:5 and [web file](src/sub.ts).', { base: '/work/app', resolve }))
+      .toBe('See [packages/web/src/sub.ts:5](file:///work/app/packages/web/src/sub.ts:5) and [web file](file:///work/app/packages/web/src/sub.ts).')
+  })
+})

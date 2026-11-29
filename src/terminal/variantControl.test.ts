@@ -86,3 +86,29 @@ describe('/variant and /refine in a terminal', () => {
     await expect(call('terminal.refine.prepare', { guidance: 'raise the score' })).rejects.toMatchObject({ code: 'invalid_request' })
   })
 })
+
+describe('fv-08: file states and Reset to Foundation in a terminal', () => {
+  it('shows each file\'s state and makes a pinned file inherit again', async () => {
+    const root = rootWithProject()
+    const stateDir = mkdtempSync(join(tmpdir(), 'terminal-variant-space-'))
+    const { foundationVariant } = await import('../spaces/foundation')
+    const { seedPresetVariants } = await import('../variant/seed')
+    const store = await import('../variant/store')
+    seedPresetVariants(root)
+    commit(root, 'chat', { ...store.headVariant(root, 'chat')!.variant, 'guardrails.md': 'Mine.\n' }, { kind: 'edit' })
+    const harness = createHarness({ dataRoot: root, stateDir, secrets: memorySecretStore(), assets: { node: '/opt/node', cli: '/opt/harness/cli.js', piExtension: '/opt/harness/terminal-pi.js', openTui: '/opt/harness/terminal-opentui.js' } })
+    open.push(harness)
+    const account = harness.accounts.create('Main', 'apiKey').accounts[0]
+    const launch = await harness.terminals.prepare({ sessionId: 'space-terminal', accountId: account.id, cwd: root, sessionFolder: join(root, 'sessions', 'space-terminal'), variant: { scope: 'chat' } })
+    const connection: SocketConnection = { socket: String(launch.env[SOCKET_ENV]), token: String(launch.env[TOKEN_ENV]) }
+    const { key } = await socketCall<{ key: string }>(connection, 'control.claim')
+    const call = <T>(method: string, params?: Record<string, unknown>) => socketCall<T>(connection, method, params ?? {}, 5_000, key)
+    await attach(harness, { id: 'variant-management' }, true)
+    type Files = { space: string; files: { path: string; state: string }[]; needsRebase: boolean }
+    const states = async () => Object.fromEntries((await call<Files>('terminal.variant.files', { version: 'head' })).files.map((file) => [file.path, file.state]))
+    expect(await states()).toMatchObject({ 'guardrails.md': 'pinned', 'systemprompt.md': 'inherited' })
+    await call('terminal.variant.reset', { paths: ['guardrails.md'] })
+    expect(await states()).toMatchObject({ 'guardrails.md': 'inherited' })
+    expect(store.headVariant(root, 'chat')!.variant['guardrails.md']).toBe(foundationVariant('chat')['guardrails.md'])
+  })
+})

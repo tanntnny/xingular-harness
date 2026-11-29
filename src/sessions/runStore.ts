@@ -28,6 +28,7 @@ function ordered(record: RunRecord): RunRecord {
     id: record.id,
     projectId: record.projectId,
     mode: record.mode,
+    ...(record.preset ? { preset: record.preset } : {}),
     ...(record.effectiveMode !== undefined ? { effectiveMode: record.effectiveMode } : {}),
     harness: record.harness,
     sessionType: record.sessionType,
@@ -49,13 +50,23 @@ function ordered(record: RunRecord): RunRecord {
     trigger: record.trigger,
     ...(record.variantScope ? { variantScope: record.variantScope } : {}),
     ...(record.variantVersion ? { variantVersion: record.variantVersion } : {}),
+    ...(record.foundationRelease ? { foundationRelease: record.foundationRelease } : {}),
+    ...(record.foundationDefaults ? { foundationDefaults: record.foundationDefaults } : {}),
     ...(record.profile ? { profile: record.profile } : {}),
     ...(record.title ? { title: record.title } : {}),
     ...(record.model ? { model: record.model } : {}),
     ...(record.effort ? { effort: record.effort } : {}),
     ...(record.loadedSkills !== undefined ? { loadedSkills: record.loadedSkills } : {}),
     ...(record.activatedPlugins !== undefined ? { activatedPlugins: record.activatedPlugins } : {}),
-    ...(record.workspaceSnapshot ? { workspaceSnapshot: record.workspaceSnapshot } : {})
+    ...(record.openTodos ? { openTodos: record.openTodos } : {}),
+    ...(record.workspaceSnapshot ? { workspaceSnapshot: record.workspaceSnapshot } : {}),
+    ...(record.workspaceSnapshotEnd ? { workspaceSnapshotEnd: record.workspaceSnapshotEnd } : {}),
+    ...(record.changeSummary ? { changeSummary: record.changeSummary } : {}),
+    ...(record.reviewComments?.length ? { reviewComments: record.reviewComments } : {}),
+    ...(record.nextSteps?.length ? { nextSteps: record.nextSteps } : {}),
+    ...(record.planFiles?.length ? { planFiles: record.planFiles } : {}),
+    ...(record.planOutcome ? { planOutcome: record.planOutcome } : {}),
+    ...(record.planFile ? { planFile: record.planFile } : {})
   }
 }
 
@@ -231,10 +242,28 @@ export function persistEvent(root: string, event: RunEvent): boolean {
       changed = true
     }
   }
-  const payload = event.payload as { role?: unknown; text?: unknown }
+  const payload = event.payload as { role?: unknown; text?: unknown; reason?: unknown; open?: unknown }
+  // A reply that left todo items open records how many (PROP-0053).
+  if (event.type === 'checkpoint' && payload.reason === 'open_todos' && typeof payload.open === 'number' && payload.open > 0) {
+    record.openTodos = payload.open
+    changed = true
+  }
   if (event.type === 'message.completed' && payload.role === 'user' && record.mode === 'code' && !record.goal) {
     record.goal = typeof payload.text === 'string' ? payload.text : null
     changed = true
+  }
+  // The last Next steps a reply offered, and the files it wrote into its planning folder.
+  if (event.type === 'next_steps.offered' && Array.isArray((event.payload as { steps?: unknown }).steps)) {
+    record.nextSteps = (event.payload as { steps: NonNullable<RunRecord['nextSteps']> }).steps
+    changed = true
+  }
+  if (event.type === 'planning.file.saved') {
+    const file = event.payload as { path: string; relativePath: string; kind: NonNullable<RunRecord['planFiles']>[number]['kind'] }
+    const files = record.planFiles ?? []
+    if (!files.some(entry => entry.path === file.path)) {
+      record.planFiles = [...files, { path: file.path, relativePath: file.relativePath, kind: file.kind }]
+      changed = true
+    }
   }
   if (changed) write(root, record)
   return true

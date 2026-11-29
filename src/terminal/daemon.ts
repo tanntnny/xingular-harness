@@ -3,6 +3,7 @@
 // window closes; `xagent attach` reconnects a window to it. It serves the server protocol on a
 // socket in the state folder that only this user can open, and one lock keeps it the only harness
 // writing for that state folder.
+import { PRESETS } from '../presets/presets'
 import type { spawn as nodeSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
@@ -97,6 +98,8 @@ export async function runDaemon(paths: StandalonePaths, profile: InteractiveProf
   const hostSecrets = daemonUsesHostSecrets(launch, profile, paths)
   const extra: Partial<HarnessOptions> = {
     personalShell: hub.personalShell,
+    // A session a host started drives that host's own browser when it has one; any other session keeps the isolated one.
+    browserHost: hub.browser,
     ...(launch ? {
       ...(launch.productName ? { productName: launch.productName } : {}),
       ...(launch.browser !== undefined ? { browser: launch.browser } : {}),
@@ -288,7 +291,7 @@ export async function runDaemonTerminal(options: DaemonTerminalOptions): Promise
         variantScope = next.preset
         variantVersion = null
         await client.call('presets.seed', { preset: next.preset }).catch(() => undefined)
-        process.stdout.write(`Switching this terminal to preset ${next.preset}.\n`)
+        process.stdout.write(`Switching this terminal to ${PRESETS[next.preset].label}.\n`)
       } else if (next.variantVersion) {
         process.stdout.write(`Switching this conversation to variant version ${next.variantVersion.slice(0, 8)}.\n`)
         variantVersion = next.variantVersion

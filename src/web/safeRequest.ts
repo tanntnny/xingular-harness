@@ -105,6 +105,22 @@ function assertReachable(url: URL): void {
   if (isIP(host) && !isPublicAddress(host)) throw Object.assign(new Error(`${host} is not a public address.`), { code: 'EPRIVATE' })
 }
 
+const defaultPort = (url: URL): string => url.port || (url.protocol === 'https:' ? '443' : '80')
+const stripWww = (host: string): string => host.toLowerCase().replace(/^www\./, '')
+
+/**
+ * True when `to` is the same site as `from`: exact origin, http→https upgrade on the same host,
+ * or an apex↔www. redirect (without downgrading https→http).
+ */
+export function isSameSiteRedirect(from: URL, to: URL): boolean {
+  if (from.origin === to.origin) return true
+  if (from.protocol === 'https:' && to.protocol !== 'https:') return false
+  if (to.protocol !== 'http:' && to.protocol !== 'https:') return false
+  const samePort = from.port === to.port || (from.port === '' && to.port === '')
+  if (!samePort && defaultPort(from) !== defaultPort(to)) return false
+  return stripWww(from.hostname) === stripWww(to.hostname)
+}
+
 /** Reads a web address, following redirects one at a time, each checked the same way. */
 export const safeRequest: WebRequest = async (start, options) => {
   let url = start
@@ -115,7 +131,7 @@ export const safeRequest: WebRequest = async (start, options) => {
       if (hop >= (options.maxRedirects ?? 5)) throw new Error('The address redirected too many times.')
       const next = webAddress(new URL(response.location, url).toString())
       // Another site is a new decision: the caller reads it with its own call.
-      if (options.sameOrigin && next.origin !== url.origin) return { status: response.status, contentType: '', body: Buffer.alloc(0), truncated: false, url, redirectedTo: next }
+      if (options.sameOrigin && !isSameSiteRedirect(url, next)) return { status: response.status, contentType: '', body: Buffer.alloc(0), truncated: false, url, redirectedTo: next }
       url = next
       continue
     }

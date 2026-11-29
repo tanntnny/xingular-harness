@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { memorySecretStore } from '../accounts/secrets'
 import type { ToolSession, ToolSpec } from '../tools/types'
-import { isPublicAddress, publicLookup, safeRequest, webAddress, type WebRequest, type WebResponse } from './safeRequest'
-import { WEB_SEARCH_KEY, webTools } from './tools'
+import { isPublicAddress, isSameSiteRedirect, publicLookup, safeRequest, webAddress, type WebRequest, type WebResponse } from './safeRequest'
+import { needsJsRender, WEB_SEARCH_KEY, webTools } from './tools'
+import type { HeadlessRenderer } from './headless'
 import { setLogSink } from '../core/bus'
 import { htmlToMarkdown, MAX_DEPTH } from './markdown'
 import { DUCKDUCKGO, mergeResults, Searcher, TAVILY } from './search'
@@ -172,6 +173,78 @@ describe('web_search', () => {
   it('needs a query', async () => {
     expect(await tool('web_search', undefined, memorySecretStore({ [WEB_SEARCH_KEY]: 'k' })).execute({ query: '  ' })).toBe('Give at least one search query.')
   })
+
+  it('reports temporary rate-limit instead of "no search service is set up" when resting', async () => {
+    let clock = 10_000
+    const sleeps: number[] = []
+    const request: WebRequest = async () => response({ status: 429, text: '{"retry_after": 30}' })
+    const searcher = new Searcher({
+      secrets: memorySecretStore({ [WEB_SEARCH_KEY]: 'k' }),
+      request,
+      keyless: () => false,
+      now: () => clock,
+      sleep: async (ms) => { sleeps.push(ms); clock += ms }
+    })
+    const first = await searcher.search('q1', 3)
+    expect(first.provider).toBeNull()
+    expect(first.failures[0]).toContain('request limit')
+
+    const second = await searcher.search('q2', 3)
+    expect(second.provider).toBeNull()
+    expect(second.failures.join(' ')).toContain('temporarily rate-limited')
+    expect(second.failures.join(' ')).not.toContain('No search service is set up')
+  })
+
+  it('paces concurrent queries to the same provider so multi-query calls do not burst simultaneously', async () => {
+    let clock = 1_000
+    let inFlight = 0
+    let maxInFlight = 0
+    const sleeps: number[] = []
+    const request: WebRequest = async (url) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await Promise.resolve()
+      inFlight -= 1
+      return response({
+        text: `<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F${encodeURIComponent(url.searchParams.get('q') ?? '')}">Hit</a></div>`
+      })
+    }
+    const searcher = new Searcher({
+      secrets: memorySecretStore(),
+      request,
+      keyless: () => true,
+      now: () => clock,
+      sleep: async (ms) => { sleeps.push(ms); clock += ms }
+    })
+    const results = await Promise.all(['a', 'b', 'c'].map((q) => searcher.search(q, 2)))
+    expect(results.every((r) => r.provider === DUCKDUCKGO.id)).toBe(true)
+    expect(maxInFlight).toBe(1)
+    expect(sleeps.length).toBe(2)
+  })
+
+  it('uses progressive backoff and auto-waits when cooldown is short', async () => {
+    let clock = 0
+    let calls = 0
+    const sleeps: number[] = []
+    const request: WebRequest = async () => {
+      calls += 1
+      if (calls === 1) return response({ status: 202, text: 'bot check' })
+      return response({ text: '<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fok">OK</a></div>' })
+    }
+    const searcher = new Searcher({
+      secrets: memorySecretStore(),
+      request,
+      keyless: () => true,
+      now: () => clock,
+      sleep: async (ms) => { sleeps.push(ms); clock += ms }
+    })
+    const first = await searcher.search('first', 2)
+    expect(first.provider).toBeNull()
+    // First cooldown is 5000ms (<= AUTO_WAIT_MS), so the second search waits briefly and succeeds.
+    const second = await searcher.search('second', 2)
+    expect(second.provider).toBe(DUCKDUCKGO.id)
+    expect(sleeps).toContain(5_000)
+  })
 })
 
 describe('web_fetch', () => {
@@ -243,5 +316,52 @@ describe('web_fetch', () => {
   it('reports a missing page and a non-text file instead of inventing content', async () => {
     expect(await tool('web_fetch', async () => response({ status: 404 })).execute({ url: 'https://example.com/x' })).toContain('status 404')
     expect(await tool('web_fetch', async () => response({ contentType: 'image/png' })).execute({ url: 'https://example.com/a.png' })).toContain('image/png')
+  })
+
+  it('allows apex<->www and http->https same-site redirects while refusing cross-site redirects and downgrades', () => {
+    expect(isSameSiteRedirect(new URL('https://arcads.ai/'), new URL('https://www.arcads.ai/'))).toBe(true)
+    expect(isSameSiteRedirect(new URL('https://www.conductor.build/docs'), new URL('https://conductor.build/docs'))).toBe(true)
+    expect(isSameSiteRedirect(new URL('http://example.com/a'), new URL('https://www.example.com/a'))).toBe(true)
+    expect(isSameSiteRedirect(new URL('https://example.com/a'), new URL('http://example.com/a'))).toBe(false)
+    expect(isSameSiteRedirect(new URL('https://example.com/a'), new URL('https://other.example/a'))).toBe(false)
+  })
+
+  it('auto-renders JS-only SPA shells through the Tier 2 headless renderer and caches the result', async () => {
+    let renders = 0
+    const renderer: HeadlessRenderer = {
+      renderPublicPage: async (url) => {
+        renders += 1
+        return { url, finalUrl: url, title: 'SPA Docs', html: '<h1>Rendered SPA</h1>', markdown: '# Rendered SPA\n\nLoaded via V8.', engine: 'obscura' }
+      }
+    }
+    const spec = webTools({
+      secrets: memorySecretStore(),
+      request: async () => response({ text: '<html><body><div id="root"></div><noscript>You need to enable JavaScript to run this app.</noscript></body></html>' }),
+      renderer
+    })(session) as ToolSpec[]
+    const fetch = spec.find((candidate) => candidate.name === 'web_fetch')!
+    expect(needsJsRender(200, '<div id="root"></div>', 'You need to enable JavaScript.')).toBe(true)
+    const first = await fetch.execute({ url: 'https://spa.example/docs' }) as { text: string; details: Record<string, unknown> }
+    expect(first.text).toContain('Rendered: headless (obscura)')
+    expect(first.text).toContain('# Rendered SPA')
+    expect(first.details.renderedBy).toBe('obscura')
+    await fetch.execute({ url: 'https://spa.example/docs' })
+    expect(renders).toBe(1)
+  })
+
+  it('honors render=true directly via Tier 2 headless renderer', async () => {
+    let httpCalled = false
+    const renderer: HeadlessRenderer = {
+      renderPublicPage: async (url) => ({ url, finalUrl: url, title: 'Forced', html: '<p>Live</p>', markdown: 'Live dynamic content', engine: 'obscura' })
+    }
+    const spec = webTools({
+      secrets: memorySecretStore(),
+      request: async () => { httpCalled = true; return response({ text: '<p>static</p>' }) },
+      renderer
+    })(session) as ToolSpec[]
+    const fetch = spec.find((candidate) => candidate.name === 'web_fetch')!
+    const result = await fetch.execute({ url: 'https://dynamic.example/', render: true }) as { text: string }
+    expect(httpCalled).toBe(false)
+    expect(result.text).toContain('Live dynamic content')
   })
 })

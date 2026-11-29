@@ -108,4 +108,133 @@ describe('autoInject', () => {
     cleanupAllActive()
     expect(hasInjectedScript(file)).toBe(false)
   })
+
+  const origin = 'http://127.0.0.1:8888'
+  const bridge = `${origin}/page-notes.js?token=test`
+  const meta = (policy: string) => `<META data-label="x > y" CONTENT="${policy}" HTTP-EQUIV='Content-Security-Policy'>`
+  const html = (head: string) => `<!doctype html>\r\n<html><head>${head}</head>\r\n<body>\r\nHello\r\n\r\n</body></html>\r\n`
+  const fixture = (content: string, name = 'index.html') => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-inject-'))
+    const file = join(dir, name)
+    writeFileSync(file, content)
+    return { dir, file, read: () => readFileSync(file, 'utf8') }
+  }
+
+  it.each([
+    ["default-src 'self'; img-src data:", `default-src 'self'; img-src data:; script-src-elem 'self' ${origin}; connect-src 'self' ${origin}`],
+    ["default-src 'none'; script-src https://scripts.example; connect-src 'none'", `default-src 'none'; script-src https://scripts.example; connect-src ${origin}; script-src-elem https://scripts.example ${origin}`],
+    ["script-src 'none'; script-src-elem 'self'; connect-src", `script-src 'none'; script-src-elem 'self' ${origin}; connect-src ${origin}`],
+    ["img-src 'none'", "img-src 'none'"],
+    [`script-src-elem ${origin}; connect-src ${origin}`, `script-src-elem ${origin}; connect-src ${origin}`]
+  ])('uses effective source lists for %s and restores exact bytes', (policy, patched) => {
+    const original = html(meta(policy))
+    const { file, read } = fixture(original)
+    expect(injectScript(file, bridge)).toBe(true)
+    expect(read()).toContain(meta(patched))
+    expect(read().includes('xagent:annotate:csp:')).toBe(patched !== policy)
+    expect(removeScript(file)).toBe(true)
+    expect(read()).toBe(original)
+  })
+
+  it('ignores fake tags in comments and script text, and inserts at the real body end', () => {
+    const original = html(`<!-- ${meta("default-src 'none'")} </body> --><script>const s = '</body>'</script>`)
+    const { file, read } = fixture(original)
+    injectScript(file, bridge)
+    expect(read()).not.toContain('xagent:annotate:csp:')
+    expect(read()).toContain('<!-- xagent:annotate:end -->\n</body>')
+    removeScript(file)
+    expect(read()).toBe(original)
+  })
+
+  it.each([
+    html(meta("default-src 'none'") + meta("connect-src 'none'")),
+    html(meta("script-src 'nonce-abc' 'strict-dynamic'")),
+    html(meta("script-src 'self'; SCRIPT-SRC 'none'")),
+    html(meta("default-src 'self', script-src 'none'")),
+    html(meta('default-src &#39;none&#39;')),
+    html(meta('{{ policy }}')),
+    html('<meta http-equiv="Content-Security-Policy" content=default-src>'),
+    html('<meta http-equiv="Content-Security-Policy" content="default-src" CONTENT="script-src">'),
+    html('<meta http-equiv="{{ equiv }}" content="default-src">'),
+    html(`<template>${meta("default-src 'none'")}</template>`),
+    `<html><body>${meta("default-src 'none'")}</body></html>`
+  ])('rejects unsupported CSP without changing the file: %s', (original) => {
+    const { file, read } = fixture(original)
+    expect(() => injectScript(file, bridge)).toThrow('Unsupported annotation CSP')
+    expect(read()).toBe(original)
+  })
+
+  it('rejects CSP in framework source without changing it', () => {
+    const original = `export default () => <html><head>${meta("default-src 'none'")}</head></html>`
+    const { file, read } = fixture(original, 'layout.tsx')
+    expect(() => injectScript(file, bridge)).toThrow('only supported in static HTML')
+    expect(read()).toBe(original)
+  })
+
+  it.each([
+    'http://localhost:8888/page-notes.js', 'http://127.1:8888/page-notes.js',
+    'https://127.0.0.1:8888/page-notes.js', 'http://127.0.0.1:65536/page-notes.js',
+    'http://127.0.0.1/page-notes.js', 'http://127.0.0.1:8888@elsewhere.test/page-notes.js',
+    `${origin}/other.js`, `${bridge}\n`, `${bridge}&extra="value"`
+  ])('rejects a non-bridge URL without writing: %s', (url) => {
+    const original = html(meta("default-src 'none'"))
+    const { file, read } = fixture(original)
+    expect(() => injectScript(file, url)).toThrow('Annotation bridge URL')
+    expect(read()).toBe(original)
+  })
+
+  it('reinjection replaces the old CSP origin and retains unrelated edits', () => {
+    const original = html(meta("default-src 'none'; style-src 'self'"))
+    const { file, read } = fixture(original)
+    injectScript(file, bridge)
+    writeFileSync(file, read().replace('Hello', 'Edited'))
+    const next = 'http://127.0.0.1:9999'
+    injectScript(file, `${next}/page-notes.js`)
+    expect(read()).toContain(`script-src-elem ${next}; connect-src ${next}`)
+    expect(read()).not.toContain(origin)
+    expect(cleanupAllActive()).toContain(file)
+    expect(read()).toBe(original.replace('Hello', 'Edited'))
+  })
+
+  it('restores an orphaned CSP edit from disk even if the script block is gone', () => {
+    const original = html(meta("default-src 'none'"))
+    const source = fixture(original)
+    injectScript(source.file, bridge)
+    const orphan = fixture(source.read().replace(/\n<!-- xagent:annotate:start -->[\s\S]*?<!-- xagent:annotate:end -->\n/, ''))
+    removeScript(source.file)
+    expect(hasInjectedScript(orphan.file)).toBe(true)
+    expect(cleanupOrphans(orphan.dir)).toEqual([orphan.file])
+    expect(orphan.read()).toBe(original)
+  })
+
+  it('reports conflicts without overwriting CSP edits on cleanup or reinjection', () => {
+    const { file, read } = fixture(html(meta("default-src 'none'")))
+    injectScript(file, bridge)
+    const injected = read()
+    const edited = injected.replace('default-src', 'img-src')
+    writeFileSync(file, edited)
+    const orphan = fixture(edited)
+    try {
+      expect(() => removeScript(file)).toThrow('Annotation cleanup conflict')
+      expect(() => injectScript(file, bridge)).toThrow('Annotation cleanup conflict')
+      expect(() => cleanupOrphans(orphan.dir)).toThrow('Annotation cleanup conflict')
+      expect(read()).toBe(edited)
+      expect(orphan.read()).toBe(edited)
+    } finally {
+      writeFileSync(file, injected)
+      removeScript(file)
+    }
+  })
+
+  it('reports orphan conflicts when the bridge script was edited', () => {
+    const original = html(meta("default-src 'none'"))
+    const source = fixture(original)
+    injectScript(source.file, bridge)
+    const edited = source.read().replace('token=test', 'token=changed')
+    const orphan = fixture(edited)
+    removeScript(source.file)
+    expect(() => cleanupOrphans(orphan.dir)).toThrow('Annotation cleanup conflict')
+    expect(orphan.read()).toBe(edited)
+  })
+
 })

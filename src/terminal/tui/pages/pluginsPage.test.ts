@@ -91,6 +91,85 @@ describe('the Plugins page', () => {
     page.handleInput('\r')
     await vi.waitFor(() => expect(calls).toContainEqual(['plugins.proposals.accept', { id: proposal.id, hash: proposal.hash }]))
   })
+  it('previews a skill proposal as a folder: SKILL.md first, every file, and a note about scripts', async () => {
+    const proposal = { id: 'p2', target: 'skill', name: 'api-check', description: 'Check the API', status: 'pending', hash: 'b'.repeat(64), manifest: '{}', files: { 'skills/api-check/scripts/check.py': 'print(1)', 'skills/api-check/SKILL.md': 'Run the check', 'skills/api-check/references/api.md': 'API notes' }, createdAt: 'now' }
+    const call = vi.fn(async (method: string) => {
+      if (method === 'plugins.session') return { projectId: null }
+      if (method === 'plugins.list') return []
+      if (method === 'plugins.proposals.list') return [proposal]
+      if (method === 'plugins.proposals.preview') return proposal
+      if (method === 'hub.list') return emptyHub()
+      return undefined
+    }) as unknown as ConstructorParameters<typeof PluginsPage>[0]['call']
+    const ui = { select: vi.fn(async () => 'Add skill'), confirm: vi.fn(async () => false), notify: vi.fn(), input: vi.fn(async () => undefined) }
+    const page = new PluginsPage({ theme: () => theme, call, ui, changed: vi.fn(), initialTab: 'proposals' })
+    page.focused = true
+    page.activate()
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('plugins.proposals.list'))
+    expect(plain(page).join('\n')).toMatch(/\$api-check\s+New skill · pending/)
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(plain(page).join('\n')).toContain('Run the check'))
+    const text = plain(page).join('\n')
+    expect(text).toContain('Name: $api-check')
+    expect(text).toContain('Files: 3 in skills/api-check/')
+    expect(text).toContain('Includes scripts the agent can run')
+    expect(text.indexOf('--- skills/api-check/SKILL.md ---')).toBeLessThan(text.indexOf('--- skills/api-check/references/api.md ---'))
+    expect(text).not.toContain('--- package.json ---')
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(ui.confirm).toHaveBeenCalledWith('Add skill?', expect.stringContaining('Add $api-check to your library')))
+  })
+  it('reviews only the listed skill changes, confirms the edit and preserves the conflict message', async () => {
+    const reference = 'skills/api-check/references/api.md'
+    const script = 'skills/api-check/scripts/check.py'
+    const proposal = {
+      id: 'p3', target: 'skill', name: 'api-check', description: 'Update the API notes', status: 'pending',
+      hash: 'c'.repeat(64), manifest: '{}', createdAt: 'now',
+      files: { [script]: 'print(2)', [reference]: 'same\nnew notes\nend' },
+      edit: { baseHash: 'd'.repeat(64), before: { [reference]: 'same\nold\x1b notes\nend', [script]: null } }
+    }
+    const conflict = 'The skill changed since this edit was proposed. Request a fresh edit.'
+    const call = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+      if (method === 'plugins.session') return { projectId: null }
+      if (method === 'plugins.list') return []
+      if (method === 'plugins.proposals.list') return [proposal]
+      if (method === 'plugins.proposals.preview') return proposal
+      if (method === 'hub.list') return emptyHub()
+      if (method === 'plugins.proposals.accept') throw new Error(conflict)
+      return undefined
+    })
+    const ui = { select: vi.fn(async () => 'Apply skill edit'), confirm: vi.fn(async () => true), notify: vi.fn(), input: vi.fn(async () => undefined) }
+    const page = new PluginsPage({ theme: () => theme, call: call as unknown as ConstructorParameters<typeof PluginsPage>[0]['call'], ui, changed: vi.fn(), initialTab: 'proposals' })
+    page.focused = true
+    page.activate()
+    await vi.waitFor(() => expect(plain(page).join('\n')).toMatch(/\$api-check\s+Skill edit · pending/))
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(plain(page).join('\n')).toContain('Name: $api-check'))
+    const text = plain(page).join('\n')
+    expect(text).toContain(`Base SHA-256: ${proposal.edit.baseHash}`)
+    expect(text).toContain('Changed files: 2 in skills/api-check/')
+    expect(text).toContain(`--- ${reference} (Modified) ---\n  same\n- old\\u001b notes\n+ new notes\n  end`)
+    expect(text).toContain(`--- ${script} (Added) ---\n+ print(2)`)
+    expect(text).not.toContain('SKILL.md')
+    expect(text).not.toContain('package.json')
+
+    const compact = plain(page, 7, 38)
+    expect(compact.join('\n')).toContain('Name: $api-check')
+    page.handleInput('\x1b[6~') // Page Down
+    expect(plain(page, 7, 38)).not.toEqual(compact)
+    page.handleInput('\x1b[F') // End
+    const end = plain(page, 7, 38)
+    expect(end.join('\n')).toContain('+ print(2)')
+    expect(end.every(line => visibleWidth(line) <= 38)).toBe(true)
+
+    ui.confirm.mockResolvedValueOnce(false)
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(ui.confirm).toHaveBeenCalledWith('Apply skill edit?', expect.stringContaining('Only the listed files will change.')))
+    expect(ui.select).toHaveBeenCalledWith(expect.stringContaining('Proposal $api-check'), expect.arrayContaining(['Apply skill edit', 'Reject skill edit']))
+    expect(call.mock.calls.some(([method]) => method === 'plugins.proposals.accept')).toBe(false)
+    page.handleInput('\r')
+    await vi.waitFor(() => expect(ui.notify).toHaveBeenCalledWith(conflict, 'error'))
+    expect(call).toHaveBeenCalledWith('plugins.proposals.accept', { id: proposal.id, hash: proposal.hash })
+  })
   it('lists each plugin and its parts under the plugin, with on or off and trust at the right', async () => {
     const { page } = await ready()
     const rows = plain(page)

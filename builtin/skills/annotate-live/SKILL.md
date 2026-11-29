@@ -23,7 +23,7 @@ it, answer with the `annotate_live_*` tools, and start the monitor again. You ne
    and stop. Do not try to edit around it.
 3. Call `page_notes_attach` with `detect`. With exactly one candidate entry file, `inject` into it
    without asking. With several, ask the person once which one serves their dev page. With none, ask
-   for the file. Remove the script with `cleanup` when the session ends.
+   for the file. Remove the script with `cleanup` when the session ends. For supported static HTML CSP meta tags, injection also temporarily allows the active loopback bridge and cleanup removes that allowance. Server-sent CSP headers still apply; if the page does not connect, check the browser console for a CSP violation.
 4. Tell the person, in one short sentence, to open (or reload) their dev page, then call
    `annotate_live_open` straight away. It waits for the page to connect. A page they already have
    open connects as soon as it reloads. Pages served over https may refuse to load the script.
@@ -57,7 +57,7 @@ Event types (the monitor prints one line; every event carries an `eventId`):
 | `conflict` | Files changed outside the review, or a restore is unsafe. **Stop.** Tell the person which files, ask what they want, and wait. Never overwrite them. `annotate_live_ack` only after they answer. |
 | `resume` | A batch was in progress when the last run ended. **Inspect first**: `git status` and `git diff` against the batch's notes. Do not redo edits that are already there. Finish it or call `annotate_live_ready`. |
 | `timeout` | Nothing happened. Start the monitor again. |
-| `exit` | The person closed the toolbar, or the page was lost. Stop the loop and say what was applied. |
+| `exit` | The person closed the toolbar, or the page was lost. Stop the loop, call `page_notes_attach` with `cleanup` and the selected entry file, and say what was applied. If cleanup reports a conflict, tell the person which file needs review. |
 | `error`, or the monitor ended with a non-zero exit | Call `annotate_live_status`. Start the monitor again once. If it fails again, tell the person and stop. |
 
 Calling `annotate_live_begin`, `annotate_live_ready` or `annotate_live_ack` twice for the same event is safe. If

@@ -12,6 +12,7 @@
 //   xagent browser <command>  How the agent's browser runs.
 //   xagent desktop <command>  Which apps desktop control may use.
 //   xagent worktree <command> Managed git worktrees of the repository you are in.
+//   xagent specs <command>    Check specs, and commit an approved one (spec-workflow).
 import { resolve } from 'node:path'
 
 import { log } from './core/bus'
@@ -50,6 +51,7 @@ const USAGE = `Usage: xagent [--data <dir>] [--state <dir>]
   browser <command>  How the agent's browser runs (browser help)
   desktop <command>  Which apps desktop control may use (desktop help)
   worktree <command> Managed git worktrees (worktree help)
+  specs <command>    Check specs; commit an approved spec (specs check | specs commit <capability>)
   profile <command>  Show, adopt or migrate the profile the terminal and the App share (profile show | adopt | migrate)
 
 Standalone terminal options:
@@ -180,6 +182,7 @@ async function main(): Promise<number> {
   if (command === 'browser') return runBrowserCli(rest)
   if (command === 'desktop') return (await import('./desktop/cli')).runDesktopCli(rest)
   if (command === 'worktree') return runWorktreeCli(rest)
+  if (command === 'specs') return (await import('./specs/cli')).runSpecsCli(rest)
   if (command === 'profile') return runProfileCli(rest, { ask: terminalAsk() })
   process.stdout.write(USAGE)
   return command ? 2 : 0

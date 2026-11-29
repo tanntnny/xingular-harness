@@ -10,9 +10,13 @@ import { readJsonOr, writeJson } from '../core/fs'
 export interface AttachScope {
   agentId?: string | null
   projectId?: string | null
+  /** The running agent's own choices, from its Variation; null when it inherits the Foundation's. */
+  variation?: Entries | null
+  /** What the agent's space Foundation switches on. */
+  foundation?: readonly string[] | null
 }
 
-interface Entries {
+export interface Entries {
   on: string[]
   off: string[]
 }
@@ -82,9 +86,20 @@ const said = (item: Entries | undefined, ids: readonly string[]): boolean | null
   return null
 }
 
-/** What the stored choices say for a caller, or `null` when none applies. `ids` is the thing, then what it belongs to. */
+/**
+ * What the stored choices say for a caller, or `null` when none applies. `ids` is the thing, then
+ * what it belongs to. Highest first (caps-01..03, caps-07): a project's off, the agent's Variation,
+ * an agent-scope choice saved before Variations held them, the space Foundation's default, a
+ * project's on, then the global choice.
+ */
 export function decided(attachments: Attachments, ids: readonly string[], caller: AttachScope = {}): boolean | null {
-  return (caller.agentId ? said(attachments.agents[caller.agentId], ids) : null) ?? (caller.projectId ? said(attachments.projects[caller.projectId], ids) : null) ?? said(attachments.global, ids)
+  const project = caller.projectId ? said(attachments.projects[caller.projectId], ids) : null
+  if (project === false) return false
+  return said(caller.variation ?? undefined, ids)
+    ?? (caller.agentId ? said(attachments.agents[caller.agentId], ids) : null)
+    ?? (caller.foundation?.length ? said({ on: [...caller.foundation], off: [] }, ids) : null)
+    ?? project
+    ?? said(attachments.global, ids)
 }
 
 /** Like `decided`, and says which scope held the answer. */

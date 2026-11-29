@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { join, resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import {
   copyToClipboard, initTheme, resizeImage,
@@ -12,6 +12,7 @@ import {
 import { matchesKey, type Component, type EditorComponent } from '@earendil-works/pi-tui'
 
 import { controlCall } from '../control'
+import { isPresenceTool, presenceGlow, presenceLineText, PRESENCE_LINGER_MS, type PresenceCueView } from './presenceLine'
 import type { UpdateStatus } from '../../update/check'
 import { REMOTE_CONTROL_ENV } from '../client'
 import { selectionText } from '../tui/chrome'
@@ -20,7 +21,9 @@ import { GOAL_CUSTOM_TYPE, runGoalCommand } from '../tui/goalCommand'
 import { goalFooter } from '../../sessions/goal'
 import { BROWSER_COMMANDS } from '../browser'
 import type { TerminalCommandHelpGroup } from '../commandHelp'
-import { parsePlanOutcome } from '../../sessions/planMode'
+import { TextPage } from '../tui/pages/textPage'
+import { PageOverlay } from '../tui/pageOverlay'
+import { pageOverlayOptions } from '../tui/dialogGeometry'
 import { terminalKeybindings } from '../tui/keybindings'
 import { loadPiAdapter, setPiTheme } from '../tui/piAdapter'
 import { createTerminalRuntime, type TerminalDecision, type TerminalImage, type TerminalRuntime } from '../tui/runtime'
@@ -45,9 +48,11 @@ import { splitBashDraft } from './bashMode'
 import { TranscriptModel, type TodoEntry, type TranscriptItem } from './model'
 import { matchPalette, type PaletteItem } from './palette'
 import { completeFilePaths, formatPathCompletion, type PathCompletionItem } from './pathCompletion'
-import { PlanChoice, type PlanChoiceView } from './planChoice'
+import { TurnFooter, type TurnFooterView } from './turnFooter'
+import type { NextStep } from '../../sessions/contracts'
 import { QuestionDockState, questionAnswerRefusal, type QuestionDockQuestion, type QuestionDockView } from './questionDockState'
-import { linkTarget, openLink as openWithDefaultHandler, type LinkTarget } from '../../core/links'
+import { formatLinkLocation, linkLocation, linkTarget, openLink as openWithDefaultHandler, resolvePathInBases, type LinkLocation, type LinkTarget } from '../../core/links'
+import { displayPath, IMAGE_HINT, linkHint } from './linkHover'
 import { recentCacheUsage, type CacheUsage } from './statusBar'
 import { subagentRoster, type SubagentRosterView } from './subagentsWidget'
 import { monitorBadge, monitorsRoster, type MonitorsRosterView } from './monitorsWidget'
@@ -95,6 +100,11 @@ type DeferredInput =
   | { kind: 'prompt'; text: string; followUp: boolean; images?: TerminalImage[] }
 type QueueKind = 'steering' | 'followUp'
 type QueueEntry = { id: string; kind: QueueKind; text: string; images?: TerminalImage[] }
+/** Transcript images are linked under this address, which only this application resolves. */
+const IMAGE_LINK_SCHEME = 'xharness-image:'
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/heic': '.heic', 'image/heif': '.heif'
+}
 /** Larger images are refused when Pi cannot shrink them. */
 const MAX_UNRESIZED_IMAGE_BYTES = 5 * 1024 * 1024
 
@@ -123,6 +133,12 @@ export interface RendererControls {
   resume(): Promise<void>
   setTitle(title: string): void
   getLinkAt(x: number, y: number): string | null
+  /** The hyperlink id at a cell, 0 for none; equal ids are one link. */
+  getLinkIdAt?(x: number, y: number): number
+  /** The mouse pointer shape (OSC 22); terminals without it ignore the request. */
+  setMousePointer?(shape: 'default' | 'pointer'): void
+  /** Repaints without a view change, for the hover highlight drawn over the finished frame. */
+  requestRender?(): void
   destroy(): void
 }
 
@@ -168,8 +184,8 @@ export interface OpenTuiView {
   insertion: { epoch: number; text: string } | null
   bashMode: boolean
   planMode: boolean
-  /** The finished plan's choice block above the composer, or null. */
-  planChoice: PlanChoiceView | null
+  /** What the last reply left above the empty composer: its plan file, its changes, its Next steps. */
+  turnFooter: TurnFooterView | null
   /** A visible `/btw` answer taller than its dock; PageUp/PageDown browse it, not the transcript. */
   sideQuestionScrollable: boolean
   /** The `/btw` dock, drawn with the other blocks above the composer; wheel over it browses the answer. */
@@ -189,6 +205,8 @@ export interface OpenTuiView {
   }
   statuses: string[]
   toast: string | null
+  /** Where the hovered link or image goes; the status line shows it in place of the session figures. */
+  linkHint?: string | null
   palette: PaletteView | null
   fileCompletion: FileCompletionView | null
   overlay?: OverlayView
@@ -203,6 +221,12 @@ export interface OpenTuiView {
   /** A newer version npm has on this package's channel, or null. */
   update?: string | null
   toolsExpanded: boolean
+  /**
+   * The agent at work in a browser or on the desktop: the line above the composer and the phase of the
+   * blue glow on running browser and desktop tools. Null when nothing is happening there or the person
+   * switched the terminal glow off.
+   */
+  presence?: { line: string | null; glow: number } | null
 }
 
 export class OpenTuiApplication {
@@ -276,6 +300,12 @@ export class OpenTuiApplication {
   private activeVerb?: string
   /** What the reply is inside right now, for the working row to name (see `workingPhase`). */
   private readonly toolsInFlight = new Map<string, { name: string; at: number; detail?: string }>()
+  /** The latest presence cue of this session, when it was read, and whether the terminal glow is on. */
+  private presenceCue: { cue: PresenceCueView; at: number } | null = null
+  private presenceOn = true
+  private presencePolling = false
+  private presencePolledAt = 0
+  private presenceEndedAt = 0
   private retryPhase: RetryPhase | null = null
   private progressAt: number | null = null
   /** The last assistant message ended the turn without a tool call; the reply may still be joining children. */
@@ -295,7 +325,9 @@ export class OpenTuiApplication {
   private startingQueuedEntry = false
   private planBarrierOpen = false
   private planActive = false
-  private readonly planChoice = new PlanChoice()
+  private readonly turnFooter = new TurnFooter()
+  private footerGeneration = 0
+  private attachedFooter = false
   private questionDock?: QuestionDockState
   private drainingDeferred = false
   private activeDeferredKind?: DeferredInput['kind']
@@ -331,19 +363,124 @@ export class OpenTuiApplication {
   }
 
   /**
-   * Opens the link at the clicked cell for the gesture the platform uses: Ctrl+click wherever a
-   * terminal reports it, and the primary click on macOS, whose ⌘ is not part of the mouse protocol
-   * (a macOS terminal opens an OSC 8 link itself on ⌘+click).
+   * Opens the link at the clicked cell. A plain click is enough: the caller has already told a click
+   * from a drag, so selecting text across a link never opens it. Ctrl+click works as well, and on
+   * macOS the terminal's own ⌘+click on the emitted OSC 8 link still opens it too.
    */
-  activateLinkAt(x: number, y: number, modifiers: { ctrl?: boolean } = {}): boolean {
-    if (!modifiers.ctrl && process.platform !== 'darwin') return false
+  activateLinkAt(x: number, y: number, _modifiers: { ctrl?: boolean } = {}): boolean {
+    if (this.host.hasOverlay()) return false
     const raw = this.renderer?.getLinkAt(x, y) ?? null
     if (!raw) return false
-    const target = linkTarget(raw, { base: this.runtime?.cwd })
+    const image = this.images.get(raw)
+    if (image) {
+      this.openImage(image.data, image.mimeType)
+      return true
+    }
+    const target = this.resolveLinkTarget(raw)
     // A link this harness will not open still belongs to the link: the click is reported, not ignored.
     if (!target) this.notify('This link cannot be opened here.', 'error')
-    else this.attempt(() => this.openLink(target))
+    else this.attempt(async () => {
+      await this.openLink(target)
+      this.showToast(`Opened ${this.describeTarget(target, linkLocation(raw))}`)
+    })
     return true
+  }
+
+  private resolveLinkTarget(raw: string | null | undefined): LinkTarget | null {
+    const cwd = this.runtime?.cwd
+    const target = linkTarget(raw, { base: cwd })
+    if (target?.kind === 'path' && cwd && !existsSync(target.path)) {
+      const resolved = resolvePathInBases(raw, [cwd])
+      if (resolved) return { kind: 'path', path: resolved }
+    }
+    return target
+  }
+
+  private describeTarget(target: LinkTarget, location: LinkLocation | null = null): string {
+    if (target.kind === 'web') {
+      try { return new URL(target.url).host }
+      catch { return target.url }
+    }
+    if (target.kind === 'mail') return target.address
+    return `${displayPath(target.path, this.runtime?.cwd)}${formatLinkLocation(location)}`
+  }
+
+  private hover: { id: number; x: number; y: number; hint: string } | null = null
+  private imageHovered = false
+
+  /**
+   * Follows the pointer over the transcript: a link under it is drawn as a block, the pointer turns
+   * into a hand where the terminal can show one, and the status line says where the link goes.
+   */
+  hoverAt(x: number, y: number): void {
+    const renderer = this.renderer
+    if (!renderer?.getLinkIdAt || this.stopped) return
+    const id = this.host.hasOverlay() ? 0 : renderer.getLinkIdAt(x, y)
+    if (!id) {
+      if (this.hover) this.clearHover()
+      return
+    }
+    if (this.hover?.id === id) {
+      if (this.hover.x !== x || this.hover.y !== y) {
+        this.hover.x = x
+        this.hover.y = y
+        renderer.requestRender?.()
+      }
+      return
+    }
+    const raw = renderer.getLinkAt(x, y)
+    const target = this.resolveLinkTarget(raw)
+    this.hover = { id, x, y, hint: raw && this.images.has(raw) ? IMAGE_HINT : linkHint(target, { cwd: this.runtime?.cwd, location: linkLocation(raw) }) }
+    renderer.setMousePointer?.('pointer')
+    renderer.requestRender?.()
+    this.change()
+  }
+
+  /** The pointer entered or left an image that a click opens. */
+  hoverImage(over: boolean): void {
+    if (this.imageHovered === over || this.stopped) return
+    this.imageHovered = over
+    if (!this.hover) this.renderer?.setMousePointer?.(over ? 'pointer' : 'default')
+    this.change()
+  }
+
+  private images = new Map<string, { data: string; mimeType: string }>()
+
+  /** The link address of an image shown in the transcript; a click on that link opens the image. */
+  imageLink(data: string, mimeType: string): string {
+    const address = `${IMAGE_LINK_SCHEME}${createHash('sha1').update(data).digest('hex').slice(0, 20)}`
+    this.images.set(address, { data, mimeType })
+    return address
+  }
+
+  /** The cell and link the frame should draw as hovered, or null. */
+  hoveredLink(): { x: number; y: number; id: number } | null {
+    return this.hover && !this.host.hasOverlay() ? { x: this.hover.x, y: this.hover.y, id: this.hover.id } : null
+  }
+
+  /** Ends the hover: the pointer moved off, the transcript moved under it, or a key was pressed. */
+  clearHover(): void {
+    if (!this.hover && !this.imageHovered) return
+    this.hover = null
+    this.imageHovered = false
+    this.renderer?.setMousePointer?.('default')
+    this.renderer?.requestRender?.()
+    this.change()
+  }
+
+  /** Opens an image from the transcript full size in the system's viewer, through a private copy. */
+  openImage(data: string, mimeType: string): void {
+    this.attempt(async () => {
+      const extension = IMAGE_EXTENSIONS[mimeType.toLowerCase()]
+      if (!extension) throw new Error('This kind of image cannot be opened here.')
+      const bytes = Buffer.from(data, 'base64')
+      const folder = join(tmpdir(), `xharness-images-${process.getuid?.() ?? 'user'}`)
+      await mkdir(folder, { recursive: true, mode: 0o700 })
+      const path = join(folder, `${createHash('sha1').update(bytes).digest('hex')}${extension}`)
+      if (!existsSync(path)) await writeFile(path, bytes, { mode: 0o600 })
+      await this.openLink({ kind: 'path', path })
+      this.showToast('Opened the image')
+    })
   }
 
   copySelection(text: string): void {
@@ -607,8 +744,9 @@ export class OpenTuiApplication {
     return () => { this.animationListeners.delete(listener) }
   }
 
-  animationView(): Pick<OpenTuiView, 'working' | 'subagents' | 'monitors'> {
+  animationView(): Pick<OpenTuiView, 'working' | 'subagents' | 'monitors' | 'presence'> {
     return {
+      presence: this.presenceView(),
       working: this.working(),
       subagents: subagentRoster(this.subagents, Math.max(20, this.host.columns - 4), this.workingSpinnerFrame(this.startedAt ?? Date.now())),
       monitors: monitorsRoster(this.monitors, Math.max(20, this.host.columns - 4), this.workingSpinnerFrame(this.startedAt ?? Date.now()))
@@ -830,6 +968,11 @@ export class OpenTuiApplication {
         shutdown: () => { void this.shutdown() },
         setEditorText: text => this.setDraftExternal(text),
         plan: brief => this.enqueuePlan(brief),
+        setPlanMode: mode => {
+          const on = mode === 'toggle' ? !this.planMode : mode === 'on'
+          if (on) this.enterPlanMode()
+          else this.leavePlanMode()
+        },
         run: text => this.runtime!.submit(text),
         goal: argument => runGoalCommand(argument, {
           controller: this.runtime!.goal,
@@ -870,6 +1013,7 @@ export class OpenTuiApplication {
       })
       this.cleanup.push(this.runtime.subscribe(event => this.accept(event)))
       this.attachActiveWorkingStatus()
+      this.attachedFooter = !this.session.isIdle
       this.cleanup.push(this.runtime.onBeforeSessionChange(() => this.resetPresentation()))
       this.cleanup.push(this.runtime.onSessionChange(() => {
         this.keybindings?.reload()
@@ -878,11 +1022,13 @@ export class OpenTuiApplication {
         // A reopened conversation shows its latest parent run's rows until a new run starts.
         void this.refreshSubagents(true)
         void this.refreshMonitors(true)
+        void this.refreshFooter()
       }))
       this.initialized = true
       this.refresh()
       void this.refreshSubagents(true)
       void this.refreshMonitors(true)
+      if (!this.attachedFooter) void this.refreshFooter()
       void this.checkForUpdate()
       const decisionWatch = new AbortController()
       this.decisionWatch = decisionWatch
@@ -890,6 +1036,7 @@ export class OpenTuiApplication {
       void this.watchDecisions(decisionWatch.signal)
       let lastSubagentPoll = 0
       const tick = setInterval(() => {
+        this.pollPresence(Date.now())
         this.animate()
         const now = Date.now()
         if ((this.startedAt !== null || this.host.hasOverlay()) && now - lastSubagentPoll >= 1000) {
@@ -1118,7 +1265,9 @@ export class OpenTuiApplication {
     this.startingQueuedEntry = false
     this.planBarrierOpen = false
     this.planActive = false
-    this.planChoice.clear()
+    this.turnFooter.clear()
+    this.footerGeneration += 1
+    this.attachedFooter = false
     this.activeDeferredKind = undefined
     this.resetActiveWorkingStatus()
     this.subagentGeneration += 1
@@ -1238,6 +1387,8 @@ export class OpenTuiApplication {
       this.answered = false
     }
     if (event.type === 'agent_settled') {
+      this.attachedFooter = false
+      if (!event.aborted && !this.planActive) void this.refreshFooter()
       const last = this.runtime?.session.messages.at(-1) as { role?: string; stopReason?: string } | undefined
       const failed = last?.role === 'assistant' && last.stopReason === 'error'
       const explicitlyStopped = event.aborted === true && this.explicitStopRequested
@@ -1532,6 +1683,13 @@ export class OpenTuiApplication {
     if (view.focus === 'note' || view.focus === 'answer') return false
     if (data === 'n' && view.focus === 'options' && dock.openFocusedNote()) {
       this.change()
+      return true
+    }
+    // A terminal has no isolated page viewer: a linked sketch opens as source in the reader, never in a browser.
+    const linked = view.focus === 'options' ? view.options[view.optionIndex]?.sketchFile : undefined
+    if (data === 'o' && linked && this.runtime) {
+      const cwd = this.runtime.cwd
+      this.attempt(() => this.readFileInReader(resolve(cwd, linked), linked))
       return true
     }
     if (view.focus === 'options') {
@@ -1831,7 +1989,7 @@ export class OpenTuiApplication {
   }
 
   private enterBashMode(body: string): void {
-    this.planChoice.clear()
+    this.turnFooter.clear()
     this.invalidateFileCompletion()
     this.applyComposerMode('bash')
     this.draft = body
@@ -1857,15 +2015,16 @@ export class OpenTuiApplication {
     this.resetHistoryBrowse()
     this.invalidateFileCompletion()
     this.applyComposerMode(this.planMode ? 'plan' : 'normal')
-    this.draft = ''
+    const cleared = ''
+    this.draft = cleared
     this.attachments.clear()
     this.paletteCaret = null
     this.draftCursorOffset = null
     this.draftEpoch += 1
     this.paletteSuppressed = false
     this.paletteIndex = 0
-    this.updateCustomEditor('')
-    this.syncDraft('')
+    this.updateCustomEditor(cleared)
+    this.syncDraft(cleared)
     this.change()
   }
 
@@ -1922,11 +2081,12 @@ export class OpenTuiApplication {
     if (!draft.trim() || !this.initialized) return
     const { text, images: attached } = this.attachments.expand(draft)
     const images = attached.length ? attached : undefined
-    this.planChoice.clear()
+    this.footerGeneration += 1
+    this.turnFooter.clear()
     if (/^\/plan\s*$/u.test(text)) {
       this.rememberSlashCommand(draft)
+      this.enterPlanMode()
       this.clearDraft()
-      this.togglePlanMode()
       return
     }
     if (this.commandBusy) { this.notifyCommandBusy(); return }
@@ -1960,7 +2120,10 @@ export class OpenTuiApplication {
           await this.runBash(text)
           return
         }
-        if (this.planMode && !command) { this.enqueuePlan(text, images); return }
+        if (this.planMode && !command) {
+          this.enqueuePlan(text, images)
+          return
+        }
         if (this.planBarrierOpen) {
           this.deferredInputs.push({ kind: 'prompt', text, followUp, images })
           this.notify('Message queued to run after the current response.')
@@ -1986,44 +2149,78 @@ export class OpenTuiApplication {
     })
   }
 
-  private togglePlanMode(): void {
-    this.applyComposerMode(this.planMode ? 'normal' : 'plan')
+  /** Plan mode on. The draft is left exactly as the person typed it; Super Agent is exclusive with it. */
+  private enterPlanMode(): void {
+    if (this.statuses.has('super')) this.setSuperMode(false)
+    this.applyComposerMode('plan')
   }
 
-  /**
-   * Offers the reply's plan once a plan run ends cleanly with nothing queued behind it. A reply that
-   * concludes there is nothing to plan offers nothing at all.
-   */
-  private offerPlan(): void {
-    if (this.deferredInputs.length) return
-    const last = this.session.messages.at(-1) as { role?: string; stopReason?: string } | undefined
-    if (last?.role !== 'assistant' || last.stopReason === 'error' || last.stopReason === 'aborted') return
-    const outcome = parsePlanOutcome(this.session.getLastAssistantText() ?? '')
-    if (outcome.kind === 'plan_ready') this.planChoice.show(outcome.plan.title)
-    else {
-      this.planChoice.clear()
-      if (outcome.kind === 'blocked') this.notify('Planning stopped because user input is unavailable.', 'warning')
-      else if (outcome.kind === 'invalid') this.notify('The plan reply left its plan block incomplete, so no plan was offered.', 'warning')
+  /** Plan mode off. Same draft, normal rules. */
+  private leavePlanMode(): void {
+    this.applyComposerMode('normal')
+  }
+
+  private setSuperMode(on: boolean): void {
+    this.attempt(async () => { await this.commands?.execute(`/super ${on ? 'on' : 'off'}`) })
+  }
+
+  /** Shift+Tab: Normal, Plan, Super Agent, then Normal again. Bash mode counts as Normal. */
+  private cycleExecutionMode(): void {
+    if (this.planMode) { this.leavePlanMode(); this.setSuperMode(true) }
+    else if (this.statuses.has('super')) this.setSuperMode(false)
+    else this.enterPlanMode()
+  }
+
+  /** Shows what the last reply left: its Plan draft, its changes and its Next steps (plan-07, next-05). */
+  private async refreshFooter(): Promise<void> {
+    const generation = this.footerGeneration
+    try {
+      const footer = await controlCall<{ runId: string | null; planFile?: { path: string; absolutePath: string; title: string | null }; changeSummary?: { files: number; additions: number; deletions: number }; nextSteps?: NextStep[] }>('terminal.turn.footer')
+      if (generation !== this.footerGeneration || this.stopped || !this.session.isIdle || !footer.runId) return
+      this.turnFooter.show({
+        ...(footer.planFile ? { plan: { title: footer.planFile.title ?? 'Plan draft', path: footer.planFile.path, absolutePath: footer.planFile.absolutePath } } : {}),
+        ...(footer.changeSummary ? { changes: footer.changeSummary } : {}),
+        steps: footer.nextSteps ?? []
+      })
+      this.change()
+    } catch {
+      // A host without run records shows no footer.
     }
   }
 
-  /** Leaves plan mode, then runs the plan. The plan is already in the conversation, so the prompt only names it. */
-  private implementPlan(title: string): void {
-    this.planChoice.clear()
-    this.applyComposerMode('normal')
-    this.submit(`Implement the plan: ${title}`)
+  /** Opens a file read-only in the terminal's reader. Its text is data, escape sequences included. */
+  private async readFileInReader(path: string, title = path): Promise<void> {
+    const ui = this.ui
+    if (!ui) throw new Error('The terminal is not ready.')
+    const text = await readFile(path, 'utf8')
+    const page = new TextPage(title, text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu, ''), this.change)
+    await ui.custom<void>((tui, _theme, _keys, done) => new PageOverlay({ page, tui, theme: () => ui.theme, close: () => done(undefined), changed: this.change }),
+      { overlay: true, overlayOptions: pageOverlayOptions(page.presentation) })
   }
 
-  /** Stays in plan mode so the next message revises the plan. */
-  private editPlan(): void {
-    this.planChoice.clear()
-    if (!this.planMode) this.togglePlanMode()
-    this.notify('Describe what to change. Your next message revises the plan.')
+  /** A Next step pressed in the strip: a reply is sent as the person's own message. */
+  private actOnStep(action: Exclude<ReturnType<TurnFooter['handle']>, null>): void {
+    if (action.kind === 'dismiss') { this.footerGeneration += 1; this.turnFooter.clear(); this.change(); return }
+    if (action.kind === 'open-plan') { this.attempt(() => this.readFileInReader(action.plan.absolutePath, action.plan.path)); return }
+    if (action.kind === 'open') {
+      const target = action.step.target
+      if ('file' in target) this.notify(target.file)
+      else this.attempt(() => this.commands!.execute(`/changes ${target.changes.scope && typeof target.changes.scope === 'string' ? target.changes.scope : ''} ${(target.changes.paths ?? []).join(' ')}`.trim()))
+      return
+    }
+    const step = action.step
+    if (step.mode === 'plan' && !this.planMode) this.enterPlanMode()
+    if (step.mode === 'normal' && this.planMode) this.leavePlanMode()
+    if (action.kind === 'fill') { this.setDraftExternal(step.message); return }
+    this.footerGeneration += 1
+    this.turnFooter.clear()
+    this.submit(step.message)
   }
 
   private enqueuePlan(brief: string, images?: TerminalImage[]): void {
     const text = brief.trim()
     if (!text) { this.notify('Use /plan <plan brief>.', 'error'); return }
+    if (text === 'review') { this.notify('Unknown /plan subcommand: review. Plans are files now; open the Plan draft from the line under the reply.', 'error'); return }
     const waiting = !this.session.isIdle
     this.planBarrierOpen = true
     this.deferredInputs.push({ kind: 'plan', text, images })
@@ -2047,7 +2244,8 @@ export class OpenTuiApplication {
             if (next.kind === 'plan') {
               this.planActive = true
               await this.runtime.submitPlan(next.text, next.images)
-              this.offerPlan()
+              this.planActive = false
+              await this.refreshFooter()
             } else if (next.kind === 'bash') {
               await this.runBash(next.text)
             } else {
@@ -2173,17 +2371,27 @@ export class OpenTuiApplication {
   }
 
   handleMouse(event: OpenTuiMouseInput): boolean {
+    if (event.type === 'scroll') this.clearHover()
     if (this.stopped || event.type === 'move' || !this.host.hasOverlay()) return false
     return this.input(() => this.host.sendMouseToOverlay(event))
   }
 
-  activatePlanChoice(index: number): boolean {
+  /** The footer's plan line was clicked: open the Plan draft in the reader. */
+  activateFooterPlan(): boolean {
     return this.input(() => {
-      if (this.draft !== '' || this.paletteView() || !this.planChoice.select(index)) return false
-      const choice = this.planChoice.view
-      if (!choice) return false
-      if (index === 0) this.implementPlan(choice.title)
-      else this.editPlan()
+      const plan = this.turnFooter.view?.plan
+      if (this.bashMode || this.host.hasOverlay() || !plan) return false
+      this.actOnStep({ kind: 'open-plan', plan })
+      return true
+    })
+  }
+
+  /** A strip step was clicked; Shift-click puts a reply's text in the composer. */
+  activateFooterStep(index: number, edit = false): boolean {
+    return this.input(() => {
+      const step = this.turnFooter.view?.steps[index]
+      if (this.bashMode || this.host.hasOverlay() || !step) return false
+      this.actOnStep(step.kind === 'open' ? { kind: 'open', step } : edit || step.send === false ? { kind: 'fill', step } : { kind: 'send', step })
       return true
     })
   }
@@ -2194,6 +2402,7 @@ export class OpenTuiApplication {
 
   private onHandleKey(key: KeyInput): boolean {
     if (this.stopped) return true
+    this.clearHover()
     this.statistics = undefined
     if (this.host.hasOverlay()) {
       if (this.clipboardPasteKey(key)) {
@@ -2214,13 +2423,9 @@ export class OpenTuiApplication {
     // Question editors own their remaining keys; global '?' and '!' shortcuts must not eat input.
     if (this.questionDock && ['note', 'answer'].includes(this.questionDock.view.focus)) return false
     const palette = this.paletteView()
-    const choice = this.planChoice.view
-    if (choice && !palette) {
-      const action = this.planChoice.handle(key, this.draft === '')
-      if (action === 'implement') { this.implementPlan(choice.title); return true }
-      if (action === 'edit') { this.editPlan(); return true }
-      if (action === 'dismiss') { this.planChoice.clear(); this.change(); return true }
-      if (action === 'moved') { this.change(); return true }
+    if (this.turnFooter.view && !palette) {
+      const action = this.turnFooter.handle(key, this.draft === '')
+      if (action) { this.actOnStep(action); return true }
     }
     if (!this.paletteOpen && key.ctrl && key.name === 'up') { this.historyPrevious(key.cursorOffset); return true }
     if (!this.paletteOpen && key.ctrl && key.name === 'down') { this.historyNext(); return true }
@@ -2268,7 +2473,7 @@ export class OpenTuiApplication {
     const unmodified = !key.ctrl && !key.meta && !key.shift && !key.option && !key.super
     if (fileCompletion && key.name === 'tab' && key.shift) {
       this.invalidateFileCompletion()
-      this.togglePlanMode()
+      this.cycleExecutionMode()
       return true
     }
     if (fileCompletion && unmodified && key.name === 'up') {
@@ -2291,7 +2496,7 @@ export class OpenTuiApplication {
       if (!this.paletteOpen) this.attempt(() => this.openFileCompletion(key.cursorOffset ?? this.draft.length))
       return true
     }
-    if (key.name === 'tab' && key.shift) { this.togglePlanMode(); return true }
+    if (key.name === 'tab' && key.shift) { this.cycleExecutionMode(); return true }
     if (this.sideQuestion?.scrollable && (key.name === 'pageup' || key.name === 'pagedown')) {
       this.scrollSideQuestion(key.name === 'pageup' ? 'up' : 'down')
       return true
@@ -2507,7 +2712,7 @@ export class OpenTuiApplication {
       insertion: this.insertion,
       bashMode: this.bashMode,
       planMode: this.planMode,
-      planChoice: this.draft === '' && !this.bashMode ? this.planChoice.view : null,
+      turnFooter: !this.bashMode ? this.turnFooter.view : null,
       // The dock renders above, so its overflow is known before this view is read.
       sideQuestionScrollable: this.sideQuestion?.scrollable ?? false,
       sideQuestionDock,
@@ -2519,6 +2724,7 @@ export class OpenTuiApplication {
       working: { ...this.working(), sessionName: snapshot?.name },
       statuses: [...this.statuses.values()],
       toast: this.toastMessage ?? null,
+      linkHint: this.hover?.hint ?? (this.imageHovered ? IMAGE_HINT : null),
       palette: this.paletteView(),
       fileCompletion: this.fileCompletion,
       overlay: this.host.overlay(),
@@ -2528,8 +2734,45 @@ export class OpenTuiApplication {
       widgets: { above, below },
       subagents: subagentRoster(this.subagents, width, this.workingSpinnerFrame(this.startedAt ?? Date.now())),
       monitors: monitorsRoster(this.monitors, width, this.workingSpinnerFrame(this.startedAt ?? Date.now())),
-      toolsExpanded: this.toolsExpanded
+      toolsExpanded: this.toolsExpanded,
+      presence: this.presenceView()
     }
+  }
+
+  private presenceRunning(): string[] {
+    return [...this.toolsInFlight.values()].map(tool => tool.name).filter(isPresenceTool)
+  }
+
+  /** Reads the session's latest presence cue while a browser or desktop tool runs, and a little after. */
+  private pollPresence(now: number): void {
+    const running = this.presenceRunning().length > 0
+    if (running) this.presenceEndedAt = now
+    const wanted = running || now - this.presenceEndedAt <= PRESENCE_LINGER_MS
+    if (!wanted || this.presencePolling || now - this.presencePolledAt < 250) return
+    this.presencePolling = true
+    this.presencePolledAt = now
+    void controlCall<{ config?: { terminal?: unknown }; cue?: Record<string, unknown> | null }>('terminal.presence', {}, 5_000)
+      .then(result => {
+        this.presenceOn = result?.config?.terminal !== false
+        const cue = result?.cue
+        if (cue && (cue.phase === 'start' || cue.phase === 'end') && typeof cue.kind === 'string' && typeof cue.label === 'string' && typeof cue.where === 'string') {
+          const next: PresenceCueView = { phase: cue.phase, kind: cue.kind as PresenceCueView['kind'], label: cue.label, where: cue.where, ...(typeof cue.ok === 'boolean' ? { ok: cue.ok } : {}) }
+          const same = this.presenceCue && JSON.stringify(this.presenceCue.cue) === JSON.stringify(next)
+          if (!same) this.presenceCue = { cue: next, at: Date.now() }
+        }
+      })
+      // An older harness has no presence call: the glow still follows the tool rows.
+      .catch(() => undefined)
+      .finally(() => { this.presencePolling = false })
+  }
+
+  private presenceView(): OpenTuiView['presence'] {
+    if (!this.presenceOn || process.env.NO_COLOR) return null
+    const now = Date.now()
+    const running = this.presenceRunning()
+    const line = presenceLineText({ cue: this.presenceCue?.cue ?? null, cueAt: this.presenceCue?.at ?? 0, running, now })
+    if (!line && running.length === 0) return null
+    return { line, glow: presenceGlow(now) }
   }
 
   /** A bracketed paste from the terminal (Cmd+V, drag and drop) reaching the composer or an overlay. */

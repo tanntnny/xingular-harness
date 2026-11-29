@@ -448,7 +448,7 @@ export class ContextPage implements TerminalPage {
     const fields: Array<[string, string | string[] | null]> = [
       ['Status', details.status], ['Mode', details.mode], ['Model', details.model], ['Effort', details.effort],
       ['Variant scope', details.variantScope], ['Variant version', details.variantVersion], ['Workspace root', details.workspaceRoot],
-      ['Tools', details.tools], ['Connectors', details.connectors], ['Skills loaded via skill_load', details.skills], ['Activated extensions', details.plugins]
+      ['Tools', details.tools], ['MCP servers', details.connectors], ['Skills loaded via skill_load', details.skills], ['Activated extensions', details.plugins]
     ]
     const inner = Math.max(8, width - CHROME_PAD * 2)
     return [padded(theme.bold(theme.fg('accent', `Run ${this.runIndex + 1}/${this.runs.length} · ${run.id}`)), width), '',

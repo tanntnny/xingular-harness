@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { linkOpenCommand, linkTarget, openableTarget, openLink, openLinkTarget } from './links'
+import { linkOpenCommand, linkTarget, openableTarget, openLink, openLinkTarget, resolvePathInBases } from './links'
 
 const workspace = (): string => realpathSync(mkdtempSync(join(tmpdir(), 'links-')))
 
@@ -116,5 +116,31 @@ describe('opening a link', () => {
     await expect(openLinkTarget('deploy.command', { base, opener })).rejects.toMatchObject({ code: 'link_not_openable' })
     await expect(openLinkTarget('javascript:alert(1)', { opener })).rejects.toMatchObject({ code: 'link_not_openable' })
     await expect(openLink({ kind: 'path', path: join(base, 'missing.md') }, opener)).rejects.toMatchObject({ code: 'link_not_openable' })
+  })
+})
+
+describe('resolvePathInBases', () => {
+  it('resolves direct paths, stripped leading folder prefixes, and unambiguous subfolder paths', () => {
+    const repo = workspace()
+    mkdirSync(join(repo, 'packages', 'web', 'src'), { recursive: true })
+    mkdirSync(join(repo, 'packages', 'api', 'src'), { recursive: true })
+    writeFileSync(join(repo, 'packages', 'web', 'src', 'Button.tsx'), 'export {}\n')
+    writeFileSync(join(repo, 'packages', 'web', 'src', 'index.ts'), 'export {}\n')
+    writeFileSync(join(repo, 'packages', 'api', 'src', 'index.ts'), 'export {}\n')
+
+    // Direct path inside repo
+    expect(resolvePathInBases('packages/web/src/Button.tsx:12', [repo])).toBe(join(repo, 'packages', 'web', 'src', 'Button.tsx'))
+
+    // Agent working in repo X outputs path relative to subfolder Y inside X (unambiguous)
+    expect(resolvePathInBases('src/Button.tsx', [repo])).toBe(join(repo, 'packages', 'web', 'src', 'Button.tsx'))
+    expect(resolvePathInBases('web/src/Button.tsx', [repo])).toBe(join(repo, 'packages', 'web', 'src', 'Button.tsx'))
+
+    // Ambiguous subfolder match (both web and api have src/index.ts) refuses to guess
+    expect(resolvePathInBases('src/index.ts', [repo])).toBeNull()
+
+    // Agent working in subfolder Y prepends Y/ or packages/Y/
+    const webDir = join(repo, 'packages', 'web')
+    expect(resolvePathInBases('web/src/Button.tsx', [webDir])).toBe(join(webDir, 'src', 'Button.tsx'))
+    expect(resolvePathInBases('packages/web/src/Button.tsx', [webDir])).toBe(join(webDir, 'src', 'Button.tsx'))
   })
 })

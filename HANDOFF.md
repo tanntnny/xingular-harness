@@ -2,8 +2,8 @@
 
 > **Current continuation (2026-11-05):** the original handoff below records the Harness 2.2 daemon
 > release. The browser-migration status and remaining work in this addendum are current; follow
-> [ADR-0035](../agent-app/docs/decisions/ADR-0035-dsh-desktop-browser-and-electron.md) and
-> [FEAT-0004](../agent-app/docs/features/FEAT-0004-browser-workspace.md) for the accepted target.
+> ADR-0035 and
+> FEAT-0004 for the accepted target.
 
 ## DSH sidebar browser migration — current handoff
 
@@ -27,10 +27,10 @@ and fail-closed backend separation ([`app.test.ts`](../agent-app/sidecar/src/app
 [`appPlugins.test.ts`](../agent-app/sidecar/src/appPlugins.test.ts),
 [`daemonMode.test.ts`](../agent-app/sidecar/src/daemonMode.test.ts)). The decision, current status,
 parity entry, and packaged-App acceptance checks are recorded in
-[ADR-0035](../agent-app/docs/decisions/ADR-0035-dsh-desktop-browser-and-electron.md),
-[FEAT-0004](../agent-app/docs/features/FEAT-0004-browser-workspace.md), the
-[App implementation-stage log](../agent-app/docs/architecture/implementation-stage.md), and
-[the Harness parity register](docs/parity.md).
+ADR-0035,
+FEAT-0004, the
+App implementation-stage log, and
+the Harness parity register.
 
 **Still not implemented.** [`BrowserWorkspace.tsx`](../agent-app/src/modes/shared/BrowserWorkspace.tsx)
 and [`useBrowserWorkspace.ts`](../agent-app/src/modes/shared/useBrowserWorkspace.ts) still call the
@@ -43,14 +43,14 @@ Tauri/WebKit until the host migration is actually integrated.
 
 **Next work, in order.**
 
-1. Re-read [App `AGENTS.md`](../agent-app/AGENTS.md), [ADR-0035](../agent-app/docs/decisions/ADR-0035-dsh-desktop-browser-and-electron.md), [FEAT-0004](../agent-app/docs/features/FEAT-0004-browser-workspace.md), and [STUDY-0011](docs/study/STUDY-0011-dsh-browser-embedding.md). Review DSH's pinned [guest broker](external/deepseek-harness/apps/desktop/src/browser-guests.ts) and [browser package](external/deepseek-harness/packages/client/ui-sidebar-browser/README.md).
+1. Re-read [App `AGENTS.md`](../agent-app/AGENTS.md), ADR-0035, FEAT-0004, and [STUDY-0011](docs/study/STUDY-0011-dsh-browser-embedding.md). Review DSH's pinned [guest broker](external/deepseek-harness/apps/desktop/src/browser-guests.ts) and [browser package](external/deepseek-harness/packages/client/ui-sidebar-browser/README.md).
    Audit the App [command bridge](../agent-app/src/bridge/commands.ts), Rust OS integrations, sidecar protocol, and packaging before changing startup. The App and Harness worktrees contain extensive uncommitted work; inspect focused diffs and do not reset or overwrite it.
 2. Define the Electron host/preload boundary for the existing App API and keep the Harness sidecar and run protocol working. A remote website must never receive Node, preload, or App-command access.
 3. Port the sidebar browser controller and page carrier to Chromium guests. Put guest creation, attachment, navigation, workspace-partition assignment, and lease revocation under main-process control; validate the workspace owner and navigation on every operation.
    Follow current Electron security guidance rather than treating DSH's `<webview>` as a drop-in Tauri component; see [STUDY-0011](docs/study/STUDY-0011-dsh-browser-embedding.md).
 4. Preserve the old WebKit profiles, browser records, and Keychain entries for recovery. Do not copy them into the ephemeral Chromium partition. Retire WebKit-specific sharing, credential, and upload behavior only as part of the integrated migration, with an isolated rollback/probe profile and no concurrent use of the same browser data.
-5. Run the acceptance list in [FEAT-0004](../agent-app/docs/features/FEAT-0004-browser-workspace.md) against a packaged Electron App: lease and guest isolation, navigation, partition lifetime, denied popup/permission/download paths, manual URL restoration, agent-browser separation, and the App's non-browser OS integrations.
-   Update the [implementation-stage record](../agent-app/docs/architecture/implementation-stage.md) only for behavior actually built and verified.
+5. Run the acceptance list in FEAT-0004 against a packaged Electron App: lease and guest isolation, navigation, partition lifetime, denied popup/permission/download paths, manual URL restoration, agent-browser separation, and the App's non-browser OS integrations.
+   Update the implementation-stage record only for behavior actually built and verified.
 
 **Verification at this continuation.** App sidecar tests passed (95); App Rust tests passed (197,
 1 ignored); `check:ui` passed against its 38-finding baseline; and scoped `git diff --check` passed.
@@ -64,9 +64,9 @@ unrelated failures separate.
 
 The long-lived harness (the "app-server", `xagent daemon`) is now the **default** for the terminal and for
 the App's sidecar (ADR-0085). It was opt-in at `2.1.0-unstable`. Decisions and evidence:
-[`ADR-0083`](docs/decisions/ADR-0083-one-live-session-runtime.md) (one live-session runtime),
-[`ADR-0084`](docs/decisions/ADR-0084-hosts-on-the-long-lived-harness.md) (hosts connect to it),
-[`ADR-0085`](docs/decisions/ADR-0085-the-long-lived-harness-is-the-default.md) (it is the default).
+`ADR-0083` (one live-session runtime),
+`ADR-0084` (hosts connect to it),
+`ADR-0085` (it is the default).
 
 ## Commit state
 

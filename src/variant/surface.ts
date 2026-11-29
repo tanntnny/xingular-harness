@@ -54,6 +54,12 @@ export const GUARDRAILS = 'guardrails.md'
 export const MEMORY = 'memory.md'
 export const TOOL_GUIDANCE = 'tool_guidance.md'
 
+/** An agent's choices about shared things, versioned with its Variation (specs/agent-capabilities). */
+export const PLUGIN_CHOICES = 'plugins/_enabled.json'
+export const SKILL_CHOICES = 'skills/_enabled.json'
+export const SUBAGENT_ALLOW = 'sub_agents/_allow.json'
+export const CHOICE_FILES: Readonly<Record<string, ComponentId>> = { [PLUGIN_CHOICES]: 'plugins', [SKILL_CHOICES]: 'skills', [SUBAGENT_ALLOW]: 'subagents' }
+
 /** The Pi surface: the one surface this harness runs. */
 export const PI_SURFACE: SurfaceSpec = {
   name: 'pi',
@@ -126,6 +132,8 @@ export function patterns(surface: SurfaceSpec): SurfacePatterns {
 export function componentOf(surface: SurfaceSpec, rel: string): ComponentId | null {
   const found = surface.components.find((component) => component.path === rel)
   if (found) return found.id
+  const choice = CHOICE_FILES[rel]
+  if (choice) return choice
   const r = patterns(surface)
   if (r.skill.test(rel) || r.skillScript.test(rel)) return 'skills'
   if (r.subagent.test(rel)) return 'subagents'

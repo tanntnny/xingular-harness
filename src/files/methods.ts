@@ -13,7 +13,11 @@ export function filesMethods(root: () => string): Record<string, Handler> {
     'files.read': (params: Params) => readFile(folder(params), text(params, 'path')),
     'files.write': (params: Params) => {
       if (typeof params.text !== 'string') throw invalid('text is required.')
-      return writeFile(folder(params), text(params, 'path'), params.text)
+      const expectedRevision = params.expectedRevision
+      if (expectedRevision !== undefined && (typeof expectedRevision !== 'string' || !expectedRevision)) {
+        throw invalid('expectedRevision must be a non-empty string.')
+      }
+      return writeFile(folder(params), text(params, 'path'), params.text, expectedRevision)
     },
     'files.create': (params: Params) => {
       const kind = params.kind

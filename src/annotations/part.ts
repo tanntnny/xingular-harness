@@ -119,7 +119,7 @@ export function annotationsPart(options: { root?: () => string; stateDir?: strin
         name: ANNOTATE_LIVE_OPEN,
         label: 'Start live annotation',
         readOnly: false,
-        description: 'Start (or resume) the live annotation session of this conversation and turn on the floating toolbar in the page that loaded the toolbar script (inject it first with page_notes_attach). It waits for that page to connect. One connected page is used without asking; several come back as a list for you to ask the person about once, then call again with the chosen pageId. Returns the monitor command that waits for the person\'s next toolbar event, and what was recovered from earlier work. Queued batches, a batch that was in progress and a review waiting for the person all come back as events. Load the annotate-live skill first.',
+        description: 'Start (or resume) this conversation\'s live annotation session and turn on the floating toolbar in the page that loaded the toolbar script (inject it first with page_notes_attach), waiting for that page to connect. With several connected pages it returns the list: ask the person once, then call again with the chosen pageId. Returns the monitor command for the person\'s next toolbar event and what was recovered from earlier work (queued batches, one in progress, a review waiting), which also come back as events. Load the annotate-live skill first.',
         parameters: (Type) => Type.Unsafe({
           type: 'object', additionalProperties: false,
           properties: {

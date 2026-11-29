@@ -6,6 +6,7 @@ import { createEditTool, createEditToolDefinition, createWriteTool, createWriteT
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { resolveWritePath, resolveWorkspaceRoot } from './workspace'
+import { toolLineChanges } from './toolLineChanges'
 import { atomicWriteLaunch, createWorkspaceFileTools, withWorkspaceWriteAuthorization, workspaceEditOperations, workspaceWriteOperations, type WorkspaceWriteAuthorization } from './workspaceWriteOperations'
 
 const fixtures: string[] = []
@@ -166,6 +167,30 @@ describe('atomic write helper on Windows', () => {
 })
 
 describe('workspace file tools', () => {
+  it('measures real native writes and edits without changing their model-facing content', async () => {
+    if (!sandboxAvailable) return
+    const { root } = workspaceFixture()
+    const path = join(root, 'target.txt')
+    const authorizations = new Map<string, WorkspaceWriteAuthorization>()
+    const tools = createWorkspaceFileTools({ createWriteTool, createWriteToolDefinition, createEditTool, createEditToolDefinition }, root, authorizations)
+    const call = async (name: keyof typeof tools, input: object) => {
+      authorizations.set(name, authorized(root, root, path))
+      return execute(tools[name], name, { path, ...input }, root)
+    }
+    const fresh = await call('write', { content: 'keep\nold\nend\n' })
+    expect(toolLineChanges('write', false, fresh)).toEqual({ additions: 3, deletions: 0 })
+    expect(JSON.stringify(fresh)).not.toContain('additions')
+    const overwritten = await call('write', { content: 'keep\nnew\nextra\nend\n' })
+    expect(toolLineChanges('write', false, overwritten)).toEqual({ additions: 2, deletions: 1 })
+    const edit = await call('edit', { edits: [{ oldText: 'extra', newText: 'next\nmore' }] })
+    expect(toolLineChanges('edit', false, edit)).toEqual({ additions: 2, deletions: 1 })
+    const noOp = await call('write', { content: readFileSync(path, 'utf8') })
+    expect(toolLineChanges('write', false, noOp)).toBeUndefined()
+    writeFileSync(path, Buffer.from([255, 0, 128]))
+    expect(toolLineChanges('write', false, await call('write', { content: 'text' }))).toBeUndefined()
+    expect(readFileSync(path, 'utf8')).toBe('text')
+  })
+
   it('keep the prompt line and guidelines Pi needs to list them, and still require authorization', async () => {
     const pi = { createWriteTool, createWriteToolDefinition, createEditTool, createEditToolDefinition }
     const { write, edit } = createWorkspaceFileTools(pi, process.cwd(), new Map())

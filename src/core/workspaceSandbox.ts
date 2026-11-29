@@ -109,6 +109,14 @@ function sbplString(value: string): string {
   return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n')}"`
 }
 
+// macOS Bash 3.2 ignores TMPDIR for a here-document: it checks that /var/tmp is writable, then makes
+// /var/tmp/sh-thd-<number> (exclusive create, removed after reading). Allow that check and those
+// files only, so `cat <<EOF` and `python3 - <<EOF` work while every other write there stays denied.
+const MAC_HEREDOC_RULES = [
+  '(allow file-write-data (literal "/private/var/tmp"))',
+  '(allow file-write* (regex #"^/private/var/tmp/sh-thd-[0-9]+$"))'
+]
+
 // Permit DNS resolution without granting access to arbitrary system daemons.
 function macReadOnlyProfile(tempRoot: string): string {
   return [
@@ -116,6 +124,7 @@ function macReadOnlyProfile(tempRoot: string): string {
     '(deny default)',
     '(allow file-read*)',
     `(allow file-write* (subpath ${sbplString(tempRoot)}))`,
+    ...MAC_HEREDOC_RULES,
     '(allow file-write* (literal "/dev/null"))',
     '(allow file-write* (literal "/dev/tty"))',
     '(deny file-link)',
@@ -135,6 +144,7 @@ function macSandboxProfile(writeRoots: readonly string[]): string {
     '(deny default)',
     '(allow file-read*)',
     ...writeRoots.map((root) => `(allow file-write* (subpath ${sbplString(root)}))`),
+    ...MAC_HEREDOC_RULES,
     '(allow file-write* (literal "/dev/null"))',
     '(allow file-write* (literal "/dev/tty"))',
     '(deny file-link)',

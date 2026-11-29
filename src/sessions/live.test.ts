@@ -306,6 +306,7 @@ describe('live sessions', () => {
     const { methods } = await import('../server/methods')
     const table = methods(harness) as Record<string, (params: Record<string, unknown>) => unknown>
     await table['sessions.rename']({ sessionDir, name: 'Renamed' })
+    expect(table['sessions.name']({ sessionDir })).toEqual({ name: 'Renamed' })
     expect(made[0].disposed).toBe(true)
     expect(harness.sessions.liveSessions()).toEqual([])
   })
@@ -373,4 +374,34 @@ it('rebinds a real Pi session: the next run\'s extension and tools replace the l
   } finally {
     session.dispose()
   }
+})
+
+describe('changes-05 review comments reach the agent as one message', () => {
+  const comments = [
+    { path: 'src/a.ts', scope: 'uncommitted', side: 'new', line: 3, quote: 'const a = 1', text: 'Rename this.' },
+    { path: 'specs/share/spec.md', scope: 'uncommitted', side: 'new', line: 10, endLine: 12, quote: 'one\ntwo\nthree', text: 'Too vague.' }
+  ]
+
+  it('renders the comments into the person message and keeps them on the run record', async () => {
+    const made: Fake[] = []
+    const { harness, run } = setup(reusableFactory(made))
+    await run('r1')
+    await tick()
+    const result = await harness.sessions.followUp('agent-1', '', null, comments) as { runId: string }
+    await until(() => loadRun(harness.env.root, result.runId).status === 'completed')
+    const text = deliveredBefore(made[0], 1).text
+    expect(text).toContain('Please address these review comments.')
+    expect(text).toContain('`src/a.ts:3`\n> const a = 1\nRename this.')
+    expect(text).toContain('`specs/share/spec.md:10-12`\n> one\n> two\n> three\nToo vague.')
+    expect(loadRun(harness.env.root, result.runId).reviewComments).toEqual(comments)
+  })
+
+  it('refuses a comment whose path is outside the repository', async () => {
+    const made: Fake[] = []
+    const { harness, run } = setup(reusableFactory(made))
+    await run('r1')
+    await tick()
+    await expect(harness.sessions.followUp('agent-1', 'look', null, [{ ...comments[0], path: '../outside.ts' }])).rejects.toThrow(/inside the repository/)
+    await expect(harness.sessions.followUp('agent-1', 'look', null, [{ ...comments[0], path: '/etc/passwd' }])).rejects.toThrow(/inside the repository/)
+  })
 })

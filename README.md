@@ -14,39 +14,34 @@ halves:
 
 *The foundation runs a variant, records how it went, and lets refinement propose a better
 variant; only a person adopts one.* Refinement edits a copy of a variant and never the
-foundation. See [Foundation and variants](docs/architecture/00-overview.md#foundation-and-variants).
+foundation. The foundation is fixed; a variant is the part refinement may change.
 
 Recursive refinement proposes HV improvements from run evidence. A person adopts candidates;
-model weights and the foundation stay fixed. See the [Google Harness² feature guide](docs/features/google-harness2/README.md)
-for the method and HV components.
+model weights and the foundation stay fixed.
 
-| Area | Main features | Guide |
-|---|---|---|
-| Core runtime | Accounts, sessions and runs, prompt compilation, tool governance | [Cores](docs/features/cores/README.md) |
-| Harness² | HVs, recursive refinement, answer-free selection, experience library | [Google Harness²](docs/features/google-harness2/README.md) |
-| Automations | Subagents, recovery, optional run reflections, plugin hooks | [Automations](docs/features/automations/README.md) |
-| Memory | Wiki notes, run recall, trajectory search and reads | [Memory](docs/features/memory/README.md) |
-| Integrations | Application extension points, plugins, connected apps and Hub | [Integrations](docs/features/integrations/README.md) |
-| Interfaces | Node embedding, standalone terminal and JSON-lines server | [Interfaces](docs/features/interfaces/README.md) |
-
-The binding design of every part is the [architecture specification](docs/architecture/README.md).
+| Area | Main features |
+|---|---|
+| Core runtime | Accounts, sessions and runs, prompt compilation, tool governance |
+| Harness² | HVs, recursive refinement, answer-free selection, experience library |
+| Automations | Subagents, recovery, optional run reflections, plugin hooks |
+| Memory | Wiki notes, run recall, trajectory search and reads |
+| Integrations | Application extension points, plugins, connected apps and Hub |
+| Interfaces | Node embedding, standalone terminal and JSON-lines server |
 
 Try refinement with no model and no credentials: `npm run build && node dist/cli.js refine demo --k 2`.
-The [feature guide](docs/features/README.md) groups capabilities by area; the [documentation
-index](docs/README.md) links the architecture and other project records.
 
 ### Session options for applications
 
 - Interactive sessions offer `spawn_subagent` and `wait_subagents` by default. `subagents: null` disables them; `{ maxDepth }` configures native nesting (default one, maximum three), independently of the host caller depth. `{ maxChildren, maxByProfile, maxOther, maxUnprofiled }` bounds breadth: by default a run starts at most four distinct child conversations, two `worker`, three `explorer`, one of any other named profile and one with no profile. Unattended sessions remain disabled unless the host explicitly supplies subagent options. A frozen capability set can narrow these tools further.
 - `harness.subagents.spawn({ parentRunId, brief, agent?, tools?, wait? })` opens a fresh child of the same caller with no wider capabilities. `agent` names an agent profile (below). It returns `{ runId, nativeSessionId, agent?, unavailableTools? }` once open; `wait: true` also waits for settlement. `harness.subagents.wait({ parentRunId, runIds? })` joins selected direct children, or the current children when omitted, and returns their outcomes. `results` reads the same bounded outcome records without waiting. RPC exposes `subagents.spawn`, `subagents.wait`, and `subagents.results`; `sessions.spawnSubagent` remains a compatibility alias.
-- **Agent profiles** (PROP-0029) are what a subagent starts from: the built-in `worker` (reads, edits, writes, runs commands) and `explorer` (reads only), a person's own `<data root>/agents/<name>.md`, a repository's `<project>/.xingular/agents/<name>.md`, and the variant's c5 subagents, later ones winning. A profile is Markdown with frontmatter (`description`, `color`, `tools`, `plugins`, `variant`, `model`, `effort`) and its body is the role. It only narrows the parent's tools and plugins. `listProfiles`, `resolveProfile`, `createProfile` and `removeProfile` (RPC `agents.list|get|create|remove`) read and write them, and the child's `RunRecord.profile` names the one it used.
+- **Agent profiles** are what a subagent starts from: the built-in `worker` (reads, edits, writes, runs commands) and `explorer` (reads only), a person's own `<data root>/agents/<name>.md`, a repository's `<project>/.xingular/agents/<name>.md`, and the variant's c5 subagents, later ones winning. A profile is Markdown with frontmatter (`description`, `color`, `tools`, `plugins`, `variant`, `model`, `effort`) and its body is the role. It only narrows the parent's tools and plugins. `listProfiles`, `resolveProfile`, `createProfile` and `removeProfile` (RPC `agents.list|get|create|remove`) read and write them, and the child's `RunRecord.profile` names the one it used.
 - The model's `spawn_subagent` returns immediately by default; `wait: true` returns an inline result. `wait_subagents` joins selected children. The SDK and standalone terminal share this execution service. Terminal calls use its private control channel, including when connected apps are disabled.
 - Parents receive results at native turn boundaries and join outstanding children before completing. Typed native-history receipts prevent duplicate automatic delivery; explicit waits can reread results. Ownership is recorded before startup so an explicit resume can recover even a lost spawn return. Startup reservations without a run become interrupted outcomes. A restarted Harness never restarts model work automatically. Recovery requires the same recorded account, caller, working folder, and selected history branch. Session IDs are opaque; consumers follow `parentRunId` and `relation`.
 - `providers: false` runs a session with the harness's own tools only.
 - `variant: { scope }` runs the session on that scope's head variant (or `{ scope, version }`, or `{ dir }` for a variant on disk). The version is pinned for the run and recorded on it.
 - On the caller, `recallExcludeAgents` hides those agents' conversations from history and trajectory tools.
 - `harnessTools: false` runs a session without the History, Wiki and skill tools (and without `ask_user` and `todo_write`).
-- Every session with harness tools gets `monitor`, `monitor_wait` and `monitor_stop` (ADR-0097): run a command in the background and either have its output (only lines matching `match`, as untrusted data) delivered between the model's steps, or pause the reply until the command exits, a line matches or `timeoutSeconds` passes. A parked wait makes no model request. A monitor runs in the same sandbox and plan-mode scope as `bash`, runs at most two hours (default 15 minutes), and ends with the run that started it. `harness.monitors` (RPC `monitors.list`, `monitors.stop`; notice `monitors.changed`) lets a host list and stop them; `monitor.*` run events record them.
+- Every session with harness tools gets `monitor`, `monitor_wait` and `monitor_stop`: run a command in the background and either have its output (only lines matching `match`, as untrusted data) delivered between the model's steps, or pause the reply until the command exits, a line matches or `timeoutSeconds` passes. A parked wait makes no model request. A monitor runs in the same sandbox and plan-mode scope as `bash`, runs at most two hours (default 15 minutes), and ends with the run that started it. `harness.monitors` (RPC `monitors.list`, `monitors.stop`; notice `monitors.changed`) lets a host list and stop them; `monitor.*` run events record them.
 - Every session with harness tools gets `todo_write`: the model sends its whole todo list (`pending`, `in_progress`, `completed`, at most 50 steps) and the run records it as a `todo.updated` event. `todoOf(events)` or the `runs.todo` method reads the latest one. Plan mode allows it. The pre-rename `checklist_write` and `checklist.updated` are still read, `runs.checklist` is a deprecated alias, and `checklistOf`/`CHECKLIST_WRITE` remain deprecated exports for one release (PROP-0045).
 - `continueFrom: <run id>` continues a run that stopped before it finished (interrupted or failed) as a new run. `harness.recovery.interruptedRunIds` lists the runs `open` marked interrupted, and `continuationOf(root, runId, sessionDir)` (`runs.continuation`) says whether one can be continued and what it left: todo list, unanswered approvals and questions, the last tool and whether it finished, unfinished subagents. The new run reopens the same native history, records `resumedFromRunId`, keeps the account, variant version and capability set (`continuation_mismatch` otherwise), and the model is told where the earlier run stopped. The harness never continues a run by itself; which runs to continue, and when, is the application's choice.
 - The first-party `lessons` plugin (off by default) reflects on a completed top-level run with enough tool calls and may keep one general lesson in the Wiki under `library/lessons/`, in refinement's cue/lesson shape. It uses the run's own account and model, read-only file tools, and is capped (`minToolCalls`, `maxLessons`, `maxChars`). See PROP-0008.
@@ -184,7 +179,7 @@ working folder brings.
   can preview and accept or reject through `plugins.proposals.*` using the preview hash. Acceptance
   writes `<data root>/plugins/<name>/` with a Harness-generated `package.json`, switched off and
   without granting code trust. No model tool accepts, switches on or trusts. A terminal review UI
-  is pending; an App review UI is not claimed. See [plugin architecture](docs/architecture/06-plugins-and-capabilities.md#contracts).
+  is pending; an App review UI is not claimed. See plugin architecture.
 - **Two plugins ship with the harness, switched off.** `output-trim` cuts a tool result longer
   than its limit to its beginning and its end before the model reads it; `budget-guard` refuses
   tool calls once a run passed a limit of model requests or tokens, leaves the agent one request
@@ -342,8 +337,7 @@ managed worktrees per repository are kept; older ones are pruned, and unsaved wo
 snapshot you can restore. `/worktree` in a session, `xagent worktree <command>` in a shell, and
 the `worktrees.*` server methods offer the same actions: new, switch, create branch, hand off to
 or from the main checkout, remove, restore, prune and adopt. An application passes a worktree's id
-as `run.worktreeId` and the session works in it. See
-[PROP-0016](docs/architecture/proposals/PROP-0016-managed-worktrees.md).
+as `run.worktreeId` and the session works in it.
 
 ### Annotate live
 
@@ -364,7 +358,6 @@ It loads the `annotate-live` skill, injects the toolbar script into your project
 - The first time you use it after upgrading, every old saved annotation is permanently deleted and you are told.
 - A host needs nothing of its own: the toolbar is part of the page. `annotations.pageScript`, `annotations.capture.attach|target|selectWindow|release` and `annotations.live.status` remain for a host that wants to watch the session.
 
-See [ADR-0106](docs/decisions/ADR-0106-annotate-live.md), [ADR-0108](docs/decisions/ADR-0108-annotate-live-bridge-only.md) and [13 World tools](docs/architecture/13-world-tools.md#annotate-live-adr-0106).
 
 Building a checkout does not update an existing global `xagent` installation.
 To replace that command with this checkout, run `npm pack`, then install the exact tarball
@@ -391,7 +384,7 @@ one release; help and completion show only canonical forms.
 `/resume` stays inside the prepared account history and working folder. Cancel an active response
 before changing or reloading a session. Full OMP visual parity is not established by the current
 verification. `/harness` opens one browser for Foundation, Variant, Skills, Plugins,
-Connections (MCP), Tools and Library. `/skills`, `/plugins`, `/connections` (`/mcp`) and `/tools`
+Connections (MCP), Tools and Library. `/skills`, `/plugins`, `/mcp` and `/tools`
 open its sections directly; `/marketplace` opens Marketplace discovery (`/hub` remains an alias), and
 `/components` opens Library. Resource
 sections share Installed / Discover, source filters, search and a detail inspector. Tab focuses
@@ -409,9 +402,7 @@ apply across terminal sessions sharing this Harness state, and Full Permission r
 with event navigation and a detail inspector. `/log` shows a static, redacted snapshot of Harness
 diagnostics and run events for the current conversation; press Escape to close. See
 [terminal architecture and evidence](docs/terminal-tui.md),
-[the ownership decision](docs/decisions/ADR-0001-owned-terminal.md),
-[the OpenTUI-only decision](docs/decisions/ADR-0006-opentui-only-terminal.md), and
-[third-party notices](NOTICE.md).
+and [third-party notices](NOTICE.md).
 
 ### `/accounts` in the terminal
 

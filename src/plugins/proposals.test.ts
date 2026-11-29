@@ -1,11 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 
 import { memorySecretStore } from '../accounts/secrets'
 import { createHarness, type Harness } from '../harness'
 import { methods } from '../server/methods'
+import * as components from '../variant/components'
 import * as proposals from './proposals'
 
 const roots: string[] = []
@@ -90,4 +91,119 @@ it('never overwrites an existing destination', async () => {
   await expect(proposals.accept(harness, proposal.id, proposal.hash)).rejects.toThrow()
   expect(readFileSync(join(root, 'plugins/review-kit/keep'), 'utf8')).toBe('original')
   expect(proposals.preview(root, proposal.id).status).toBe('pending')
+})
+
+it('saves a requested skill and accepts it into the library, not as a package', async () => {
+  const { root, table } = setup()
+  expect(() => proposals.createSkill(root, 'Deploy site', 'Deploy a site', '# Steps\n')).toThrow('lowercase')
+  expect(() => proposals.createSkill(root, 'deploy-site', 'Deploy\na site', '# Steps\n')).toThrow('one line')
+  expect(() => proposals.createSkill(root, 'deploy-site', 'Deploy a site', '   ')).toThrow('instructions')
+  const proposal = proposals.createSkill(root, 'deploy-site', 'Deploy a site safely', '# Steps\n\n1. Build.\n')
+  expect(proposal).toMatchObject({ target: 'skill', status: 'pending', name: 'deploy-site' })
+  expect(table['plugins.proposals.preview']({ id: proposal.id })).toEqual(proposal)
+  const accepted = await table['plugins.proposals.accept']({ id: proposal.id, hash: proposal.hash })
+  expect(accepted).toMatchObject({ target: 'skill', status: 'accepted' })
+  const file = join(root, 'registry/skills/deploy-site/SKILL.md')
+  expect(readFileSync(file, 'utf8')).toContain('name: deploy-site')
+  expect(readFileSync(file, 'utf8')).toContain('1. Build.')
+  expect(existsSync(join(root, 'plugins/deploy-site'))).toBe(false)
+  const again = proposals.createSkill(root, 'deploy-site', 'Deploy a site safely', '# Steps\n')
+  await expect(table['plugins.proposals.accept']({ id: again.id, hash: again.hash })).rejects.toThrow('already comes from')
+})
+
+it('carries a requested skill\'s references, scripts and assets into the library', async () => {
+  const { root, table } = setup()
+  const files = { 'references/api.md': '# API\n', 'scripts/check.py': 'print("ok")\n', 'assets/template.txt': 'Hello\n' }
+  const proposal = proposals.createSkill(root, 'api-check', 'Check the API', '# Steps\n\nRead references/api.md, then run python3 scripts/check.py.\n', null, files)
+  expect(Object.keys(proposal.files).sort()).toEqual(['skills/api-check/SKILL.md', 'skills/api-check/assets/template.txt', 'skills/api-check/references/api.md', 'skills/api-check/scripts/check.py'])
+  expect(proposals.preview(root, proposal.id)).toEqual(proposal)
+  await table['plugins.proposals.accept']({ id: proposal.id, hash: proposal.hash })
+  const folder = join(root, 'registry/skills/api-check')
+  expect(readFileSync(join(folder, 'SKILL.md'), 'utf8')).toContain('name: api-check')
+  expect(readFileSync(join(folder, 'references/api.md'), 'utf8')).toBe('# API\n')
+  expect(readFileSync(join(folder, 'scripts/check.py'), 'utf8')).toBe('print("ok")\n')
+  expect(readFileSync(join(folder, 'assets/template.txt'), 'utf8')).toBe('Hello\n')
+})
+
+it('refuses skill files outside the skill folders, SKILL.md itself, and hidden or escaping paths', () => {
+  const { root } = setup()
+  const request = (files: unknown) => () => proposals.createSkill(root, 'api-check', 'Check the API', '# Steps\n', null, files)
+  expect(request({ 'SKILL.md': 'x' })).toThrow('SKILL.md')
+  expect(request({ 'other/x.md': 'x' })).toThrow('must be under')
+  expect(request({ 'references/../../x.md': 'x' })).toThrow()
+  expect(request({ 'references/.hidden': 'x' })).toThrow()
+  expect(request({ 'scripts/a.py': 'x', 'scripts/A.py': 'y' })).toThrow('case')
+  expect(request({ 'references/big.md': 'x'.repeat(256 * 1024 + 1) })).toThrow('size limit')
+  expect(request(['references/x.md'])).toThrow('object')
+  expect(proposals.list(root)).toEqual([])
+})
+
+async function editableSkill() {
+  const context = setup()
+  const skill = proposals.createSkill(context.root, 'review-notes', 'Write notes', 'Original instructions.', null, { 'references/source.md': 'original' })
+  await proposals.accept(context.harness, skill.id, skill.hash)
+  const folder = join(context.root, 'registry/skills/review-notes')
+  mkdirSync(join(folder, 'assets'))
+  writeFileSync(join(folder, 'assets/keep.bin'), Buffer.from([0, 200, 255]))
+  return { ...context, folder }
+}
+
+it('reviews exact additions and edits, keeps unmentioned bytes, and never writes on reject', async () => {
+  const { root, harness, folder } = await editableSkill()
+  const edit = () => proposals.editSkill(root, 'review-notes', undefined, 'New instructions.', null, {
+    'references/source.md': 'revised', 'scripts/check.py': 'print("ok")'
+  })
+  const proposal = edit()
+  expect(proposals.preview(root, proposal.id)).toEqual(proposal)
+  expect(proposal.edit?.before).toMatchObject({
+    'skills/review-notes/SKILL.md': expect.stringContaining('Original instructions.'),
+    'skills/review-notes/references/source.md': 'original',
+    'skills/review-notes/scripts/check.py': null
+  })
+  proposals.reject(root, proposal.id, proposal.hash)
+  expect(readFileSync(join(folder, 'references/source.md'), 'utf8')).toBe('original')
+  expect(existsSync(join(folder, 'scripts'))).toBe(false)
+  const pending = edit()
+  const competitor = edit()
+  await expect(proposals.accept(harness, pending.id, '0'.repeat(64))).rejects.toThrow('Stale proposal review')
+  await expect(proposals.accept(harness, pending.id, pending.hash)).resolves.toMatchObject({ status: 'accepted' })
+  expect(readFileSync(join(folder, 'SKILL.md'), 'utf8')).toBe(pending.files['skills/review-notes/SKILL.md'])
+  expect(readFileSync(join(folder, 'references/source.md'), 'utf8')).toBe('revised')
+  expect(readFileSync(join(folder, 'scripts/check.py'), 'utf8')).toBe('print("ok")')
+  expect(readFileSync(join(folder, 'assets/keep.bin'))).toEqual(Buffer.from([0, 200, 255]))
+  await expect(proposals.accept(harness, competitor.id, competitor.hash)).rejects.toThrow('request a fresh edit proposal')
+})
+
+it('detects unrelated manual changes, bound diff tampering and missing or unsafe targets', async () => {
+  const { root, harness, folder, base } = await editableSkill()
+  const edit = () => proposals.editSkill(root, 'review-notes', undefined, undefined, null, { 'references/source.md': 'revised' })
+  const proposal = edit()
+  const record = join(root, 'plugin-proposals', `${proposal.id}.json`)
+  writeFileSync(record, JSON.stringify({ ...proposal, edit: { ...proposal.edit, before: { 'skills/review-notes/references/source.md': 'forged' } } }))
+  await expect(proposals.accept(harness, proposal.id, proposal.hash)).rejects.toThrow('Stale proposal review')
+  const pending = edit()
+  writeFileSync(join(folder, 'SKILL.md'), 'manual edit')
+  await expect(proposals.accept(harness, pending.id, pending.hash)).rejects.toThrow('request a fresh edit proposal')
+  expect(readFileSync(join(folder, 'SKILL.md'), 'utf8')).toBe('manual edit')
+  expect(readFileSync(join(folder, 'references/source.md'), 'utf8')).toBe('original')
+  expect(() => proposals.editSkill(root, 'plugin-authoring', undefined, 'new')).toThrow('missing')
+  symlinkSync(base, join(dirname(folder), 'outside'), 'dir')
+  expect(() => proposals.editSkill(root, 'outside', undefined, 'new')).toThrow('missing')
+})
+
+it('refuses invalid edits and restores the entire skill when recording approval fails', async () => {
+  const { root, folder } = await editableSkill()
+  const primary = readFileSync(join(folder, 'SKILL.md'), 'utf8')
+  const edit = (files: unknown) => proposals.editSkill(root, 'review-notes', undefined, undefined, null, files)
+  expect(() => edit({ 'references/source.md': 'original' })).toThrow('does not change')
+  expect(() => edit({ 'references/source.md': null })).toThrow('only add or replace')
+  expect(() => edit({ 'references/SOURCE.md': 'new' })).toThrow('conflicts')
+  expect(() => edit({ 'references/source.md/child': 'new' })).toThrow('conflicts')
+  const snapshot = components.skillEditBase(root, 'review-notes')
+  expect(() => components.applySkillEdit(root, 'review-notes', snapshot.hash, {
+    'SKILL.md': primary.replace('Original instructions.', 'New.'), 'references/source.md': 'revised', 'scripts/new.py': 'pass'
+  }, () => { throw new Error('failed to record decision') })).toThrow('failed to record decision')
+  expect(readFileSync(join(folder, 'SKILL.md'), 'utf8')).toBe(primary)
+  expect(readFileSync(join(folder, 'references/source.md'), 'utf8')).toBe('original')
+  expect(existsSync(join(folder, 'scripts'))).toBe(false)
 })

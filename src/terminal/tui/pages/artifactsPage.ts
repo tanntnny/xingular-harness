@@ -6,12 +6,14 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 import type { Theme } from '@earendil-works/pi-coding-agent'
-import { matchesKey, truncateToWidth } from '@earendil-works/pi-tui'
+import { matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
 
 import { ARTIFACT_TYPE_NAMES, type ArtifactComment, type ArtifactExport, type ArtifactRead, type ArtifactRecord, type ArtifactType } from '../../../artifacts/contracts'
+import type { ShareView } from '../../../artifacts/share/service'
 import type { TabInfo } from '../chrome'
 import { FilterList, type ListRow } from '../list'
 import type { TerminalPage } from '../page'
+import { qrLines } from '../qr'
 
 export interface ArtifactTypeInfo {
   type: ArtifactType
@@ -20,6 +22,9 @@ export interface ArtifactTypeInfo {
   main: string
   exports: { id: string; label: string; extension: string }[]
 }
+
+/** One row: an artifact. */
+export type ArtifactsPageEntry = Pick<ArtifactRecord, 'id' | 'type' | 'title' | 'preview' | 'openComments' | 'revision' | 'updatedAt'> & { sharedWith?: string[] }
 
 export interface ArtifactsPageOptions {
   theme(): Theme
@@ -38,12 +43,14 @@ export interface ArtifactsPageOptions {
   initialQuery?: string
 }
 
-const ACTIONS = { read: 'Read', edit: 'Edit a file in your editor', layouts: 'Slide layouts and themes', convert: 'Preview legacy slide conversion', comments: 'Comments', comment: 'Add a comment', export: 'Export', rename: 'Rename', duplicate: 'Duplicate', remove: 'Remove' } as const
+const ACTIONS = { read: 'Read', share: 'Share on network', stopShare: 'Stop sharing', edit: 'Edit a file in your editor', layouts: 'Slide layouts and themes', convert: 'Preview legacy slide conversion', comments: 'Comments', comment: 'Add a comment', export: 'Export', rename: 'Rename', duplicate: 'Duplicate', remove: 'Remove' } as const
 const NEW_TAB = 'new'
 
 function clean(value: string): string {
   return value.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim()
 }
+
+const shared = (entry: ArtifactsPageEntry): boolean => Boolean(entry.sharedWith?.some((link) => link.startsWith('link:')))
 
 export function formatComments(comments: readonly ArtifactComment[]): string {
   const roots = comments.filter((comment) => comment.threadId === null)
@@ -58,15 +65,17 @@ export function formatComments(comments: readonly ArtifactComment[]): string {
 
 export class ArtifactsPage implements TerminalPage {
   readonly presentation = 'fullscreen' as const
-  private readonly list: FilterList<ArtifactRecord>
-  private artifacts: ArtifactRecord[] = []
+  private readonly list: FilterList<ArtifactsPageEntry>
+  private artifacts: ArtifactsPageEntry[] = []
   private types: ArtifactTypeInfo[] = []
   private filter: ArtifactType | 'all' = 'all'
   private error: string | null = null
   private loading = false
+  /** The share link being shown, in place of the list. */
+  private sharing: { entry: ArtifactsPageEntry; share: ShareView } | null = null
 
   constructor(private readonly options: ArtifactsPageOptions) {
-    this.list = new FilterList<ArtifactRecord>({
+    this.list = new FilterList<ArtifactsPageEntry>({
       theme: options.theme,
       search: 'always',
       rowGap: 0,
@@ -92,7 +101,10 @@ export class ArtifactsPage implements TerminalPage {
   }
   activeTab(): string { return this.filter }
   meta(): string | undefined { return this.artifacts.length ? `${this.artifacts.length} saved` : undefined }
-  hint(): string { return '↑↓ select · type to search · tab type · enter actions · ctrl+n new · ctrl+d remove · ctrl+r refresh' }
+  hint(): string {
+    if (this.sharing) return 's stop sharing · enter back'
+    return '↑↓ select · type to search · tab type · enter actions · ctrl+n new · ctrl+d remove · ctrl+r refresh'
+  }
 
   activate(): void {
     if (!this.artifacts.length && !this.loading) void this.load()
@@ -108,11 +120,11 @@ export class ArtifactsPage implements TerminalPage {
     this.options.changed()
   }
 
-  private rows(): ListRow<ArtifactRecord>[] {
+  private rows(): ListRow<ArtifactsPageEntry>[] {
     return this.artifacts.filter((entry) => this.filter === 'all' || entry.type === this.filter).map((entry) => ({
       id: entry.id,
       label: `${entry.updatedAt.slice(0, 10)}  ${entry.title}`,
-      detail: this.label(entry.type),
+      detail: `${this.label(entry.type)}${shared(entry) ? ' · Shared' : ''}`,
       subtitle: [entry.openComments ? `${entry.openComments} open comment${entry.openComments === 1 ? '' : 's'}` : '', clean(entry.preview).slice(0, 160)].filter(Boolean).join(' · '),
       searchText: `${entry.title} ${entry.type} ${entry.preview} ${entry.id}`,
       data: entry
@@ -125,7 +137,7 @@ export class ArtifactsPage implements TerminalPage {
     this.options.changed()
     try {
       if (!this.types.length) this.types = await this.options.call<ArtifactTypeInfo[]>('terminal.artifacts.types')
-      this.artifacts = await this.options.call<ArtifactRecord[]>('terminal.artifacts.list', {})
+      this.artifacts = await this.options.call<ArtifactsPageEntry[]>('terminal.artifacts.list', {})
       this.list.setRows(this.rows())
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error)
@@ -155,11 +167,15 @@ export class ArtifactsPage implements TerminalPage {
     await this.load()
   }
 
-  private async actions(entry: ArtifactRecord): Promise<void> {
-    const choice = await this.options.ui.select(`${entry.title} · ${this.label(entry.type)}`, [ACTIONS.read, ...(this.options.edit ? [ACTIONS.edit] : []), ...(entry.type === 'slides' ? [ACTIONS.layouts, ACTIONS.convert] : []), ACTIONS.comments, ACTIONS.comment, ACTIONS.export, ACTIONS.rename, ACTIONS.duplicate, ACTIONS.remove])
+  private async actions(entry: ArtifactsPageEntry): Promise<void> {
+    const choice = await this.options.ui.select(`${entry.title} · ${this.label(entry.type)}`, [ACTIONS.read, ACTIONS.share, ...(shared(entry) ? [ACTIONS.stopShare] : []), ...(this.options.edit ? [ACTIONS.edit] : []), ...(entry.type === 'slides' ? [ACTIONS.layouts, ACTIONS.convert] : []), ACTIONS.comments, ACTIONS.comment, ACTIONS.export, ACTIONS.rename, ACTIONS.duplicate, ACTIONS.remove])
     if (choice === ACTIONS.read) {
       const digest = await this.options.call<{ text: string }>('terminal.artifacts.digest', { id: entry.id })
       await this.options.showText(entry.title, digest.text || '(empty)')
+    } else if (choice === ACTIONS.share) {
+      await this.share(entry)
+    } else if (choice === ACTIONS.stopShare) {
+      await this.stopSharing(entry)
     } else if (choice === ACTIONS.edit) {
       await this.edit(entry)
     } else if (choice === ACTIONS.layouts) {
@@ -196,7 +212,48 @@ export class ArtifactsPage implements TerminalPage {
     }
   }
 
-  private async edit(entry: ArtifactRecord): Promise<void> {
+  /** Shows the artifact's share link and QR code, making the link first if it has none. */
+  private async share(entry: ArtifactsPageEntry): Promise<void> {
+    const existing = (await this.options.call<ShareView[]>('terminal.artifacts.share.list', { id: entry.id })).find((share) => share.url)
+    const share = existing ?? await this.options.call<ShareView>('terminal.artifacts.share.create', { id: entry.id })
+    this.sharing = { entry, share }
+    await this.load()
+  }
+
+  private async stopSharing(entry: ArtifactsPageEntry): Promise<void> {
+    const shares = await this.options.call<ShareView[]>('terminal.artifacts.share.list', { id: entry.id })
+    if (!shares.length) return
+    if (!await this.options.ui.confirm(`Stop sharing ${entry.title}?`, shares.length === 1 ? 'Its link stops working at once.' : `Its ${shares.length} links stop working at once.`)) return
+    for (const share of shares) await this.options.call('terminal.artifacts.share.stop', { shareId: share.shareId })
+    if (this.sharing?.entry.id === entry.id) this.sharing = null
+    this.options.ui.notify(`Stopped sharing ${entry.title}.`, 'info')
+    await this.load()
+  }
+
+  private renderShare(width: number, rows: number): string[] {
+    const theme = this.options.theme()
+    const { entry, share } = this.sharing!
+    const lines: string[] = [theme.bold(`Sharing ${clean(entry.title)}`)]
+    lines.push(theme.fg('dim', share.interface === 'tailscale'
+      ? 'Scan with a phone or iPad on the same Tailscale network, or open this link on it:'
+      : 'Scan with a phone or iPad on the same Wi-Fi, or open this link on it:'))
+    lines.push(share.url ? theme.fg('accent', share.url) : theme.fg('warning', 'No address of this kind right now. Join the network again to serve the link.'))
+    lines.push(theme.fg('dim', share.interface === 'tailscale'
+      ? 'Anyone on this network with the link can open it.'
+      : 'Anyone on this network with the link can open it. On Wi-Fi the link is not encrypted; Tailscale is.'))
+    if (share.url) {
+      const qr = qrLines(share.url)
+      const qrWidth = visibleWidth(qr[0] ?? '')
+      if (qr.length <= rows - lines.length - 1 && qrWidth <= width) {
+        lines.push('')
+        const pad = ' '.repeat(Math.max(0, Math.floor((width - qrWidth) / 2)))
+        for (const line of qr) lines.push(pad + line)
+      } else lines.push('', theme.fg('dim', 'Make the terminal larger to show the QR code.'))
+    }
+    return lines.slice(0, Math.max(0, rows)).map((line) => truncateToWidth(line, width, ''))
+  }
+
+  private async edit(entry: ArtifactsPageEntry): Promise<void> {
     if (!this.options.edit) return
     const read = await this.options.call<ArtifactRead>('terminal.artifacts.read', { id: entry.id })
     const text = read.files.filter((file) => file.text !== null)
@@ -206,6 +263,7 @@ export class ArtifactsPage implements TerminalPage {
     if (!file) return
     const folder = mkdtempSync(join(tmpdir(), 'xagent-artifact-'))
     const target = join(folder, basename(file.path))
+    let keep = false
     try {
       writeFileSync(target, file.text ?? '')
       await this.options.edit(target)
@@ -215,25 +273,30 @@ export class ArtifactsPage implements TerminalPage {
         return
       }
       await this.options.call('terminal.artifacts.update', { id: entry.id, files: [{ path: file.path, text: next }], expectedRevision: read.revision, message: `Edited ${file.path} in the terminal` })
+      keep = false
       this.options.ui.notify(`Saved ${file.path} as a new revision.`, 'info')
       await this.load()
+    } catch (error) {
+      if (keep) throw new Error(`${error instanceof Error ? error.message : String(error)} Your unsaved edit is at ${target}.`)
+      throw error
     } finally {
-      rmSync(folder, { recursive: true, force: true })
+      if (!keep) rmSync(folder, { recursive: true, force: true })
     }
   }
 
-  private async export(entry: ArtifactRecord): Promise<void> {
+  private async export(entry: ArtifactsPageEntry): Promise<void> {
     const formats = this.types.find((type) => type.type === entry.type)?.exports ?? []
     const labels = formats.map((format) => `${format.label} (.${format.extension})`)
     const chosen = await this.options.ui.select('Export as', labels)
     const format = formats[labels.indexOf(chosen ?? '')]
     if (!format) return
-    const destination = (await this.options.ui.input('Folder or file path', this.options.cwd()))?.trim() || this.options.cwd()
+    const input = await this.options.ui.input('Folder or file path', this.options.cwd())
+    const destination = input?.trim() || this.options.cwd()
     const written = await this.options.call<ArtifactExport>('terminal.artifacts.export', { id: entry.id, format: format.id, destination })
     this.options.ui.notify(`Exported to ${written.path}.`, 'info')
   }
 
-  private async remove(entry: ArtifactRecord): Promise<void> {
+  private async remove(entry: ArtifactsPageEntry): Promise<void> {
     if (!await this.options.ui.confirm(`Remove ${entry.title}?`, 'The artifact and its revisions move to trash.')) return
     await this.options.call('terminal.artifacts.remove', { id: entry.id })
     this.options.ui.notify(`Removed ${entry.title}.`, 'info')
@@ -241,6 +304,7 @@ export class ArtifactsPage implements TerminalPage {
   }
 
   render(width: number, rows: number): string[] {
+    if (this.sharing) return this.renderShare(width, rows)
     this.list.setRows(this.rows())
     const body = Math.max(1, rows - (this.error ? 1 : 0))
     const output: string[] = []
@@ -250,6 +314,14 @@ export class ArtifactsPage implements TerminalPage {
   }
 
   handleInput(data: string): boolean {
+    if (this.sharing) {
+      if (matchesKey(data, 's')) void this.attempt(() => this.stopSharing(this.sharing!.entry))
+      else if (matchesKey(data, 'enter') || matchesKey(data, 'escape') || matchesKey(data, 'q')) {
+        this.sharing = null
+        this.options.changed()
+      }
+      return true
+    }
     return this.list.handleInput(data)
   }
 }

@@ -10,6 +10,9 @@ import type { OpenTuiApplication } from './app'
 import { blendHexColor, opentuiTheme } from './theme'
 import type { QuestionDockView } from './questionDockState'
 
+/** How a linked file is named in the dock (specs/ask-user, ask-04). */
+const FILE_KIND_LABELS: Record<string, string> = { plan: 'Plan draft', sketch: 'Sketch draft', design: 'Design draft', other: 'file' }
+
 const theme = opentuiTheme
 const selectedChoiceColor = blendHexColor(theme.success, theme.text, 0.4)
 const focusedChoiceColor = theme.questionFocus
@@ -248,6 +251,9 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
       >
       <box marginTop={1} flexShrink={0} onSizeChange={scheduleBodyMeasure}>
         <text fg={theme.text} wrapMode='word'>{props.view.question}</text>
+        <Show when={props.view.files.length}>
+          <text fg={theme.dim} wrapMode='word'>{`Linked files: ${props.view.files.map(file => `${file.path} (${FILE_KIND_LABELS[file.kind] ?? 'file'})`).join(' · ')}`}</text>
+        </Show>
       </box>
       <box flexDirection='column' marginTop={1} flexShrink={0} onSizeChange={scheduleBodyMeasure}>
         <For each={props.view.options}>
@@ -291,6 +297,9 @@ export function QuestionDock(props: { app: OpenTuiApplication; view: QuestionDoc
                   <box width={columns().gap} flexShrink={0} />
                   <box width={columns().description} minWidth={columns().description} flexDirection='column' flexShrink={0}>
                     <text width='100%' fg={option.selected ? selectedChoiceColor : option.focused ? focusedChoiceColor : theme.muted} wrapMode='word'>{option.description || ' '}</text>
+                    <Show when={option.sketchFile}>
+                      <text width='100%' fg={theme.dim} wrapMode='char'>{`Sketch: ${option.sketchFile}${option.focused ? ' · o open' : ''}`}</text>
+                    </Show>
                   </box>
                 </box>
               </box>

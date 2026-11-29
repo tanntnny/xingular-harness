@@ -24,14 +24,21 @@ export interface SearchProvider {
 
 /** Raised when a provider asks to be left alone; `retryAfterMs` comes from its answer. */
 export class RateLimited extends Error {
-  constructor(readonly retryAfterMs: number) {
+  constructor(readonly retryAfterMs: number | null = null) {
     super('The search service reached its request limit.')
   }
 }
 
 const TIMEOUT_MS = 15_000
 const SEARCH_BYTES = 512 * 1024
-const DEFAULT_COOLDOWN_MS = 60_000
+const BACKOFF_MS = [5_000, 15_000, 60_000] as const
+const MAX_COOLDOWN_MS = 120_000
+const AUTO_WAIT_MS = 5_000
+/** Minimum interval between consecutive hits to rate-sensitive providers so multi-query calls do not self-throttle. */
+const MIN_SPACING_MS: Record<string, number> = {
+  brave: 1_100,
+  duckduckgo: 800
+}
 
 /** Text of a snippet that may carry markup and entities. */
 const clean = (text: unknown): string => (typeof text === 'string' && text ? (parseHTML(`<!doctype html><html><body><p>${text}</p></body></html>`).document.body.textContent ?? '').replace(/\s+/g, ' ').trim() : '')
@@ -45,15 +52,15 @@ function hit(title: unknown, address: unknown, snippet: unknown): SearchHit[] {
   }
 }
 
-function retryAfter(headerless: number, body: string): number {
+function retryAfter(body: string): number | null {
   const seconds = Number(/"retry[_-]?after"\s*:\s*(\d+)/i.exec(body)?.[1])
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : headerless
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, MAX_COOLDOWN_MS) : null
 }
 
 async function json(request: WebRequest, url: URL, init: { headers?: Record<string, string>; json?: unknown }): Promise<unknown> {
   const page = await request(url, { ...init, timeoutMs: TIMEOUT_MS, maxBytes: SEARCH_BYTES })
   const body = page.body.toString('utf8')
-  if (page.status === 429) throw new RateLimited(retryAfter(DEFAULT_COOLDOWN_MS, body))
+  if (page.status === 429) throw new RateLimited(retryAfter(body))
   if (page.status === 401 || page.status === 403) throw new Error('The search service refused the saved key.')
   if (page.status !== 200) throw new Error(`The search service answered with status ${page.status}.`)
   return JSON.parse(body)
@@ -101,7 +108,7 @@ export const DUCKDUCKGO: SearchProvider = {
     const url = new URL('https://html.duckduckgo.com/html/')
     url.searchParams.set('q', query)
     const page = await request(url, { timeoutMs: TIMEOUT_MS, maxBytes: 2 * SEARCH_BYTES })
-    if (page.status === 429 || page.status === 202) throw new RateLimited(DEFAULT_COOLDOWN_MS)
+    if (page.status === 429 || page.status === 202) throw new RateLimited(null)
     if (page.status !== 200) throw new Error(`DuckDuckGo answered with status ${page.status}.`)
     const { document } = parseHTML(decodeBody(page.body, page.contentType))
     return [...document.querySelectorAll('.result')].flatMap((result) => {
@@ -128,6 +135,8 @@ export interface SearchOptions {
   keyless: () => boolean
   providers?: readonly SearchProvider[]
   now?: () => number
+  /** Replaces timers in tests. */
+  sleep?: (ms: number) => Promise<void>
 }
 
 export interface SearchAnswer {
@@ -137,42 +146,125 @@ export interface SearchAnswer {
   failures: string[]
 }
 
-/** Tries each usable provider in turn. Remembers which ones are resting. */
+interface RestState {
+  until: number
+  streak: number
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Tries each usable provider in turn, pacing bursts and remembering which ones are resting. */
 export class Searcher {
-  private readonly resting = new Map<string, number>()
+  private readonly resting = new Map<string, RestState>()
+  private readonly lastCallAt = new Map<string, number>()
+  private readonly queues = new Map<string, Promise<unknown>>()
 
   constructor(private readonly options: SearchOptions) {}
 
-  /** Providers that could answer now: a key saved (or none needed and allowed), not resting. */
-  async usable(): Promise<{ provider: SearchProvider; key: string | null }[]> {
-    const now = (this.options.now ?? Date.now)()
-    const out: { provider: SearchProvider; key: string | null }[] = []
+  private clock(): number {
+    return (this.options.now ?? Date.now)()
+  }
+
+  private wait(ms: number): Promise<void> {
+    if (ms <= 0) return Promise.resolve()
+    return (this.options.sleep ?? defaultSleep)(ms)
+  }
+
+  /** Serializes calls to one provider and enforces its minimum spacing so multi-query bursts do not self-429. */
+  private paced<T>(providerId: string, work: () => Promise<T>): Promise<T> {
+    const spacing = MIN_SPACING_MS[providerId] ?? 0
+    if (spacing <= 0) return work()
+    const previous = this.queues.get(providerId) ?? Promise.resolve()
+    const run = previous.catch(() => undefined).then(async () => {
+      const last = this.lastCallAt.get(providerId)
+      if (last !== undefined) {
+        const remaining = last + spacing - this.clock()
+        if (remaining > 0) await this.wait(remaining)
+      }
+      this.lastCallAt.set(providerId, this.clock())
+      return work()
+    })
+    const tail = run.catch(() => undefined)
+    this.queues.set(providerId, tail)
+    void tail.then(() => { if (this.queues.get(providerId) === tail) this.queues.delete(providerId) })
+    return run
+  }
+
+  private async inspectProviders(): Promise<{
+    ready: { provider: SearchProvider; key: string | null }[]
+    resting: { provider: SearchProvider; remainingMs: number }[]
+    configuredCount: number
+  }> {
+    const now = this.clock()
+    const ready: { provider: SearchProvider; key: string | null }[] = []
+    const resting: { provider: SearchProvider; remainingMs: number }[] = []
+    let configuredCount = 0
     for (const provider of this.options.providers ?? SEARCH_PROVIDERS) {
-      if ((this.resting.get(provider.id) ?? 0) > now) continue
+      let key: string | null = null
       if (provider.key === null) {
-        if (this.options.keyless()) out.push({ provider, key: null })
+        if (!this.options.keyless()) continue
+      } else {
+        key = await this.options.secrets.get(provider.key)
+        if (!key) continue
+      }
+      configuredCount += 1
+      const rest = this.resting.get(provider.id)
+      if (rest && rest.until > now) {
+        resting.push({ provider, remainingMs: rest.until - now })
         continue
       }
-      const key = await this.options.secrets.get(provider.key)
-      if (key) out.push({ provider, key })
+      ready.push({ provider, key })
     }
-    return out
+    return { ready, resting, configuredCount }
+  }
+
+  /** Providers that could answer now: a key saved (or none needed and allowed), not resting. */
+  async usable(): Promise<{ provider: SearchProvider; key: string | null }[]> {
+    return (await this.inspectProviders()).ready
   }
 
   async search(query: string, count: number): Promise<SearchAnswer> {
     const failures: string[] = []
-    const usable = await this.usable()
-    for (const { provider, key } of usable) {
+    let state = await this.inspectProviders()
+    if (!state.ready.length && state.resting.length) {
+      const soonest = Math.min(...state.resting.map((entry) => entry.remainingMs))
+      if (soonest <= AUTO_WAIT_MS) {
+        await this.wait(soonest)
+        state = await this.inspectProviders()
+      }
+    }
+    for (const { provider, key } of state.ready) {
       try {
-        return { provider: provider.id, results: (await provider.search(query, count, key, this.options.request)).slice(0, count), failures }
+        const hits = await this.paced(provider.id, () => {
+          const rest = this.resting.get(provider.id)
+          if (rest && rest.until > this.clock()) throw new RateLimited(rest.until - this.clock())
+          return provider.search(query, count, key, this.options.request)
+        })
+        this.resting.delete(provider.id)
+        return { provider: provider.id, results: hits.slice(0, count), failures }
       } catch (error) {
-        if (error instanceof RateLimited) this.resting.set(provider.id, (this.options.now ?? Date.now)() + error.retryAfterMs)
+        if (error instanceof RateLimited) {
+          const existing = this.resting.get(provider.id)
+          if (!existing || existing.until <= this.clock()) {
+            const prev = existing?.streak ?? 0
+            const cooldown = error.retryAfterMs ?? BACKOFF_MS[Math.min(prev, BACKOFF_MS.length - 1)]
+            this.resting.set(provider.id, { until: this.clock() + cooldown, streak: prev + 1 })
+          }
+        }
         const message = error instanceof Error ? error.message : String(error)
         failures.push(`${provider.title}: ${message}`)
         logDiagnostic('web_search provider failed', error, { provider: provider.id })
       }
     }
-    if (!usable.length) failures.push('No search service is set up: save a Brave, Tavily or Exa key, or switch on keyless search.')
+    if (!state.ready.length) {
+      if (state.configuredCount === 0) {
+        failures.push('No search service is set up: save a Brave, Tavily or Exa key, or switch on keyless search.')
+      } else if (state.resting.length) {
+        const names = state.resting.map((entry) => entry.provider.title).join(', ')
+        const seconds = Math.max(1, Math.ceil(Math.min(...state.resting.map((entry) => entry.remainingMs)) / 1000))
+        failures.push(`Search is temporarily rate-limited (${names}); try again in ${seconds}s.`)
+      }
+    }
     return { provider: null, results: [], failures }
   }
 }

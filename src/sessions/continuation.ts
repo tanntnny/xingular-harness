@@ -29,7 +29,7 @@ export interface Continuation {
   resume: { sessionFile: string; nativeSessionId: string } | null
   accountId: string | null
   /** The variant the run pinned; a continuation pins the same version. */
-  variant: { scope: string; version: string | null } | null
+  variant: { scope: string; version: string | null; defaults?: string } | null
   capabilities: CapabilitySet | null
   stoppedAt: string | null
   terminalReason: string | null
@@ -77,7 +77,7 @@ export function continuationOf(root: string, runId: string, sessionDir?: string 
     reason,
     resume: sessionFile && record.nativeSessionId ? { sessionFile, nativeSessionId: record.nativeSessionId } : null,
     accountId: record.accountId,
-    variant: record.variantScope ? { scope: record.variantScope, version: record.variantVersion ?? null } : null,
+    variant: record.variantScope ? { scope: record.variantScope, version: record.variantVersion ?? null, ...(record.foundationDefaults ? { defaults: record.foundationDefaults } : {}) } : null,
     capabilities,
     stoppedAt: record.endedAt,
     terminalReason: record.terminalReason,

@@ -3,6 +3,7 @@ import { createProfile, listProfiles, removeProfile, resolveProfile, type Profil
 import type { Harness } from '../harness'
 import type { Handler } from '../server/rpc'
 import type { SubagentInput, SubagentSelection } from './subagents'
+import { projectSubagentActivity } from './subagentActivity'
 
 function cwdOf(params: Record<string, unknown> | undefined): string | null {
   const cwd = params?.cwd
@@ -22,6 +23,24 @@ export function subagentServerMethods(harness: Harness): Record<string, Handler>
     'subagents.spawn': (params) => harness.subagents.spawn(params as SubagentInput),
     'subagents.wait': (params) => harness.subagents.wait(params as SubagentSelection),
     'subagents.results': (params) => harness.subagents.results(params as SubagentSelection),
+    // Read-only roster of a run's descendants: status, current activity, todo counts and usage (parity with the terminal monitor).
+    'subagents.activity': (params) => {
+      const parentRunId = (params as Record<string, unknown> | undefined)?.parentRunId
+      if (typeof parentRunId !== 'string' || !parentRunId.trim()) throw invalid('parentRunId is required.')
+      const colors = new Map<string, string>()
+      return {
+        subagents: projectSubagentActivity(root(), parentRunId, record => {
+          if (!record.profile) return null
+          const key = `${record.workingDirectory ?? ''}\0${record.profile}`
+          if (!colors.has(key)) {
+            let color = 'blue'
+            try { color = resolveProfile(root(), record.workingDirectory, record.profile)?.color ?? color } catch {}
+            colors.set(key, color)
+          }
+          return { name: record.profile, color: colors.get(key)! }
+        })
+      }
+    },
     // Agent profiles (PROP-0029). The harness is the only writer of profile files.
     'agents.list': (params) => listProfiles(root(), cwdOf(params as Record<string, unknown>)),
     'agents.get': (params) => {

@@ -50,7 +50,7 @@ export function registerBuiltinSkills(plugins: readonly { id: string; skills?: r
 
 /** Variant skills win on a name collision, without modifying a pinned variant. */
 export function defaultSkillPaths(variantDir: string | null | undefined, contributions: readonly string[] = []): string[] {
-  const names = ['plugin-authoring', 'web-artifacts-builder', ...[...BUILTIN_SKILLS].filter(([id]) => contributions.includes(id)).map(([, folder]) => folder)]
+  const names = [...new Set(['plugin-authoring', 'web-artifacts-builder', ...[...BUILTIN_SKILLS].filter(([id]) => contributions.includes(id)).map(([, folder]) => folder)])]
   return names.filter(name => !variantDir || !existsSync(join(variantDir, 'skills', name, 'SKILL.md'))).map(name => defaultSkillPath(name))
 }
 
@@ -94,6 +94,27 @@ export function skillFiles(variantDir: string | null | undefined, contributions:
     if (path && name) add(name, path)
   }
   return found
+}
+
+/** One skill a session can load, as a `$name` picker lists it. */
+export interface SkillListing {
+  name: string
+  description: string
+}
+
+/**
+ * The skills a session can load, by the same resolution `skill_load` uses, with the one-line
+ * description each declares. A skill with none is described by its name.
+ */
+export function listSkills(variantDir: string | null | undefined, contributions: readonly string[] = [], discovered: readonly string[] = []): SkillListing[] {
+  const listing: SkillListing[] = []
+  for (const [name, path] of skillFiles(variantDir, contributions, discovered)) {
+    let declared: unknown
+    try { declared = parse(readFileSync(path, 'utf8'))?.front.description } catch { /* unreadable: described by its name */ }
+    const description = typeof declared === 'string' ? declared.trim().replace(/\s+/g, ' ') : ''
+    listing.push({ name, description: description || `the ${name} workflow applies` })
+  }
+  return listing.sort((left, right) => left.name.localeCompare(right.name))
 }
 
 /**

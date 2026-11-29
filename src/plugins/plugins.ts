@@ -64,6 +64,34 @@ export interface PluginsOptions {
   attachments?: () => Attachments | null
   /** The folder of packages kept with a person's data, or `null` while there is no data root. */
   packagesDir?: () => string | null
+  /** The person's library, which holds their own skills under `skills/`, or `null` without a data root. */
+  libraryDir?: () => string | null
+}
+
+/** The `SKILL.md` files in the person's library: only a folder that has one is a skill. */
+export function librarySkillFiles(libraryDir: string | null): string[] {
+  if (!libraryDir) return []
+  const root = join(libraryDir, 'skills')
+  let names: string[]
+  try {
+    names = readdirSync(root).sort()
+  } catch {
+    return []
+  }
+  const files: string[] = []
+  for (const name of names) {
+    if (name.startsWith('.')) continue
+    const folder = join(root, name)
+    try {
+      if (lstatSync(folder).isSymbolicLink() || !lstatSync(folder).isDirectory()) continue
+      const file = join(folder, 'SKILL.md')
+      if (lstatSync(file).isSymbolicLink() || !lstatSync(file).isFile()) continue
+      files.push(file)
+    } catch {
+      continue
+    }
+  }
+  return files
 }
 
 /** The package folders inside a folder: each direct child that is a folder and not hidden. */
@@ -130,6 +158,11 @@ export class Plugins {
     // Links an earlier version put in the shared skills folder would be found as skills again.
     removeLinkedSkills(join(input.agentDir, 'skills'))
     const found = await this.resolver({ ...input, packages: packageFolders(this.options.packagesDir?.() ?? null) })
+    // The person's own skills are text they wrote, imported or accepted: on demand like a
+    // package's, on by default, and following the same switches and frozen contributions.
+    for (const path of librarySkillFiles(this.options.libraryDir?.() ?? null)) {
+      found.push({ kind: 'skill', path, origin: 'yours', project: false, packageRoot: null, source: null, enabled: true })
+    }
     const code = projectCode(found, input.cwd)
     const packages = packageCode(found)
     // Packages that loaded before trust was asked per package keep loading: they are taken over once.

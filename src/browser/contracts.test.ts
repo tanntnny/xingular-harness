@@ -50,6 +50,14 @@ describe('backend-neutral browser contract', () => {
     expect(await tools[0].execute({ tab: 'opaque' })).toEqual(image)
   })
 
+  it('reports a screenshot that captured nothing instead of returning an empty image', async () => {
+    const tab = { id: 'w1', generation: 0, refsGeneration: 0, page: { url: () => 'http://localhost/', title: async () => 'Page', screenshot: async () => Buffer.alloc(0) } }
+    const session = { run: <T>(work: () => Promise<T>) => work(), tab: async () => tab, presence: null }
+    const tools = browserTools({} as WorldContext, () => session as never)
+    const result = await tools.find((tool) => tool.name === 'browser_screenshot')!.execute({})
+    expect(result).toBe('browser_screenshot failed: The page could not be captured: the tab is not on screen. Use browser_snapshot or browser_read to see it.')
+  })
+
   it('keeps mutation and tab closing out of plan mode', () => {
     for (const name of ['browser_click', 'browser_type', 'browser_select', 'browser_press'] as const) {
       expect(browserToolSpec(name).readOnly).toBeUndefined()

@@ -110,6 +110,22 @@ test('saves the settled top-level runs of a session with a frozen digest and tag
   expect(transcript).toContain('edit refused (plan_mode)')
 })
 
+test('versions checks while keeping the exact source run and snapshot', () => {
+  const root = setup()
+  const snapshot = { kind: 'git-snapshot' as const, repo: '/tmp/app', commit: 'a'.repeat(40) }
+  finish(root, record('r1', { workspaceSnapshot: snapshot }), [event('r1', 0, 'message.completed', { messageId: 'm1', role: 'user', text: 'Write a test.' })])
+  finish(root, record('r2'), [event('r2', 0, 'message.completed', { messageId: 'm2', role: 'user', text: 'An unrelated follow-up.' })])
+  const { case: saved } = cases.save(root, { runId: 'r1', note: 'Regression case' })
+  const initial = cases.revision(root, saved.id)
+  expect(initial).toMatchObject({ version: 1, checks: [], replay: { runId: 'r1', request: 'Write a test.', snapshot } })
+  const updated = cases.saveChecks(root, saved.id, 1, [{ kind: 'file', name: 'Test exists', path: 'a.test.ts' }])
+  expect(updated.version).toBe(2)
+  expect(cases.revision(root, saved.id, 1)).toEqual(initial)
+  expect(cases.revision(root, saved.id).replay).toEqual(initial.replay)
+  expect(() => cases.saveChecks(root, saved.id, 1, [])).toThrow(/changed/)
+  expect(() => cases.saveChecks(root, saved.id, 2, [{ kind: 'file', name: 'Outside', path: '../secret' }])).toThrow(/inside/)
+})
+
 test('redacts credential markers from the frozen digest', () => {
   const root = setup()
   finish(root, record('r1'), [

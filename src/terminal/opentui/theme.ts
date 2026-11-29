@@ -1,4 +1,5 @@
 // OpenCode's terminal palette, carried by the Harness's own product name.
+import { PRESENCE_BLUE } from '../../presence/palette'
 import { SELECTION_COLORS } from '../tui/selection'
 
 export interface OpenTuiTheme {
@@ -39,6 +40,10 @@ export interface OpenTuiTheme {
   /** Code string literals and numbers keep their own tones, so the status palette does not recolour code. */
   syntaxString: string
   syntaxNumber: string
+  /** Agent presence: the blue a running browser or desktop tool breathes between, and its line's text. */
+  presenceDim: string
+  presenceBright: string
+  presenceText: string
 }
 
 export const opentuiTheme: OpenTuiTheme = {
@@ -70,7 +75,10 @@ export const opentuiTheme: OpenTuiTheme = {
   monitorBadgeBg: '#5b5bd6',
   monitorBadgeFg: '#f4f4f8',
   syntaxString: '#a6da95',
-  syntaxNumber: '#eed49f'
+  syntaxNumber: '#eed49f',
+  presenceDim: PRESENCE_BLUE[700],
+  presenceBright: PRESENCE_BLUE[300],
+  presenceText: PRESENCE_BLUE[400]
 }
 
 /** The colour of an agent profile's name (PROP-0029); an unknown name falls back to the accent. */
@@ -121,6 +129,11 @@ export function noticeColor(theme: OpenTuiTheme, type: string): string {
 /** A flagged cache hit rate in the status bar: yellow below the warning threshold, red below the critical one. */
 export function cacheHitColor(theme: OpenTuiTheme, level: 'warning' | 'critical'): string {
   return level === 'critical' ? theme.error : theme.warning
+}
+
+/** The colour of a running browser or desktop tool at one point of its glow (0 dim, 1 bright). */
+export function presenceColor(theme: OpenTuiTheme, glow: number): string {
+  return blendHexColor(theme.presenceDim, theme.presenceBright, glow)
 }
 
 export function toolColor(theme: OpenTuiTheme, status: 'running' | 'ok' | 'error' | 'pending'): string {

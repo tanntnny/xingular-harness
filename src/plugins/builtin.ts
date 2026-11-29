@@ -23,7 +23,8 @@ import { browserServerMethods } from '../browser/serverMethods'
 import { annotationServerMethods } from '../annotations/serverMethods'
 import { doctorServerMethods } from '../doctor/serverMethods'
 import { worktreeServerMethods } from '../worktrees/serverMethods'
-import { visualSpecServerMethods } from '../visualSpec/methods'
+import { changesServerMethods } from '../changes/methods'
+import { NEXT_STEPS, nextStepsTool } from '../tools/nextSteps'
 import { hubServerMethods } from '../hub/serverMethods'
 import { refinementServerMethods } from '../refine/serverMethods'
 import { wikiServerMethods } from '../wiki/serverMethods'
@@ -35,6 +36,7 @@ import { connectedAppServerMethods } from '../mcp/serverMethods'
 import { harnessTools } from '../tools/harnessTools'
 import { GET_CAPABILITIES } from '../tools/getCapabilities'
 import { RENDER_UI, renderUiTool } from '../tools/openui'
+import { RENDER_WIDGET, renderWidgetTool } from '../tools/widget'
 import { OFFICE_READ, OFFICE_TOOL_NAMES, OFFICE_WRITE_DOCX, OFFICE_WRITE_PPTX, OFFICE_WRITE_XLSX, officeTools } from '../office/tools'
 import { artifactServerMethods } from '../artifacts/serverMethods'
 import { ARTIFACT_COMMENT, ARTIFACT_CREATE, ARTIFACT_IMPORT_WEB, ARTIFACT_LIST, ARTIFACT_READ, ARTIFACT_TOOL_NAMES, ARTIFACT_UPDATE, artifactTools, DESIGN_IMPORT_HTML, DESIGN_RENDER, DESIGN_RUN } from '../artifacts/tools'
@@ -117,15 +119,26 @@ const CONNECTED_APPS_PLUGIN: PluginDescriptor = {
     toolGroups: ['Connections']
   }
 const DOCTOR_PLUGIN: PluginDescriptor = { id: 'doctor', title: 'Doctor', description: 'Local readiness checks and explicitly confirmed live probes for accounts, models and tools.', required: 'Every local terminal has readiness diagnostics.' }
+const NEXT_STEPS_PLUGIN: PluginDescriptor = { id: 'next-steps', title: 'Next steps', description: 'Lets the agent offer one to four ways forward under its reply: a message to send with one press, or a file or Changes to open.', required: 'Decisions are ordinary messages; Next steps only offer them.', tools: [{ name: NEXT_STEPS, description: 'Offer next steps' }] }
+const CHANGES_PLUGIN: PluginDescriptor = { id: 'changes', title: 'Changes', description: 'Read what changed in a git folder: the uncommitted work, one turn, or the branch, with diffs and board frames.', required: 'Every host reviews changes the same way.' }
 const WORKTREES_PLUGIN: PluginDescriptor = { id: 'worktrees', title: 'Worktrees', description: 'Create and manage isolated git worktrees, move changes between them, and restore removed worktrees.', required: 'Managed worktrees are available to every local terminal.' }
 const HUB_PLUGIN: PluginDescriptor = { id: 'hub', title: 'Hub', description: 'Browse and install reviewed skills, plugins and documents from configured registries.', required: 'Reviewed Harness resources are available to every host.' }
-const PLUGIN_AUTHORING: PluginDescriptor = { id: 'plugin-authoring', title: 'Plugin authoring', description: 'Propose plugins for a person to review.', required: 'Plugin proposals are reviewed before installation.', tools: tools(PLUGIN_PROPOSAL_TOOLS) }
+const PLUGIN_AUTHORING: PluginDescriptor = { id: 'plugin-authoring', title: 'Authoring', description: 'Propose a plugin or a skill for a person to review.', required: 'Proposals are reviewed before anything is installed or saved.', tools: tools(PLUGIN_PROPOSAL_TOOLS) }
+const BUILTIN_SKILLS_PLUGIN: PluginDescriptor = {
+  id: 'builtin-skills', title: 'Built-in skills',
+  description: 'The skills every session starts with: authoring a plugin, and building a Web artifact.',
+  required: 'Every session starts with these skills.',
+  skills: [
+    { name: 'plugin-authoring', description: 'Use when designing, building, testing, packaging, or installing a Harness or Pi plugin, extension, skill, or terminal interaction, including from a pasted folder or repository address.', path: defaultSkillPath('plugin-authoring') },
+    { name: 'web-artifacts-builder', description: 'Default workflow for creating Web artifacts, including interactive single-file HTML and complex React, Tailwind CSS and shadcn/ui artifacts.', path: defaultSkillPath('web-artifacts-builder') }
+  ]
+}
 const VISUAL_SPEC_PLUGIN: PluginDescriptor = {
-  id: 'visual-spec', title: 'Visual Spec', description: 'Plan product behavior with living specs, two Excalidraw boards and approved Git snapshots.',
+  id: 'visual-spec', title: 'Visual Spec', description: 'Plan product behavior with living specs and two Excalidraw boards, reviewed in Changes and approved in the chat as a Spec-Approved commit.',
   required: 'The built-in planning workflow is available on demand.',
   skills: [
     { name: 'plan-spec', description: 'Plan a meaningful behavior change with a spec and two product-wide Excalidraw boards.', path: defaultSkillPath('plan-spec') },
-    { name: 'to-ticket', description: 'Turn an approved spec revision into workable local tickets.', path: defaultSkillPath('to-ticket') }
+    { name: 'to-ticket', description: 'Turn an approved spec commit into workable local tickets.', path: defaultSkillPath('to-ticket') }
   ]
 }
 const TUI_INSPECTION_PLUGIN: PluginDescriptor = {
@@ -188,10 +201,10 @@ const SIDE_QUESTIONS_PLUGIN: PluginDescriptor = {
 
 export const OPENUI_PLUGIN: PluginDescriptor = {
   id: 'openui',
-  title: 'OpenUI Generative UI',
-  description: 'Render interactive cards, metric grids, charts, tables, tabs, timelines, callouts, forms, and action buttons in the conversation; each card is saved as a Data artifact.',
+  title: 'Generative UI',
+  description: 'Show interactive cards (metrics, charts, tables, tabs, timelines, callouts, forms and action buttons) and custom visuals (diagrams, simulations and small tools written as HTML) inline in the conversation. Cards are saved as Data artifacts and visuals as Web artifacts.',
   switchable: { on: true },
-  tools: [{ name: RENDER_UI, description: 'Render interactive UI card' }]
+  tools: [{ name: RENDER_UI, description: 'Render interactive UI card' }, { name: RENDER_WIDGET, description: 'Render interactive visual' }]
 }
 
 export const ARTIFACTS_PLUGIN: PluginDescriptor = {
@@ -199,7 +212,10 @@ export const ARTIFACTS_PLUGIN: PluginDescriptor = {
   title: 'Artifacts',
   description: 'Documents, decks, sheets, designs, data cards, whiteboards and web pages kept in one shared store, which a person and an agent both edit, comment on and export.',
   switchable: { on: true },
-  skills: [{ name: 'slide-authoring', description: 'Create and review structured slide artifacts.', path: defaultSkillPath('slide-authoring') }],
+  skills: [
+    { name: 'slide-authoring', description: 'Create and review structured slide artifacts.', path: defaultSkillPath('slide-authoring') },
+    { name: 'excalidraw-authoring', description: 'Draw and edit whiteboards with labelled shapes and bound arrows.', path: defaultSkillPath('excalidraw-authoring') }
+  ],
   tools: [
     { name: ARTIFACT_LIST, description: 'List artifacts' },
     { name: ARTIFACT_READ, description: 'Read an artifact' },
@@ -247,7 +263,7 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
     ...toolContribution([...RECALL_TOOLS, ...TRAJECTORY_TOOLS], 10),
     serverMethods: historyServerMethods
   },
-  { descriptor: ASK_USER_PLUGIN, toolOrder: 40, tools: context => context.harnessTools && context.allowedTools.includes(ASK_USER) ? [askUserTool(context.run)] : [] },
+  { descriptor: ASK_USER_PLUGIN, toolOrder: 40, tools: context => context.harnessTools && context.allowedTools.includes(ASK_USER) ? [askUserTool(context.run, context.cwd ? { cwd: context.cwd } : {})] : [] },
   {
     descriptor: CAPABILITY_REQUESTS_PLUGIN,
     toolOrder: 45,
@@ -265,37 +281,60 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   },
   { descriptor: TODO_PLUGIN, toolOrder: 50, tools: context => context.harnessTools ? [todoTool(context.run)] : [] },
   {
+    descriptor: NEXT_STEPS_PLUGIN,
+    toolOrder: 50.5,
+    tools: context => context.harnessTools && context.allowedTools.includes(NEXT_STEPS)
+      ? [nextStepsTool({ runId: context.runId, cwd: context.cwd ?? process.cwd(), emit: (type, payload) => context.run.emit(type, payload) })]
+      : []
+  },
+  {
     descriptor: ARTIFACTS_PLUGIN,
     toolOrder: 49,
     tools: context => context.harnessTools && context.artifacts && context.allowedTools.some((name) => (ARTIFACT_TOOL_NAMES as readonly string[]).includes(name))
-      ? artifactTools({ store: context.artifacts, caller: context.caller, run: context.run, runId: context.runId }).filter((tool) => context.allowedTools.includes(tool.name))
+      ? artifactTools({ store: context.artifacts, caller: context.caller, run: context.run, runId: context.runId, ...(context.cwd ? { cwd: context.cwd } : {}), planMode: context.planMode === true, ...(context.onFileWritten ? { onFileSaved: (path, created) => context.onFileWritten!(path, !created) } : {}) })
+          .filter((tool) => context.allowedTools.includes(tool.name))
       : [],
     commandPrefix: 'artifacts',
     defaultCommand: 'open',
     commands: [
       { name: 'open', rootOnly: true, description: 'Browse, read, edit and export the shared artifacts: /artifacts: [search]' },
-      { name: 'new', description: 'Make an artifact: /artifacts:new <doc|slides|sheet|design|data|whiteboard|web> <title>' }
+      { name: 'new', description: 'Make an artifact: /artifacts:new <doc|slides|sheet|design|data|whiteboard|web> <title>' },
+      { name: 'share', description: 'Share an artifact with a phone or iPad on your network: /artifacts:share [search]' }
     ],
     serverMethods: artifactServerMethods
   },
   {
     descriptor: OPENUI_PLUGIN,
     toolOrder: 51,
-    tools: context => context.harnessTools && context.allowedTools.includes(RENDER_UI)
-      ? [renderUiTool(context.run, context.artifacts
-          // A rendered card is a Data artifact in the shared store, not a file.
-          ? async (spec) => {
-              const record = await context.artifacts!.create({
-                type: 'data',
-                title: spec.title,
-                files: [{ path: 'card.json', text: `${JSON.stringify(spec, null, 2)}\n` }],
-                author: { kind: 'agent', runId: context.runId, name: context.caller.agentName ?? null },
-                origin: { sessionId: context.caller.sessionId ?? null, runId: context.runId, agentId: context.caller.agentId ?? null, projectId: context.caller.projectId ?? null }
-              })
-              return record
-            }
+    tools: context => [
+      ...(context.harnessTools && context.allowedTools.includes(RENDER_UI)
+        ? [renderUiTool(context.run, context.artifacts
+            // A rendered card is a Data artifact in the shared store, not a file.
+            ? async (spec) => {
+                const record = await context.artifacts!.create({
+                  type: 'data',
+                  title: spec.title,
+                  files: [{ path: 'card.json', text: `${JSON.stringify(spec, null, 2)}\n` }],
+                  author: { kind: 'agent', runId: context.runId, name: context.caller.agentName ?? null },
+                  origin: { sessionId: context.caller.sessionId ?? null, runId: context.runId, agentId: context.caller.agentId ?? null, projectId: context.caller.projectId ?? null }
+                })
+                return record
+              }
+            : undefined)]
+        : []),
+      ...(context.harnessTools && context.allowedTools.includes(RENDER_WIDGET)
+        ? [renderWidgetTool(context.run, context.artifacts
+          // A visual is a Web artifact in the shared store, so it can be opened, edited and exported.
+          ? (spec, document) => context.artifacts!.create({
+              type: 'web',
+              title: spec.title,
+              files: [{ path: 'index.html', text: document }],
+              author: { kind: 'agent', runId: context.runId, name: context.caller.agentName ?? null },
+              origin: { sessionId: context.caller.sessionId ?? null, runId: context.runId, agentId: context.caller.agentId ?? null, projectId: context.caller.projectId ?? null }
+            })
           : undefined)]
-      : []
+        : [])
+    ]
   },
   {
     descriptor: OFFICE_SUITE_PLUGIN,
@@ -317,7 +356,8 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   },
   { descriptor: HUB_PLUGIN, serverMethods: hubServerMethods },
   { descriptor: PLUGIN_AUTHORING, ...toolContribution(PLUGIN_PROPOSAL_TOOLS, 31) },
-  { descriptor: VISUAL_SPEC_PLUGIN, serverMethods: visualSpecServerMethods },
+  { descriptor: BUILTIN_SKILLS_PLUGIN },
+  { descriptor: VISUAL_SPEC_PLUGIN },
   { descriptor: TUI_INSPECTION_PLUGIN },
   {
     descriptor: SESSION_META_PLUGIN,
@@ -349,7 +389,7 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   { descriptor: SIDE_QUESTIONS_PLUGIN, serverMethods: sideQuestionServerMethods },
   {
     descriptor: WEB_PLUGIN,
-    createWorldPart: ({ options, setting }) => webPart({ secrets: options.secrets, request: options.request, keyless: () => setting(WEB_PLUGIN.id, KEYLESS_SEARCH) === 1 }),
+    createWorldPart: ({ options, setting, headlessEngine }) => webPart({ secrets: options.secrets, request: options.request, keyless: () => setting(WEB_PLUGIN.id, KEYLESS_SEARCH) === 1, headless: headlessEngine }),
     serverMethods: webServerMethods
   },
   {
@@ -390,6 +430,7 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   },
   { descriptor: DOCTOR_PLUGIN, serverMethods: doctorServerMethods },
   { descriptor: WORKTREES_PLUGIN, serverMethods: worktreeServerMethods },
+  { descriptor: CHANGES_PLUGIN, serverMethods: changesServerMethods },
   ...FIRST_PARTY_PLUGINS.map(descriptor => ({ descriptor }))
 ])
 

@@ -12,6 +12,7 @@ import { registrationHash } from './runtime'
 import { contributionId, describeFound, FOUND_KINDS, packageManifest, pluginIdOf } from './identity'
 import type { HookStatus } from './hooks'
 import { loads, switchable, trustedBy, type Loading, type Registered, type Trusted } from './plugins'
+import { ownershipOf } from './ownership'
 import type { Availability, Contribution, ContributionKind, Plugin, PluginDescriptor, PluginSource } from './types'
 
 export interface CatalogueInput {
@@ -64,6 +65,7 @@ function fromDescriptor(descriptor: PluginDescriptor, source: PluginSource, atta
     description: descriptor.description,
     version: null,
     source,
+    ownership: ownershipOf(source),
     path: null,
     runsCode: !!descriptor.code?.length,
     trust: 'none',
@@ -159,7 +161,7 @@ function foundContribution(plugin: string, item: Found, trusted: Trusted, input:
   return contribution(plugin, kind, name, { ...rest, description: description ?? '', path: item.path })
 }
 
-const empty = (id: string, title: string, description: string, source: PluginSource, path: string | null): Plugin => ({ id, title, description, version: null, source, path, runsCode: false, trust: 'none', code: null, install: null, extends: [], required: null, manage: 'files', settings: [], connectorTemplates: [], attachment: null, contributions: [] })
+const empty = (id: string, title: string, description: string, source: PluginSource, path: string | null): Plugin => ({ id, title, description, version: null, source, ownership: ownershipOf(source), path, runsCode: false, trust: 'none', code: null, install: null, extends: [], required: null, manage: 'files', settings: [], connectorTemplates: [], attachment: null, contributions: [] })
 
 export function catalogue(input: CatalogueInput): Plugin[] {
   const plugins = new Map<string, Plugin>()
@@ -190,7 +192,8 @@ export function catalogue(input: CatalogueInput): Plugin[] {
         // Only parts that exist can be extended; a made-up name is dropped.
         const extended = manifest.extends.filter((part) => input.descriptors.some((descriptor) => descriptor.id === part))
         plugin = { ...empty(id, manifest.name, manifest.description, item.project ? 'project' : 'package', item.packageRoot), version: manifest.version, install, extends: extended, connectorTemplates: manifest.connectorTemplates }
-      } else if (item.origin === 'home') plugin = empty(id, 'Home folder skills', 'Skills in the .agents folder of your home folder. Pi reads them for every account.', 'home', dirname(dirname(item.path)))
+      } else if (item.origin === 'yours') plugin = { ...empty(id, 'Your skills', 'Skills you wrote, imported or accepted. Each loads on demand and can be switched off for an agent or project.', 'yours', dirname(dirname(item.path))), manage: 'registry' }
+      else if (item.origin === 'home') plugin = empty(id, 'Home folder skills', 'Skills in the .agents folder of your home folder. Pi reads them for every account.', 'home', dirname(dirname(item.path)))
       else if (item.origin === 'project') plugin = empty(id, 'Project folder', 'Found in the working folder: its .pi and .agents folders, and the instruction files Pi reads on the way up from it.', 'project', input.cwd)
       else plugin = empty(id, 'Shared Pi folder', 'Extensions, skills, prompts and instruction files in the folder every account shares.', 'shared', input.sharedDir)
       plugin.attachment = describe(input.attachments, id, true)

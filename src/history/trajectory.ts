@@ -155,6 +155,10 @@ function publicEvent(event: RunEvent): Record<string, unknown> {
     const truncated: string[] = []
     const omitted: string[] = []
     let payload = scrubSensitive(event.payload)
+    if ((event.type === 'reasoning.delta' || event.type === 'reasoning.completed') && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      delete (payload as Record<string, unknown>).text
+      omitted.push('payload.text')
+    }
     if (event.type === 'account.status' && payload && typeof payload === 'object' && !Array.isArray(payload)) {
       const account = payload as Record<string, unknown>
       if (Object.hasOwn(account, 'accountId')) {

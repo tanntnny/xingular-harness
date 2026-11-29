@@ -1,7 +1,7 @@
 # Failure taxonomy
 
-Use the same words in the report and proposals. **Intended** means the Harness did what its spec
-says; the fix is advice to the person, or a proposal to change the rule, not a bug fix.
+Use the same words in the report and proposals. **Intended** means the Harness did what its code and tests
+say; the fix is advice to the person, or a proposal to change the rule, not a bug fix.
 
 | Class | Code | Signals in a case | Intended? | Usual fix and owner |
 |---|---|---|---|---|
@@ -12,14 +12,14 @@ says; the fix is advice to the person, or a proposal to change the rule, not a b
 | context | `context_stale` | A compaction, a cut section, a truncated tool result, a removed reference or a resumed conversation lost the state the agent needed. | partly | Harness `prompt/compile.ts`, `sessions/compactionCheckpoint.ts`, the host's context update, or the variant's budget. |
 | context | `context_too_large` | Peak context near the window, repeated compactions, a provider "too long" error, or the case note says the agent lost the thread. | partly | Variant prompt size, tool output trimming, or the task split. Harness if compaction itself failed. |
 | tool | `tool_missing` | The model needed a tool or access that is absent from `capabilities.json`; it said it could not do the work. | no | Harness capability (tool, server method, terminal surface), then the App screen. |
-| tool | `tool_refused` | A `tool.refused` event or a refusal text the spec does not justify for these arguments. | no | Harness gate, workspace boundary, plan mode or the owning tool. If the rule matches the call, it is intended. |
+| tool | `tool_refused` | A `tool.refused` event or a refusal text the code does not justify for these arguments. | no | Harness gate, workspace boundary, plan mode or the owning tool. If the rule matches the call, it is intended. |
 | tool | `tool_misuse` | The tool existed and was called with the wrong arguments, root, path, cwd, project or account. | no | Harness tool description/schema, the host's directory or project resolution, or model behaviour. |
 | guardrail | `plan_mode` | "Plan mode is research-only…", "Plan mode Bash is read-only…" | yes | Leave plan mode or approve the plan. If a research tool was wrongly refused: Harness `sessions/planMode.ts`. |
 | guardrail | `workspace` | "…outside the active project workspace…" | yes | Open the right project or approve the boundary escape. Wrong root detection: Harness `sessions/workspaceBoundary.ts`. |
 | guardrail | `scope` | "Outside the approved work scope." | yes | Host tool policy; Harness only if the gate misreads the scope. |
 | guardrail | `policy` | "Tool unavailable in the app settings." | yes | Turn the tool on in the host settings; App policy if the setting is wrong. |
 | guardrail | `approval_denied` | A denied approval, a standing approval that did not cover the call. | yes | Re-run and approve; the person's policy if repeated. |
-| guardrail | `unattended` | "Refused in a refinement/reflection run…" | yes | By design (INV-REF-4). |
+| guardrail | `unattended` | "Refused in a refinement/reflection run…" | yes | By design (refinement never acts in the world). |
 | guardrail | `work_slice` | "…reached its work-slice limit…" | yes | Continue the session; the slice settings are the person's. |
 | lifecycle | `slice_budget` | An interrupted `slice_complete` and a budget checkpoint. | yes | Continue; the next slice reads the checkpoint. |
 | lifecycle | `compaction_thrash` | Three compactions in one reply, or aborted compactions. | partly | Split the work; Harness if compaction failed. |
@@ -39,7 +39,7 @@ says; the fix is advice to the person, or a proposal to change the rule, not a b
 - **Capability gap vs model behaviour.** Was the needed tool in `capabilities.json` for that run? If
   it was and the model did not use it, that is model behaviour. If it was not, that is a capability
   gap or a switched-off plugin/connector.
-- **Guardrail vs defect.** A refusal is intended when the rule in the spec matches the situation. It
+- **Guardrail vs defect.** A refusal is intended when the rule in the code matches the situation. It
   is a defect when the rule, applied to these arguments, should have allowed it. Quote the arguments.
 - **Instruction absent vs model behaviour.** The section table and bodies show what the agent was
   told. If the rule was there and clear, do not route it to the prompt. If it was cut, short, or

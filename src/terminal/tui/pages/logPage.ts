@@ -2,7 +2,7 @@ import type { Theme } from '@earendil-works/pi-coding-agent'
 import { matchesKey, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui'
 
 import { redactLogText } from '../../../core/bus'
-import type { RunEvent } from '../../../sessions/contracts'
+import { lineChangesSchema, type RunEvent } from '../../../sessions/contracts'
 import type { TerminalTrajectorySnapshot } from '../../trajectory'
 import type { TabInfo } from '../chrome'
 import type { TerminalPage } from '../page'
@@ -51,7 +51,9 @@ function eventDetail(event: RunEvent): string[] {
     case 'tool.completed': {
       const name = stringOf(payload.name) ?? 'unknown'
       const duration = numberOf(payload.durationMs)
-      const result = [`tool ${name} ${payload.ok === false ? 'failed' : 'completed'}${duration === undefined ? '' : ` · ${duration} ms`}`]
+      const counts = payload.ok !== false && (name === 'edit' || name === 'write') ? lineChangesSchema.safeParse(payload.lineChanges) : undefined
+      const diff = counts?.success && (counts.data.additions || counts.data.deletions) ? ` · +${counts.data.additions} −${counts.data.deletions}` : ''
+      const result = [`tool ${name} ${payload.ok === false ? 'failed' : 'completed'}${duration === undefined ? '' : ` · ${duration} ms`}${diff}`]
       const output = stringOf(payload.output)
       const webFailure = (name === 'web_fetch' || name === 'web_search') && output ? webError(output) : undefined
       if (webFailure) result.push(`  ${webFailure}`)

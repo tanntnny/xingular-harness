@@ -25,7 +25,7 @@ function setup(overrides: Partial<BrowserPageOptions> = {}) {
 }
 function addRea(snapshot: BrowserSnapshot, enabled: boolean) {
   const attachment = { global: enabled, on: { agentIds: [], projectIds: [] }, off: { agentIds: [], projectIds: [] } }
-  snapshot.plugins.push({ id: 'rea', title: 'REA', description: 'Reverse engineering', source: 'builtin', version: '6.8.0', path: null, runsCode: false,
+  snapshot.plugins.push({ id: 'rea', title: 'REA', description: 'Reverse engineering', source: 'builtin', ownership: 'builtin', version: '6.8.0', path: null, runsCode: false,
     trust: 'none', code: null, install: null, extends: [], required: null, manage: 'connections', connectorTemplates: [], attachment,
     settings: [{ key: 'callTimeoutSeconds', label: 'Tool call timeout', description: 'Deadline in seconds', default: 450, min: 1, max: 1800, value: 450 }],
     contributions: [{ id: 'rea/connection/REA', kind: 'connection', name: 'REA', description: 'Reverse engineering tools', path: null,
@@ -154,7 +154,7 @@ describe('unified Harness browser', () => {
 
   it('shows plugin MCP recipes in the MCP list and saves them only as reviewed disabled setup', async () => {
     const { page, snapshot, call, ui } = setup({ section: 'connections' })
-    snapshot.plugins.push({ id: 'package:docs', title: 'Docs plugin', description: 'Remote docs tools.', source: 'package', version: '1.0.0', path: null, runsCode: false,
+    snapshot.plugins.push({ id: 'package:docs', title: 'Docs plugin', description: 'Remote docs tools.', source: 'package', ownership: 'third-party', version: '1.0.0', path: null, runsCode: false,
       trust: 'none', code: null, install: null, extends: [], required: null, manage: 'files', settings: [], connectorTemplates: [{ id: 'docs', name: 'Docs MCP', description: 'Documentation search.',
         url: 'https://mcp.example.com/mcp', auth: 'none', oauthClient: null, oauthScopes: [], docsUrl: null, fields: [], setup: [], notice: 'Review before saving. No connection or approval is created automatically.' }],
       attachment: null, contributions: [] })
@@ -379,7 +379,7 @@ describe('unified Harness browser', () => {
 
   it('does not detach a plugin when Back is selected in its management menu', async () => {
     const { page, snapshot, ui, call } = setup({ section: 'plugins' })
-    snapshot.plugins.push({ id: 'example', title: 'Example plugin', description: '', source: 'package', version: '1.0.0', path: '/example', runsCode: false,
+    snapshot.plugins.push({ id: 'example', title: 'Example plugin', description: '', source: 'package', ownership: 'third-party', version: '1.0.0', path: '/example', runsCode: false,
       trust: 'none', code: null, install: null, extends: [], required: null, manage: 'files', settings: [], connectorTemplates: [], contributions: [],
       attachment: { global: true, on: { agentIds: [], projectIds: [] }, off: { agentIds: [], projectIds: [] } } })
     snapshot.items.push({ id: 'plugin:example', section: 'plugins', name: 'Example plugin', description: '', owner: 'Example plugin', origin: 'package', status: 'Saved configuration', pluginId: 'example' })

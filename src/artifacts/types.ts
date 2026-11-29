@@ -68,10 +68,19 @@ export function htmlText(html: string): string {
   try {
     const { document } = parseHTML(/<html[\s>]/i.test(html) ? html : `<!doctype html><html><body>${html}</body></html>`)
     for (const node of document.querySelectorAll('script, style, noscript, template')) node.remove()
+    // What assistive technology skips is decoration or a visual copy (KaTeX draws each formula twice);
+    // a formula reads as its TeX source when the page kept it.
+    for (const node of document.querySelectorAll('[aria-hidden="true"]')) node.remove()
+    for (const math of document.querySelectorAll('math')) {
+      const tex = math.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim()
+      if (tex) math.replaceWith(document.createTextNode(`$${tex}$`))
+    }
     const blocks: string[] = []
     for (const node of document.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, td, th, blockquote, pre, figcaption, button, a, label, span, div')) {
-      // Only leaves, so a paragraph inside a section is not read twice.
+      // Only leaves, so a paragraph inside a section is not read twice, and no inline element of a
+      // block that is read already.
       if (node.querySelector('h1, h2, h3, h4, h5, h6, p, li, td, th, blockquote, pre, div')) continue
+      if (/^(SPAN|A|BUTTON|LABEL)$/.test(node.tagName) && node.parentElement?.closest('h1, h2, h3, h4, h5, h6, p, li, td, th, blockquote, pre, figcaption, button, a, label')) continue
       const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim()
       if (!text || blocks[blocks.length - 1] === text) continue
       blocks.push(/^H[1-6]$/.test(node.tagName) ? `${'#'.repeat(Number(node.tagName[1]))} ${text}` : text)
@@ -610,21 +619,47 @@ const DESIGN: ArtifactTypeSpec = {
 
 interface SceneFile {
   type?: string
-  elements: { id?: string; type?: string; text?: string; isDeleted?: boolean }[]
+  elements: { id?: string; type?: string; text?: string; points?: unknown; isDeleted?: boolean }[]
 }
 
+export const WHITEBOARD_SCENE = 'scene.excalidraw'
+
 function sceneOf(content: ArtifactContent): SceneFile {
-  const scene = json<SceneFile>(content, 'scene.excalidraw', 'A whiteboard')
-  if (!scene || !Array.isArray(scene.elements)) throw invalid('scene.excalidraw needs an elements array.')
+  const scene = json<SceneFile>(content, WHITEBOARD_SCENE, 'A whiteboard')
+  if (!scene || !Array.isArray(scene.elements)) throw invalid(`${WHITEBOARD_SCENE} needs an elements array.`)
   return scene
+}
+
+/** Arrow characters, or ASCII arrows, written alone as a text element's whole content. */
+const ARROW_TEXT = /^\s*(?:[←→↑↓↔↕⇐⇒⇑⇓⇔⟵⟶⟸⟹➔➜➝➞➡⬅⬆⬇↗↘↙↖↩↪]|<-+>?|-+>|=>)+\s*$/u
+
+/**
+ * A mistake an agent makes when it writes a scene, named so the model can fix it. The agent's writes
+ * alone are checked, so a person's own edits (even a label that is only an arrow character) still save.
+ * Null when the scene is sound or cannot be read; `validate` reports an unreadable scene.
+ */
+export function sceneMistake(text: string): string | null {
+  let scene: SceneFile
+  try { scene = JSON.parse(text) as SceneFile } catch { return null }
+  if (!scene || !Array.isArray(scene.elements)) return null
+  for (const element of scene.elements) {
+    if (element.isDeleted) continue
+    if (element.type === 'arrow' && !(Array.isArray(element.points) && element.points.length >= 2)) {
+      return `Arrow ${element.id ?? ''} has no points. Give it points: [[0, 0], [dx, dy]], relative to its x and y, and bind it to its shapes with startBinding and endBinding.`
+    }
+    if (element.type === 'text' && typeof element.text === 'string' && ARROW_TEXT.test(element.text)) {
+      return `Text "${element.text.trim()}" is only an arrow character. Draw an arrow element between the shapes instead, as the excalidraw-authoring skill describes.`
+    }
+  }
+  return null
 }
 
 const WHITEBOARD: ArtifactTypeSpec = {
   type: 'whiteboard',
   label: 'Whiteboard',
   purpose: 'a freeform whiteboard for diagrams, sketches and sticky notes',
-  main: 'scene.excalidraw',
-  format: 'scene.excalidraw: an Excalidraw scene, { "type": "excalidraw", "version": 2, "elements": [...], "appState": {}, "files": {} }. Elements are rectangle, ellipse, diamond, arrow, line, text and freedraw, each with id, x, y, width, height and the usual Excalidraw fields.',
+  main: WHITEBOARD_SCENE,
+  format: 'scene.excalidraw: an Excalidraw scene, { "type": "excalidraw", "version": 2, "elements": [...], "appState": {}, "files": {} }. Elements are rectangle, ellipse, diamond, arrow, line, text and freedraw, each with id, x, y, width, height and the usual Excalidraw fields. Draw connections as arrow elements with points and startBinding/endBinding, never as an arrow character in text. Load the excalidraw-authoring skill before drawing a diagram.',
   template: () => [{ path: 'scene.excalidraw', text: `${JSON.stringify({ type: 'excalidraw', version: 2, source: 'xingular', elements: [], appState: {}, files: {} }, null, 2)}\n` }],
   validate(content) {
     sceneOf(content)

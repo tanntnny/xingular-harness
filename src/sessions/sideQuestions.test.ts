@@ -94,6 +94,16 @@ describe('side question context', () => {
     expect(text).toContain('[redacted]')
   })
 
+  it('omits reasoning events from the parent activity', () => {
+    const text = buildSideQuestionText({ question: 'What happened?', parentEvents: [
+      event(0, 'reasoning.delta', { messageId: 'm', blockIndex: 0, text: 'PRIVATE_DELTA' }),
+      event(1, 'reasoning.completed', { messageId: 'm', blockIndex: 0, text: 'PRIVATE_COMPLETE' }),
+      event(2, 'message.completed', { messageId: 'm', role: 'assistant', text: 'Visible answer' })
+    ] })
+    expect(text).toContain('Visible answer')
+    expect(text).not.toContain('PRIVATE_')
+  })
+
   it('marks omitted older context when the bounded transcript keeps the newest material', () => {
     const text = buildSideQuestionText({
       question: 'Summarize the latest decision.',

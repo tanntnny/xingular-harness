@@ -27,6 +27,8 @@ export interface QuestionDockView {
   count: number
   options: QuestionDockOptionView[]
   sketchPreview?: { label: string; sketch: string }
+  /** The question's linked files; `o` opens the focused choice's own file in the reader. */
+  files: { path: string; kind: string }[]
   selected: readonly string[]
   text: string
   multiSelect: boolean
@@ -159,7 +161,9 @@ export class QuestionDockState {
       ...(question.uiSketch === true && options[this.optionIndex]?.sketch !== undefined
         ? { sketchPreview: { label: options[this.optionIndex]!.label, sketch: options[this.optionIndex]!.sketch! } }
         : {}),
-      selected: draft.selected,
+      files: [...(question.files ?? [])],
+      // The terminal reconciles this view into a Solid store, which writes changed array entries in place.
+      selected: [...draft.selected],
       text: draft.text,
       multiSelect: question.multiSelect === true,
       allowText: question.allowText !== false,

@@ -10,6 +10,8 @@ export const runEventTypeSchema = z.enum([
   'context.snapshot',
   'message.delta',
   'message.completed',
+  'reasoning.delta',
+  'reasoning.completed',
   'message.steered',
   'tool.started',
   'tool.completed',
@@ -37,7 +39,10 @@ export const runEventTypeSchema = z.enum([
   'heartbeat',
   'artifact.added',
   'artifact.updated',
+  'plan.draft.saved',
   'file.changed',
+  'next_steps.offered',
+  'planning.file.saved',
   'usage.updated',
   'account.status',
   'status.changed',
@@ -46,6 +51,8 @@ export const runEventTypeSchema = z.enum([
 ])
 export type RunEventType = z.infer<typeof runEventTypeSchema>
 
+export const MAX_REASONING_BLOCK_CHARS = 24_000
+const reasoningPayload = z.object({ messageId: z.string(), blockIndex: z.number().int().nonnegative(), text: z.string().max(MAX_REASONING_BLOCK_CHARS), truncated: z.boolean().optional() })
 const messageDeltaPayload = z.object({ messageId: z.string(), text: z.string() })
 const messageCompletedPayload = z.object({ messageId: z.string(), role: z.enum(['user', 'assistant']), text: z.string() })
 /** A message the person sent into the run while it was going; the model reads it from its next request on. */
@@ -69,6 +76,8 @@ export const toolAttachmentRefSchema = z.object({
 export const toolAttachmentRefsSchema = z.array(toolAttachmentRefSchema).max(16)
 export type ToolAttachmentRef = z.infer<typeof toolAttachmentRefSchema>
 
+export const lineChangesSchema = z.object({ additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() }).strict()
+
 const toolPayload = z.object({
   toolCallId: z.string(),
   name: z.string(),
@@ -83,6 +92,10 @@ const toolPayload = z.object({
   resultChars: z.number().optional(),
   /** Opaque attachment references. Content stays outside the run event stream. */
   attachments: toolAttachmentRefsSchema.optional()
+})
+const toolCompletedPayload = toolPayload.extend({
+  /** An exact text diff for a successful Edit or Write; unavailable counts are omitted. */
+  lineChanges: lineChangesSchema.optional()
 })
 const retryStartedPayload = z.object({ attempt: z.number(), maxAttempts: z.number(), delayMs: z.number(), error: z.string().max(1_000).optional() })
 const retryEndedPayload = z.object({ attempt: z.number(), success: z.boolean(), error: z.string().max(1_000).optional() })
@@ -167,10 +180,11 @@ export const questionSketchSchema = z.string()
       /[^ \n]/u.test(sketch)
   }, 'A sketch needs visible content and must use up to 24 LF-separated lines of at most 80 printable ASCII characters.')
 
-export function questionSketchError(uiSketch: unknown, options: readonly { sketch?: unknown }[]): string | undefined {
+export function questionSketchError(uiSketch: unknown, options: readonly { sketch?: unknown; sketchFile?: unknown }[]): string | undefined {
   if (uiSketch !== undefined && uiSketch !== true) return 'Set uiSketch to true to enable question sketches.'
   const sketches = options.map((option) => option.sketch)
-  if (uiSketch === true && sketches.some((sketch) => sketch === undefined)) return 'Sketch mode requires a sketch for every choice.'
+  // A choice shows its layout as an ASCII sketch, a linked Sketch draft, or both (specs/ask-user).
+  if (uiSketch === true && options.some((option) => option.sketch === undefined && option.sketchFile === undefined)) return 'Sketch mode requires a sketch or a sketchFile for every choice.'
   if (uiSketch !== true && sketches.some((sketch) => sketch !== undefined)) return 'Choice sketches require uiSketch: true.'
   if (sketches.some((sketch) => sketch !== undefined && !questionSketchSchema.safeParse(sketch).success)) {
     return 'Each choice sketch must use 1–24 lines of at most 80 printable ASCII characters and contain a visible character.'
@@ -182,8 +196,13 @@ export const questionOptionSchema = z.object({
   label: z.string().min(1),
   description: z.string().optional(),
   recommended: z.boolean().optional(),
-  sketch: questionSketchSchema.optional()
+  sketch: questionSketchSchema.optional(),
+  /** A Sketch draft for this choice: a path under the cwd. */
+  sketchFile: z.string().min(1).optional()
 })
+/** A file a question links: its path relative to the cwd and its planning kind. */
+export const questionFileSchema = z.object({ path: z.string().min(1), kind: z.enum(['plan', 'sketch', 'design', 'other']) })
+export type QuestionFile = z.infer<typeof questionFileSchema>
 export type QuestionOption = z.infer<typeof questionOptionSchema>
 
 export interface QuestionAnswerProblem {
@@ -248,6 +267,7 @@ const questionRequestedPayload = z.object({
   summary: z.string().min(1).max(100).optional(),
   uiSketch: z.literal(true).optional(),
   options: z.array(questionOptionSchema),
+  files: z.array(questionFileSchema).max(6).optional(),
   multiSelect: z.boolean(),
   allowText: z.boolean(),
   userOnly: z.boolean().optional(),
@@ -311,7 +331,8 @@ export const checkpointCheckSchema = z.object({
   detail: z.string().max(300).optional()
 }).strict()
 export const checkpointDecisionSchema = z.object({ what: z.string().min(1).max(200), why: z.string().max(300).default('') }).strict()
-export const checkpointReasonSchema = z.enum(['budget', 'stuck', 'compaction-thrash', 'requested'])
+/** `open_todos`: a reply that settled `completed` with todo items still open (PROP-0053). */
+export const checkpointReasonSchema = z.enum(['budget', 'stuck', 'compaction-thrash', 'requested', 'open_todos'])
 const checkpointPayload = z.object({
   summary: z.string().max(MAX_CHECKPOINT_SUMMARY),
   done: z.array(checkpointItemSchema).max(MAX_CHECKPOINT_DONE).default([]),
@@ -322,7 +343,9 @@ const checkpointPayload = z.object({
   decisions: z.array(checkpointDecisionSchema).max(MAX_CHECKPOINT_DECISIONS).default([]),
   /** Which slice of the session wrote it, from 1. */
   slice: z.number().int().positive(),
-  reason: checkpointReasonSchema
+  reason: checkpointReasonSchema,
+  /** How many todo items were open when it was written; set on an `open_todos` checkpoint. */
+  open: z.number().int().nonnegative().optional()
 }).strict()
 export type Checkpoint = z.infer<typeof checkpointPayload>
 export type CheckpointItem = z.infer<typeof checkpointItemSchema>
@@ -342,6 +365,17 @@ const heartbeatPayload = z.object({
   /** How long the oldest of them has been running. */
   oldestToolMs: z.number().nonnegative().optional()
 }).strict()
+/** A Plan Mode draft was created or got a new revision; the record is kept with its conversation. */
+const planDraftSavedPayload = z.object({
+  draftId: z.string(),
+  conversationId: z.string(),
+  type: z.string(),
+  role: z.enum(['plan', 'support']),
+  title: z.string(),
+  revision: z.string(),
+  created: z.boolean(),
+  draft: z.unknown().optional()
+})
 const artifactPayload = z.object({
   artifactId: z.string(),
   name: z.string(),
@@ -349,12 +383,43 @@ const artifactPayload = z.object({
   preset: z.enum(['chat', 'workbench', 'office', 'code']).optional(),
   file: z.unknown().optional(),
   openui: z.unknown().optional(),
+  /** A `render_widget` visual: its title, one-line description and starting height. */
+  widget: z.unknown().optional(),
   /** Set for an artifact in the shared artifact store: its type, head revision and record. */
   type: z.string().optional(),
   revision: z.string().optional(),
   artifact: z.unknown().optional()
 })
 const fileChangedPayload = z.object({ path: z.string(), change: z.enum(['added', 'modified', 'deleted']) })
+/** A Next step the agent offers: a reply the person can send as their own message, or something to open. */
+export const MAX_NEXT_STEPS = 4
+export const MAX_NEXT_STEP_LABEL = 40
+export const MAX_NEXT_STEP_MESSAGE = 2_000
+export const nextStepSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('reply'),
+    label: z.string().min(1).max(MAX_NEXT_STEP_LABEL),
+    message: z.string().min(1).max(MAX_NEXT_STEP_MESSAGE),
+    mode: z.enum(['plan', 'normal']).optional(),
+    send: z.boolean().optional()
+  }),
+  z.object({
+    kind: z.literal('open'),
+    label: z.string().min(1).max(MAX_NEXT_STEP_LABEL),
+    target: z.union([
+      z.object({ file: z.string().min(1) }),
+      z.object({ changes: z.object({ scope: z.union([z.enum(['uncommitted', 'branch']), z.object({ turn: z.string().min(1) })]).optional(), paths: z.array(z.string().min(1)).max(50).optional() }) })
+    ])
+  })
+])
+export type NextStep = z.infer<typeof nextStepSchema>
+const nextStepsOfferedPayload = z.object({ runId: z.string(), steps: z.array(nextStepSchema).min(1).max(MAX_NEXT_STEPS) })
+/** A file written into the conversation's planning folder (`.xagent/plan/`). */
+export const planningFileKindSchema = z.enum(['plan', 'sketch', 'design', 'other'])
+export type PlanningFileKind = z.infer<typeof planningFileKindSchema>
+export const planningFileSchema = z.object({ path: z.string(), relativePath: z.string(), kind: planningFileKindSchema })
+export type PlanningFile = z.infer<typeof planningFileSchema>
+const planningFileSavedPayload = planningFileSchema.extend({ created: z.boolean() })
 /** Where a cost figure comes from: Pi reported it, or the tokens were priced at list rates. */
 export const costSourceSchema = z.enum(['harness', 'estimate', 'mixed'])
 export type CostSource = z.infer<typeof costSourceSchema>
@@ -491,9 +556,11 @@ export const runEventPayloadSchemas = {
   'context.snapshot': contextSnapshotPayload,
   'message.delta': messageDeltaPayload,
   'message.completed': messageCompletedPayload,
+  'reasoning.delta': reasoningPayload,
+  'reasoning.completed': reasoningPayload,
   'message.steered': messageSteeredPayload,
   'tool.started': toolPayload,
-  'tool.completed': toolPayload,
+  'tool.completed': toolCompletedPayload,
   'tool.refused': toolRefusedPayload,
   'retry.started': retryStartedPayload,
   'retry.ended': retryEndedPayload,
@@ -517,7 +584,10 @@ export const runEventPayloadSchemas = {
   heartbeat: heartbeatPayload,
   'artifact.added': artifactPayload,
   'artifact.updated': artifactPayload,
+  'plan.draft.saved': planDraftSavedPayload,
   'file.changed': fileChangedPayload,
+  'next_steps.offered': nextStepsOfferedPayload,
+  'planning.file.saved': planningFileSavedPayload,
   'usage.updated': usagePayloadSchema,
   'account.status': accountStatusPayload,
   'status.changed': statusPayload,
@@ -620,6 +690,9 @@ export interface RunRecord {
   /** The variant the run used: its scope and version fingerprint. */
   variantScope?: string | null
   variantVersion?: string | null
+  /** The Foundation the variant built on, for a space's agent: its release and its defaults' digest. */
+  foundationRelease?: string | null
+  foundationDefaults?: string | null
   /** The agent profile a subagent started from (PROP-0029); null for a copy of its parent. */
   profile?: string | null
   /** The short name a parent gave a subagent, shown in the roster (PROP-0030). */
@@ -632,13 +705,51 @@ export interface RunRecord {
   loadedSkills?: string[]
   /** Plugin identities observed activating; absent when not fully observable. */
   activatedPlugins?: string[]
+  /** Todo items a reply left open when it settled `completed` (PROP-0053); absent when none were. */
+  openTodos?: number
   /**
    * The git working tree as this person's turn found it, before the agent changed anything: a
    * commit made without touching the tree or the index. Refinement replays the request from it.
    * Absent outside git, for runs nobody typed, and when the snapshot took too long.
    */
   workspaceSnapshot?: { kind: 'git-snapshot'; repo: string; commit: string; omitted?: number } | null
+  /** The same working tree as the turn ended, so the turn's own changes can be shown later. */
+  workspaceSnapshotEnd?: { kind: 'git-snapshot'; repo: string; commit: string; omitted?: number } | null
+  /** What the turn changed in git; absent when nothing changed or the folder is not in git. */
+  changeSummary?: { files: number; additions: number; deletions: number } | null
+  /** Review comments the person sent with this turn's message. */
+  reviewComments?: ReviewComment[]
+  /** The Next steps the reply offered: the last `next_steps` call of the run. */
+  nextSteps?: NextStep[]
+  /** Files the run wrote into the planning folder, in the order first written. */
+  planFiles?: PlanningFile[]
+  /** How a plan turn ended: with a Plan draft (`planFile`), or with no plan. */
+  planOutcome?: 'plan_ready' | 'no_plan'
+  /** The Plan draft of a ready plan turn: the last `plan.md` it wrote. */
+  planFile?: PlanningFile
 }
+
+export interface ReviewComment {
+  path: string
+  scope: 'uncommitted' | 'branch' | { turn: string }
+  side: 'old' | 'new'
+  line: number
+  endLine?: number
+  quote: string
+  text: string
+}
+
+export const MAX_REVIEW_COMMENTS = 50
+export const MAX_REVIEW_COMMENT_CHARS = 2_000
+export const reviewCommentSchema = z.object({
+  path: z.string().min(1).max(1_000),
+  scope: z.union([z.enum(['uncommitted', 'branch']), z.object({ turn: z.string().min(1) })]),
+  side: z.enum(['old', 'new']),
+  line: z.number().int().positive(),
+  endLine: z.number().int().positive().optional(),
+  quote: z.string().max(20_000),
+  text: z.string().min(1).max(MAX_REVIEW_COMMENT_CHARS)
+})
 
 const text = z.string().nullish().transform((value) => value ?? null)
 
@@ -673,13 +784,23 @@ export const runRecordSchema = z.object({
   trigger: text,
   variantScope: text.optional(),
   variantVersion: text.optional(),
+  foundationRelease: text.optional(),
+  foundationDefaults: text.optional(),
   profile: text.optional(),
   title: text.optional(),
   model: text.optional(),
   effort: text.optional(),
   loadedSkills: z.array(z.string()).optional(),
   activatedPlugins: z.array(z.string()).optional(),
-  workspaceSnapshot: z.object({ kind: z.literal('git-snapshot'), repo: z.string(), commit: z.string(), omitted: z.number().int().nonnegative().optional() }).nullish()
+  openTodos: z.number().int().positive().optional(),
+  workspaceSnapshot: z.object({ kind: z.literal('git-snapshot'), repo: z.string(), commit: z.string(), omitted: z.number().int().nonnegative().optional() }).nullish(),
+  workspaceSnapshotEnd: z.object({ kind: z.literal('git-snapshot'), repo: z.string(), commit: z.string(), omitted: z.number().int().nonnegative().optional() }).nullish(),
+  changeSummary: z.object({ files: z.number().int().nonnegative(), additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() }).nullish(),
+  reviewComments: z.array(reviewCommentSchema).max(MAX_REVIEW_COMMENTS).optional(),
+  nextSteps: z.array(nextStepSchema).max(MAX_NEXT_STEPS).optional(),
+  planFiles: z.array(planningFileSchema).optional(),
+  planOutcome: z.enum(['plan_ready', 'no_plan']).optional(),
+  planFile: planningFileSchema.optional()
 }) satisfies z.ZodType<RunRecord, unknown>
 
 /** Records written before PROP-0009 name the variant `harnessScope` and `harnessVersion`. */

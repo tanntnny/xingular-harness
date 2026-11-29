@@ -282,9 +282,13 @@ export function removeProfile(root: string, cwd: string | null | undefined, inpu
 /** Where the profile list sits among the prompt sections: the slot a variant's subagents used. */
 export const PROFILE_SECTION_ORDER = 64
 
+export function profileAllowed(profile: AgentProfile, allow: readonly string[] | null | undefined): boolean {
+  return profile.source === 'variant' || !allow || allow.includes(profile.name)
+}
+
 /** The prompt section that lists the profiles a run can start subagents from. */
-export function profileSection(root: string, cwd: string | null | undefined, variantDir?: string | null, planResearchOnly = false, researchContext?: PlanResearchContext, packageProfiles: readonly string[] = []): { id: string; title: string; body: string; budget: number; order: number; dynamic: true } {
-  const { profiles } = listProfiles(root, cwd, variantDir, packageProfiles)
+export function profileSection(root: string, cwd: string | null | undefined, variantDir?: string | null, planResearchOnly = false, researchContext?: PlanResearchContext, packageProfiles: readonly string[] = [], allow: readonly string[] | null = null): { id: string; title: string; body: string; budget: number; order: number; dynamic: true } {
+  const profiles = listProfiles(root, cwd, variantDir, packageProfiles).profiles.filter(profile => profileAllowed(profile, allow))
   const listed = planResearchOnly
     ? profiles.filter(profile => researchContext
       ? planResearchEligibility(profile, researchContext).eligible

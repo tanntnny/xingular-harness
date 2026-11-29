@@ -30,6 +30,8 @@ export interface SessionStatusEntry {
   live: boolean
   /** A new run can pick the latest one up with `continueFrom`. */
   resumable: boolean
+  /** Todo items the latest reply left open when it settled `completed` (PROP-0053). */
+  openTodos?: number
   updatedAt: string | null
 }
 
@@ -85,6 +87,7 @@ export function sessionStatuses(input: SessionStatusInput): SessionStatusEntry[]
       activeRunId,
       live: live !== null,
       resumable,
+      ...(status === 'idle' && record?.openTodos ? { openTodos: record.openTodos } : {}),
       updatedAt: record?.endedAt ?? record?.startedAt ?? null
     }
   })

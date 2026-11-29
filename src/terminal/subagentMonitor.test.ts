@@ -63,7 +63,11 @@ describe('SubagentMonitor', () => {
       request: { index: 2, reasoningSummary: 'PRIVATE_REASONING_SUMMARY' }
     }))
 
+    monitor.observe('parent', child, event('reasoning.delta', 2, { messageId: 'm', blockIndex: 0, text: 'PRIVATE_REASONING' }))
+    monitor.observe('parent', child, event('reasoning.completed', 3, { messageId: 'm', blockIndex: 0, text: 'PRIVATE_REASONING' }))
+
     const row = monitor.snapshot('parent')[0]!
+    expect(JSON.stringify(row)).not.toContain('PRIVATE_REASONING')
     expect(row).toMatchObject({ accountLabel: 'Main', model: 'openai/gpt-5', effort: 'low' })
     expect(row.usage).toEqual({
       provider: 'openai', model: 'gpt-5', inputTokens: 1_200, outputTokens: 300,

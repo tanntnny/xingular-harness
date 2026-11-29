@@ -2,7 +2,8 @@
 // session does to the harness, asks before each tool call, takes instructions the harness
 // queues for it, and gives the session the harness's own tools. It runs in the `pi` process,
 // so everything it knows about the harness comes through the session socket.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve as resolvePath } from 'node:path'
 
 import { createBashTool, createEditTool, createEditToolDefinition, createPowerShellTool, createWriteTool, createWriteToolDefinition, type AgentSession, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
@@ -15,7 +16,9 @@ import { SPAWN_SUBAGENT, SUBAGENT_OWNER, SUBAGENT_RECEIPT, SUBAGENT_RESULTS, sub
 import { PLAN_RESEARCH_TOOLS } from '../agents/planResearch'
 import { askUserTool } from '../tools/askUser'
 import { TODO_WRITE, todoTool } from '../tools/todo'
-import { goalStopOutcome, handoffFields, stopCheckpointReason, stopSummary } from '../sessions/goalStop'
+import { nextStepsTool } from '../tools/nextSteps'
+import { PlanReads, excludePlanningFolder, forbiddenPlanningRoots, planWriteRefusal, planningFileOf } from '../sessions/planningFolder'
+import { goalStopOutcome, handoffFields, openItems, openTodosNotice, openTodosSummary, stopCheckpointReason, stopSummary } from '../sessions/goalStop'
 import { launchSwitchOff, sessionCheckModel } from '../sessions/completionCheck'
 import { GOAL_STATE_ENTRY, GOAL_TOOLS, goalTools, type GoalController, type GoalState } from '../sessions/goal'
 import { GOAL_EXTENSION, goalLoop, goalNotice } from '../sessions/goalLoop'
@@ -24,8 +27,9 @@ import { DEFAULT_COMMAND_TIMEOUT_SECONDS, withCommandBudget } from '../core/comm
 import { SESSION_NAME, deriveSessionName, sessionNameTool } from '../tools/sessionName'
 import { CAPABILITY_DISCOVERY, describeCapabilities } from '../tools/getCapabilities'
 import type { QuestionAnswer } from '../sessions/registry'
-import { PLAN_INSTRUCTIONS, PLAN_REPAIR_CUSTOM_TYPE, PLAN_REPAIR_INSTRUCTIONS, parsePlanOutcome, planRefusal } from '../sessions/planMode'
+import { PLAN_INSTRUCTIONS, PLAN_WRITE_TOOLS, planRefusal } from '../sessions/planMode'
 import { compactionCheckpoint } from '../sessions/compactionCheckpoint'
+import { todoReminder } from '../sessions/todoReminder'
 import { requiredSkillsText, sessionStateText, type RequiredSkillText } from '../prompt/compile'
 import type { SessionState } from '../sessions/sessionState'
 import type { TodoItem } from '../sessions/contracts'
@@ -36,6 +40,7 @@ import { inspectWorkspaceWrite } from '../sessions/workspaceBoundary'
 import { createWorkspaceShellTool } from '../core/workspaceBashTool'
 import { createWorkspaceBashOperations, runWithWorkspaceWriteScope } from '../core/workspaceSandbox'
 import { createWorkspaceFileTools, type WorkspaceWriteAuthorization } from '../core/workspaceWriteOperations'
+import { toolLineChanges } from '../core/toolLineChanges'
 import { BUDGET_GUARD, OUTPUT_TRIM, budgetGuard, outputTrim } from '../plugins/firstParty'
 
 /** How long reply text gathers before it is sent on to a paired phone. */
@@ -97,8 +102,6 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
   let messageAborted = false
   let turnActive = false
   let lastContextTokens: number | undefined
-  let planRepairAttempted = false
-  let lastPlanText = ''
   const emptyUsage = () => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 0, costUsd: 0 })
   let usage = emptyUsage()
   let reasoningTokens: number | undefined
@@ -107,7 +110,9 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
   let pendingRefusals: Promise<unknown>[] = []
   const toolStartedAt = new Map<string, number>()
   const toolsInFlight = new Map<string, { name: string; at: number }>()
-  const fileTools = new Map<string, string>()
+  const fileTools = new Map<string, { path: string; existed: boolean }>()
+  const planReads = new PlanReads()
+  let planExcluded = false
   const writeAuthorizations = new Map<string, WorkspaceWriteAuthorization>()
   let workspaceRoot: string | null = null
   let sessionState: string | null = null
@@ -207,6 +212,7 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
     }
   })
   compactionCheckpoint({ planInstructions: () => planRun?.active ? PLAN_INSTRUCTIONS : null })(pi)
+  todoReminder()(pi)
 
   // A terminal reply is bounded like any other (PROP-0041): a checkpoint at each boundary, and the
   // reply continues in place up to the policy's slice cap (ADR-0070) before the person decides.
@@ -322,13 +328,19 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
     failureCode = undefined
     messageAborted = false
     lastContextTokens = undefined
-    planRepairAttempted = false
-    lastPlanText = ''
     usage = emptyUsage()
     reasoningTokens = undefined
     costReported = false
     // A run a plugin starts with a custom message has no user prompt to record; it still begins a turn.
-    const begun = await terminalCall<{ runId: string; workspaceRoot: string }>('begin', { text: event.messageType === 'user' ? event.prompt : '', model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null, effort: pi.getThinkingLevel?.() ?? null })
+    const begun = await terminalCall<{ runId: string; workspaceRoot: string }>('begin', {
+      text: event.messageType === 'user' ? event.prompt : '', model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
+      effort: pi.getThinkingLevel?.() ?? null,
+      ...(event.messageType === 'user' && planRun?.active ? { plan: true, historyId: ctx.sessionManager.getSessionId() } : {})
+    }).catch((error: unknown) => {
+      // Pi reports extension errors but otherwise continues before_agent_start.
+      ctx.abort()
+      throw error
+    })
     turnActive = true
     workspaceRoot = typeof begun.workspaceRoot === 'string' ? begun.workspaceRoot : null
     if (!workspaceRoot) throw new Error('The active project workspace could not be resolved; the turn was not started.')
@@ -365,7 +377,7 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
       if (planRun.subagentProfiles) event.systemPromptOptions.sections.subagents = planRun.active ? planRun.subagentProfiles.plan : planRun.subagentProfiles.normal
     }
     const bang = event.messageType === 'user' ? /^\s*!\s*([\s\S]+)$/u.exec(event.prompt) : null
-    if (!bang) return
+    if (!bang) return undefined
     const initial = parseInitialBashCommand(bang[1]!)
     const command = initial.command
     const args = { command, ...(initial.workspaceWriteScope === 'outside' ? { workspaceWriteScope: 'outside' } : {}) }
@@ -495,14 +507,6 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
   }
   pi.on('turn_end', (event, ctx) => deliverChildren(event, ctx, false))
   pi.on('agent_before_settle', (event, ctx) => deliverChildren(event, ctx, true))
-  pi.on('agent_before_settle', (event, ctx) => {
-    if (!planRun?.active || planRepairAttempted || event.outcome !== 'completed' || event.continue || ctx.signal?.aborted || failure || sliceState.endedBy || parsePlanOutcome(lastPlanText).kind !== 'invalid') return
-    planRepairAttempted = true
-    return {
-      entries: [...event.entries, { type: 'custom_message', customType: PLAN_REPAIR_CUSTOM_TYPE, content: PLAN_REPAIR_INSTRUCTIONS, display: false, details: { reason: 'invalid_plan_outcome' } }],
-      continue: true
-    }
-  })
   // The stop gate is gone (ADR-0075): a reply the model ends settles as it ends, and the todo list
   // is progress, not a gate. A /goal (ADR-0072) is the only layer that continues a reply: while one
   // is active, a reply that would end continues in place; its claim check is the only completion
@@ -603,7 +607,6 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
     }
     if (event.message.stopReason === 'aborted') messageAborted = true
     const text = event.message.content.filter((part) => part.type === 'text').map((part) => part.text).join('\n')
-    lastPlanText = text
     if (text) await terminalCall('message', messageId ? { id: messageId, text } : { text })
     if (event.message.usage) {
       const reported = event.message.usage
@@ -682,7 +685,12 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
       } catch (error) {
         return refuse('controller_unavailable', `Plan-mode research eligibility could not be verified: ${error instanceof Error ? error.message : 'controller unavailable'}`)
       }
+    } else if (planRun?.active && PLAN_WRITE_TOOLS.has(event.toolName)) {
+      // Plan mode writes only inside the planning folder (specs/planning, plan-01).
+      const reason = planWriteRefusal({ cwd: ctx.cwd, forbidden: forbiddenPlanningRoots() }, event.toolName, event.input, planReads)
+      if (reason) return refuse('plan_mode', reason)
     } else if (planRun?.active) {
+      if (event.toolName === 'read' && typeof event.input.path === 'string') planReads.note(resolvePath(ctx.cwd, event.input.path))
       const reason = planRefusal(event.toolName, new Set(PLAN_RESEARCH_TOOLS), event.input)
       if (reason) return refuse('plan_mode', reason)
     }
@@ -722,7 +730,7 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
     }
   })
   pi.on('tool_execution_start', async (event) => {
-    if (['edit', 'write'].includes(event.toolName) && typeof event.args.path === 'string') fileTools.set(event.toolCallId, event.args.path)
+    if (['edit', 'write'].includes(event.toolName) && typeof event.args.path === 'string') fileTools.set(event.toolCallId, { path: event.args.path, existed: existsSync(resolvePath(process.cwd(), event.args.path)) })
     toolStartedAt.set(event.toolCallId, Date.now())
     toolsInFlight.set(event.toolCallId, { name: event.toolName, at: Date.now() })
     await terminalCall('tool', { phase: 'start', id: event.toolCallId, name: event.toolName, summary: JSON.stringify(event.args).slice(0, 200) })
@@ -732,10 +740,20 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
     toolStartedAt.delete(event.toolCallId)
     toolsInFlight.delete(event.toolCallId)
     const resultChars = resultSize(event.result)
-    await terminalCall('tool', { phase: 'end', id: event.toolCallId, name: event.toolName, ok: !event.isError, ...(started === undefined ? {} : { durationMs: Date.now() - started }), ...(resultChars === null ? {} : { resultChars }) })
+    const lineChanges = toolLineChanges(event.toolName, event.isError, event.result)
+    await terminalCall('tool', { phase: 'end', id: event.toolCallId, name: event.toolName, ok: !event.isError, ...(started === undefined ? {} : { durationMs: Date.now() - started }), ...(resultChars === null ? {} : { resultChars }), ...(lineChanges ? { lineChanges } : {}) })
     const path = fileTools.get(event.toolCallId)
     fileTools.delete(event.toolCallId)
-    if (!event.isError && path) await terminalCall('file', { path, change: 'modified' })
+    if (!event.isError && path) await terminalCall('file', { path: path.path, change: path.existed ? 'modified' : 'added' })
+    if (!event.isError && path && planRun?.active) {
+      const planning = { cwd: process.cwd(), forbidden: forbiddenPlanningRoots() }
+      const file = planningFileOf(planning, path.path)
+      if (file) {
+        planReads.note(resolvePath(process.cwd(), path.path))
+        if (!planExcluded) { planExcluded = true; await excludePlanningFolder(process.cwd()).catch(() => false) }
+        await terminalCall('planning_file', { ...file, created: !path.existed })
+      }
+    }
   })
   pi.on('agent_settled', async (event, ctx) => {
     await Promise.all(pendingRefusals)
@@ -757,6 +775,11 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
     } else if (sliceState.endedBy && !failure && !aborted) {
       // The guard ended the reply and promised the model the harness would keep its state.
       await terminalCall('checkpoint', { summary: `The reply stopped after ${sliceState.steps} steps at its work-slice boundary.`, ...handoffFields(lastTodo, goal?.get() ?? null), files: [], checks: [], decisions: [], slice: sliceState.slice, reason: sliceState.endedBy }).catch(() => undefined)
+    } else if (!failure && !aborted && !planRun?.active && openItems(lastTodo).length) {
+      // It still settles `completed` (ADR-0075); the record and the person learn what is left (PROP-0053).
+      const open = openItems(lastTodo)
+      await terminalCall('checkpoint', { summary: openTodosSummary(open), ...handoffFields(lastTodo, goal?.get() ?? null), files: [], checks: [], decisions: [], slice: sliceState.slice, reason: 'open_todos', open: open.length }).catch(() => undefined)
+      if (ctx.hasUI) ctx.ui.notify(openTodosNotice(open), 'info')
     }
     const reason = sliceState.endedBy ? 'slice_complete' : stop?.code
     const code = sliceState.endedBy === 'compaction-thrash' ? 'compaction_thrash' : sliceState.endedBy === 'budget' ? 'slice_budget' : stop?.code
@@ -808,7 +831,17 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
       return { content: [{ type: 'text', text: typeof result === 'string' ? result : result.text }], details: undefined }
     }
   })
-  const ask = askUserTool({ requestAnswers: questions => terminalCall<QuestionAnswer[]>('questions', { questions }, 1_230_000) })
+  // Next steps are recorded on the harness run; the socket carries the offer and the controller names the run.
+  const next = nextStepsTool({ runId: '', cwd: process.cwd(), emit: (_type, payload) => terminalCall('next_steps', { steps: payload.steps }) })
+  pi.registerTool({
+    name: next.name, label: next.label, description: next.description,
+    parameters: Type.Unsafe(next.parameters(Type) as Record<string, unknown>),
+    async execute(_id, input) {
+      const result = await next.execute(input as Record<string, unknown>)
+      return { content: [{ type: 'text', text: typeof result === 'string' ? result : result.text }], details: undefined }
+    }
+  })
+  const ask = askUserTool({ requestAnswers: questions => terminalCall<QuestionAnswer[]>('questions', { questions }, 1_230_000) }, { cwd: process.cwd() })
   pi.registerTool({
     name: ask.name, label: ask.label, description: ask.description,
     parameters: Type.Unsafe(ask.parameters(Type) as Record<string, unknown>),

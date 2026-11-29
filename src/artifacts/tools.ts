@@ -8,10 +8,10 @@ import { TextDecoder } from 'node:util'
 import type { CallerContext } from '../core/caller'
 import type { ActiveRun } from '../sessions/registry'
 import type { ToolSpec } from '../tools/types'
-import { ARTIFACT_READ_PAGE, ARTIFACT_TEXT_MAX, ARTIFACT_TYPE_NAMES, type ArtifactAuthor, type ArtifactFileInput, type ArtifactRecord } from './contracts'
+import { ARTIFACT_READ_PAGE, ARTIFACT_TEXT_MAX, ARTIFACT_TYPE_NAMES, type ArtifactAuthor, type ArtifactComment, type ArtifactFileInput, type ArtifactRecord } from './contracts'
 import { DESIGN_TOOL_NAMES, designTools } from './design/tools'
 import type { ArtifactStore } from './store'
-import { ARTIFACT_TYPES, artifactType, DESIGN_TOOLS_HINT, SLIDE_FORMAT } from './types'
+import { ARTIFACT_TYPES, artifactType, DESIGN_TOOLS_HINT, SLIDE_FORMAT, sceneMistake, WHITEBOARD_SCENE } from './types'
 
 export const ARTIFACT_LIST = 'artifact_list'
 export const ARTIFACT_READ = 'artifact_read'
@@ -27,6 +27,12 @@ export interface ArtifactToolsContext {
   caller: CallerContext
   run?: Pick<ActiveRun, 'emit'> | null
   runId?: string | null
+  /** The working folder, for design `file` targets. */
+  cwd?: string
+  /** A plan turn: design files only inside the planning folder. */
+  planMode?: boolean
+  /** A design file was written. */
+  onFileSaved?: (path: string, created: boolean) => void | Promise<void>
 }
 
 const str = (input: Record<string, unknown>, key: string): string => (typeof input[key] === 'string' ? (input[key] as string) : '')
@@ -35,14 +41,15 @@ function line(record: ArtifactRecord): string {
   return `- ${record.id} · ${ARTIFACT_TYPES[record.type].label} · ${record.title} · updated ${record.updatedAt.slice(0, 16).replace('T', ' ')}${record.openComments ? ` · ${record.openComments} open comment${record.openComments === 1 ? '' : 's'}` : ''}`
 }
 
-function page(text: string, offset: number): string {
+/** One page of a long text, with how to read on with `tool`. */
+export function page(text: string, offset: number, tool: string = ARTIFACT_READ): string {
   const start = Math.max(0, Math.min(text.length, Math.floor(offset)))
   const shown = text.slice(start, start + ARTIFACT_READ_PAGE)
   const next = start + shown.length
-  return next < text.length ? `${shown}\n\n(Continues at offset ${next} of ${text.length}; call ${ARTIFACT_READ} again with that offset.)` : shown
+  return next < text.length ? `${shown}\n\n(Continues at offset ${next} of ${text.length}; call ${tool} again with that offset.)` : shown
 }
 
-function replaceOnce(source: string, oldText: string, newText: string, all: boolean, path: string): string {
+export function replaceOnce(source: string, oldText: string, newText: string, all: boolean, path: string): string {
   if (!oldText) throw new Error(`An edit of ${path} needs old_text.`)
   const count = source.split(oldText).length - 1
   if (count === 0) throw new Error(`old_text was not found in ${path}. Read the file again and copy the text exactly.`)
@@ -69,6 +76,15 @@ async function readImport(path: string): Promise<string> {
     catch { throw new Error('The source must be UTF-8 text.') }
   } finally {
     await file.close()
+  }
+}
+
+/** Refuses a scene the agent wrote with a mistake it can fix; the model reads the reason and retries. */
+export function checkScene(files: readonly ArtifactFileInput[]): void {
+  for (const file of files) {
+    if (file.path !== WHITEBOARD_SCENE || typeof file.text !== 'string') continue
+    const mistake = sceneMistake(file.text)
+    if (mistake) throw new Error(mistake)
   }
 }
 
@@ -131,12 +147,7 @@ export function artifactTools(context: ArtifactToolsContext): ToolSpec[] {
         const spec = ARTIFACT_TYPES[read.artifact.type]
         const digest = (await store.digest(id)).text
         const comments = (await store.comments(id))
-        const open = comments.filter((comment) => comment.threadId === null && !comment.resolved)
-        const threads = open.map((comment) => {
-          const replies = comments.filter((reply) => reply.threadId === comment.id)
-          const where = comment.anchor ? ` on ${[comment.anchor.path, comment.anchor.target, comment.anchor.quote ? `"${comment.anchor.quote.slice(0, 200)}"` : ''].filter(Boolean).join(' · ')}` : ''
-          return [`- ${comment.id} (${comment.author.kind})${where}: ${comment.text}`, ...replies.map((reply) => `    ↳ (${reply.author.kind}) ${reply.text}`)].join('\n')
-        })
+        const threads = openThreads(comments)
         return [
           `${spec.label}: ${read.artifact.title}`,
           `id ${read.artifact.id} · revision ${read.revision}`,
@@ -164,6 +175,7 @@ export function artifactTools(context: ArtifactToolsContext): ToolSpec[] {
       execute: guarded(async (input) => {
         const spec = artifactType(str(input, 'type'))
         const files = Array.isArray(input.files) ? (input.files as ArtifactFileInput[]) : undefined
+        if (spec.type === 'whiteboard') checkScene(files ?? [])
         if (spec.type === 'design' && files?.length) throw new Error(`Create a design without files. ${DESIGN_TOOLS_HINT}`)
         let record: ArtifactRecord
         try {
@@ -226,6 +238,7 @@ export function artifactTools(context: ArtifactToolsContext): ToolSpec[] {
               files.set(path, { path, text })
             }
           }
+          if (record.type === 'whiteboard') checkScene([...files.values()])
           record = await store.commit(id, { files: [...files.values()], remove, expectedRevision: expected, author, message: str(input, 'message') || null, sessionId })
         }
         if (title && title !== record.title) record = await store.rename(id, title)
@@ -285,6 +298,15 @@ export function artifactTools(context: ArtifactToolsContext): ToolSpec[] {
         return `${done.join(' and ')}.`
       })
     },
-    ...designTools({ store, author, sessionId, emit })
+    ...designTools({ store, author, sessionId, emit: (record) => emit('artifact.updated', record), ...(context.cwd ? { files: { cwd: context.cwd, planMode: context.planMode === true, ...(context.onFileSaved ? { onSaved: context.onFileSaved } : {}) } } : {}) })
   ]
+}
+
+/** The open comment threads, one line each with their replies, for a model tool reply. */
+export function openThreads(comments: readonly ArtifactComment[]): string[] {
+  return comments.filter((comment) => comment.threadId === null && !comment.resolved).map((comment) => {
+    const replies = comments.filter((reply) => reply.threadId === comment.id)
+    const where = comment.anchor ? ` on ${[comment.anchor.path, comment.anchor.target, comment.anchor.quote ? `"${comment.anchor.quote.slice(0, 200)}"` : ''].filter(Boolean).join(' · ')}` : ''
+    return [`- ${comment.id} (${comment.author.kind})${where}: ${comment.text}`, ...replies.map((reply) => `    ↳ (${reply.author.kind}) ${reply.text}`)].join('\n')
+  })
 }

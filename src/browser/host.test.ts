@@ -8,6 +8,8 @@ import type { WorldContext } from '../world/world'
 import { DEFAULT_BROWSER_CONFIG, writeBrowserConfig } from './config'
 import { createBrowserEngine, type BrowserEngine } from './index'
 import { NetworkPolicy } from './network'
+import type { PresenceSink } from '../presence/presence'
+import { PRESENCE_SCRIPT, PRESENCE_VERSION } from '../presence/overlayScript'
 
 const folders: string[] = []
 const engines: BrowserEngine[] = []
@@ -16,7 +18,7 @@ afterEach(async () => {
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true })
 })
 
-function setup(options: { host?: boolean } = {}) {
+function setup(options: { host?: boolean; presence?: PresenceSink } = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), 'xh-host-browser-'))
   folders.push(stateDir)
   const operations: Record<string, unknown>[] = []
@@ -40,7 +42,7 @@ function setup(options: { host?: boolean } = {}) {
   }
   const hosted = vi.fn(() => driver)
   const network = new NetworkPolicy(() => DEFAULT_BROWSER_CONFIG, async () => ['93.184.216.34'])
-  const engine = createBrowserEngine({ stateDir, network, ...(options.host === false ? {} : { host: hosted }) })
+  const engine = createBrowserEngine({ stateDir, network, ...(options.host === false ? {} : { host: hosted }), ...(options.presence ? { presence: options.presence } : {}) })
   engines.push(engine)
   const run = { runId: 'r1', sessionId: 's1', requestApproval: vi.fn(async () => 'approved') } as unknown as ActiveRun
   const context = (surface = 'chat'): WorldContext => ({ run, caller: { surface } as WorldContext['caller'], attended: true, subagent: false, sessionKey: 's1', cwd: '/tmp' })
@@ -103,5 +105,21 @@ describe('the host application browser', () => {
   it('falls back to the isolated browser only for a host without one, before anything was chosen', async () => {
     const { call } = setup({ host: false })
     expect(await call('browser_tabs', { op: 'list' })).toContain('No tabs are open yet')
+  })
+})
+
+describe('presence in the host application browser', () => {
+  it('hands the host the overlay once, and again when the person switches it off', async () => {
+    let on = true
+    const presence: PresenceSink = { enabled: () => on, begin: () => () => undefined }
+    const { call, operations } = setup({ presence })
+    await call('browser_snapshot')
+    await call('browser_click', { ref: 'e1' })
+    const installs = () => operations.filter(operation => operation.op === 'presence.install')
+    expect(installs()).toEqual([{ op: 'presence.install', version: PRESENCE_VERSION, enabled: true, script: PRESENCE_SCRIPT }])
+    expect(operations[0]?.op).toBe('presence.install')
+    on = false
+    await call('browser_snapshot')
+    expect(installs().map(operation => operation.enabled)).toEqual([true, false])
   })
 })

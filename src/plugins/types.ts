@@ -16,6 +16,13 @@ export type ContributionKind = (typeof CONTRIBUTION_KINDS)[number]
 export const PLUGIN_SOURCES = ['builtin', 'application', 'pi', 'yours', 'shared', 'package', 'project', 'home'] as const
 export type PluginSource = (typeof PLUGIN_SOURCES)[number]
 
+/**
+ * Who a plugin belongs to, as a person sees it: the product, someone else, or the person. Derived
+ * from `source` and never stored; it is not a switch scope and not the built-in feature taxonomy.
+ */
+export const PLUGIN_OWNERSHIPS = ['builtin', 'third-party', 'yours'] as const
+export type PluginOwnership = (typeof PLUGIN_OWNERSHIPS)[number]
+
 /** `untrusted` is code that is found and does not load until a person trusts it. */
 export type ContributionState = 'on' | 'off' | 'untrusted'
 
@@ -48,6 +55,8 @@ export interface Plugin {
   description: string
   version: string | null
   source: PluginSource
+  /** The owner `source` maps to, so both surfaces group and label it the same way. */
+  ownership: PluginOwnership
   path: string | null
   runsCode: boolean
   trust: 'none' | 'trusted' | 'untrusted'

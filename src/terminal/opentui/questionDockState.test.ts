@@ -157,6 +157,24 @@ describe('QuestionDockState', () => {
     ])
   })
 
+  it('serves the selection as a snapshot, so a view store cannot write into a draft', () => {
+    const state = new QuestionDockState([
+      question('q1', { options: [{ label: 'A', recommended: true }, { label: 'B' }] }),
+      question('q2', { options: [{ label: 'Reason A', recommended: true }, { label: 'Reason B' }] })
+    ])
+    // The terminal reconciles each view into a Solid store, which writes changed array entries in
+    // place. The view already held from question 1 must not be the live draft array, or question
+    // 2's choice lands in question 1's answer.
+    const held = state.view.selected as string[]
+    state.selectQuestion(1)
+    state.toggleOption(1)
+    held.push('Reason B')
+    state.selectQuestion(0)
+
+    expect(state.view.selected).toEqual([])
+    expect(state.view.options.some(option => option.selected)).toBe(false)
+  })
+
   it('skips an unanswered question and advances to the next unanswered item', async () => {
     const state = new QuestionDockState([
       question('q1', { allowText: false }),

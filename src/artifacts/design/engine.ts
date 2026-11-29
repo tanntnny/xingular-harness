@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { HarnessError, invalid } from '../../core/errors'
+import { ownNodeEnv } from '../../core/ownNode'
 
 const PACKAGE = '@xingular/open-pencil-headless'
 
@@ -115,7 +116,7 @@ async function call(op: string, request: Record<string, unknown>, timeoutMs: num
   return slot(() => new Promise<Reply>((resolve, reject) => {
     const nonce = `${randomUUID()}:`
     // Electron runs as Node only with this set; nothing else of this process's environment passes.
-    const env: Record<string, string> = process.env.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: '1' } : {}
+    const env: Record<string, string> = ownNodeEnv()
     const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${dir}`, `--max-old-space-size=${HEAP_MB}`, join(dir, 'worker.mjs')], { env, stdio: ['pipe', 'pipe', 'pipe'] })
     const out: Buffer[] = []
     let errText = ''
