@@ -74,6 +74,7 @@ See the [user flow](../user-flow.excalidraw), the [data flow](../data-flow.excal
   `modified` otherwise. Bash changes are not reported; the turn scope catches them. In the headless
   runner, this means a slice that only edited files now counts as progress for slice continuation
   (`sessions.ts:635`). That is intended.
+- **Per-call line counts:** A successful `edit` or `write` can record `lineChanges {additions, deletions}` on its `tool.completed` event in both runners. The counts compare the text immediately before and after that call. A new file starts empty; an overwrite counts only changed lines. Missing, unsupported, or unmeasurable results omit the field, and measuring a diff does not change whether a write succeeds. Only counts are added to the event. These counts work outside git and are separate from the turn-wide Change summary. The terminal log shows the counts on the completed call when either side is nonzero.
 - **Boards:**
   - A changed `.excalidraw` file has a `board` summary that lists the frames added, changed and
     removed, by name, as well as its text diff.
@@ -179,6 +180,13 @@ to the branch. A file opens its unified diff. Comments added with `c` are sent t
   - Pressing `s` sends one message with the comment block.
   - `/changes turn` shows only the last turn's files.
 - **Frames:** `changes-review`.
+
+### changes-09 — Line counts for individual file calls
+
+The activity record preserves the additions and deletions from each successful Edit or Write. Reloading the record does not recalculate counts from disk.
+
+- **Check:** In both runners, writing a new three-line file records `+3 −0`; replacing one line with two records `+2 −1` on an overwrite and on an Edit. An unchanged write, a failed call, an unmeasurable preimage and an older record without counts display no suffix. A completed call with counts shows them in the terminal log after reload.
+- **Frames:** `changes-review`, `data-changes`.
 
 ### changes-08 — Outside git
 
