@@ -78,6 +78,16 @@ fix the overlay.
 start as drafts. **Adopting** a draft moves the head to it. A Plan, Sketch or Design draft is a different
 thing: a file in the planning folder.
 
+## Sessions
+
+**Catalog**: The list of saved sessions a host shows, and the namespace its pins belong to. It is one
+space's history folder in the terminal, and one space's saved conversations in the App. Two catalogs
+never share pins.
+
+**Session pin**: A person's bookmark on one saved session in one catalog. Pinned sessions are listed
+first, newest pin first, in `/session` and in the App's **Pinned** section. Ending a session keeps its
+pin; removing the session removes it. No turn reads a pin, and no model sees one.
+
 ## Artifacts
 
 **Artifact**: A typed, versioned object that a person and an agent both edit, such as a document,
