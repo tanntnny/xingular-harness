@@ -34,7 +34,8 @@ export interface SocketServer {
  */
 export async function serveSocket(harness: Harness, path: string, extra: Record<string, (params: Record<string, unknown>) => unknown> = {}, options: { hub?: HostHub } = {}): Promise<SocketServer> {
   const { hub } = options
-  if (existsSync(path)) rmSync(path, { force: true })
+  const namedPipe = path.startsWith('\\\\.\\pipe\\')
+  if (!namedPipe && existsSync(path)) rmSync(path, { force: true })
   const open = new Set<Socket>()
   const server: Server = createServer((socket) => {
     open.add(socket)
@@ -89,14 +90,14 @@ export async function serveSocket(harness: Harness, path: string, extra: Record<
       resolve()
     })
   })
-  chmodSync(path, 0o600)
+  if (!namedPipe) chmodSync(path, 0o600)
   return {
     path,
     connections: () => open.size,
     close: async () => {
       for (const socket of open) socket.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))
-      rmSync(path, { force: true })
+      if (!namedPipe) rmSync(path, { force: true })
     }
   }
 }

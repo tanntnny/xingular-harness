@@ -939,6 +939,11 @@ normal-color title and a muted second line with relative activity time, `<projec
 file size separated by ` · `. One blank line separates each session. Enter resumes the selected
 session; account and folder scope checks
 remain enforced. Supplying an explicit path continues directly without opening the picker.
+`Ctrl+B` pins or unpins the selected session (`specs/session-pins`): pinned rows read `pinned` at the
+row's right edge, sit in a `Pinned` group above the rest, newest pin first, and stay pinned after the
+terminal exits until they are unpinned. Pinning only changes that bookmark: it never resumes, pauses
+or ends a session, and the pinned list is per history folder. An unreadable pin store leaves the list
+and its resume, pause and end keys working and says pins cannot be read.
 The `$` palette completes enabled skill invocations using the same two-column palette as slash
 commands, at any word start in the draft; `/skills` always browses skills. Choosing a skill inserts
 `$name` at the caret without submitting. Every recognized `$name` that names a loaded skill uses the

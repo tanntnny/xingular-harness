@@ -21,6 +21,7 @@ import { freezeRun } from '../capabilities/runSnapshot'
 import { WorkSliceSettingsStore } from '../sessions/workSliceSettings'
 import { endSession, pauseSession } from '../sessions/sessionControl'
 import { sessionStatuses } from '../sessions/sessionStatus'
+import { pinsAmong, setPin, terminalPinCatalog } from '../sessions/pins'
 import type { Subagents } from '../sessions/subagentService'
 import type { SideQuestions, SideQuestionContext } from '../sessions/sideQuestions'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS, type SubagentOptions } from '../sessions/subagents'
@@ -308,6 +309,12 @@ export interface PluginControl {
 }
 
 const READ_ONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls'])
+
+/** The history folder a session-list call names, checked once for the calls that need it. */
+function sessionDirParam(params: Record<string, unknown>): string {
+  if (typeof params.sessionDir !== 'string' || !params.sessionDir) throw invalid('A session directory is required.')
+  return params.sessionDir
+}
 
 export class Terminals {
   private readonly sessions = new Map<string, Live>()
@@ -898,7 +905,7 @@ export class Terminals {
     return { attribution: attribution(this.options.env, runId), text }
   }
 
-  /** `/session` and `/resume`: where each saved history stands, and pausing or ending a session from that list. */
+  /** `/session` and `/resume`: where each saved history stands, and pausing, ending or pinning a session from that list. */
   private async sessionsCall(call: string, params: Record<string, unknown>): Promise<unknown> {
     const service = this.options.sessionService
     if (!service) throw invalid('Sessions are unavailable in this host.')
@@ -915,6 +922,19 @@ export class Terminals {
       }
       case 'terminal.sessions.pause': return pauseSession(deps, id())
       case 'terminal.sessions.end': return endSession(deps, id())
+      // Pins of one history folder (specs/session-pins). The folder is hashed into a catalog id, so the store
+      // keeps no path, and a pin is only accepted for a session the picker lists now.
+      case 'terminal.sessions.pins.list': {
+        const ids = params.nativeSessionIds
+        if (!Array.isArray(ids) || !ids.every((item): item is string => typeof item === 'string')) throw invalid('nativeSessionIds must be an array of strings.')
+        return { pins: pinsAmong({ root: this.options.env.root }, terminalPinCatalog(sessionDirParam(params)), ids) }
+      }
+      case 'terminal.sessions.pins.set': {
+        const pin = await setPin({ root: this.options.env.root }, {
+          catalogId: terminalPinCatalog(sessionDirParam(params)), sessionId: params.sessionId, pinned: params.pinned, catalog: params.catalog
+        })
+        return { sessionId: typeof params.sessionId === 'string' ? params.sessionId : '', pinned: Boolean(pin), pinnedAt: pin?.pinnedAt ?? null }
+      }
       default: throw invalid(`Unknown sessions operation ${call}.`)
     }
   }

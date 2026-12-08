@@ -2,132 +2,104 @@
 
 ## Goal
 
-At a decision point, the agent can offer the person a few **Next steps** under its reply. There are
-two kinds:
-- a **reply** sends an ordinary message, exactly as if the person had typed it, such as "Start
-  implementing the plan" or "Approve the spec";
-- an **open** step shows a file or the Changes view, such as "Review the spec changes".
+At a decision point, the agent can offer one or two context-specific actions beneath a reply.
+A reply sends a message, an open action shows a file or Changes, and a dismiss action closes the
+current offer without sending anything. The desktop host presents these in a card; the terminal
+keeps a compact strip. Button labels describe the task; Accept and Deny are examples, not defaults.
 
-This one generic tool replaces the workflow buttons the hosts have today:
-- Implement and Request revision on a plan draft;
-- Approve in Spec Review;
-- Implement and Keep planning on the plan card.
-
-The person stays in the chat, and every decision is a message they can read back.
-
-Today the nearest thing is `render_ui` `actions` blocks (`src/tools/openui.ts:34-38`). Only the
-chat, workbench and office spaces have them (`src/presets/tools.ts:8-20`), and the terminal shows
-them as plain text.
-
-See the [user flow](../user-flow.excalidraw), the [data flow](../data-flow.excalidraw), the
-[glossary](../GLOSSARY.md), the [planning folder](../planning/spec.md) and
-[Changes](../changes/spec.md).
+See the [user flow](../user-flow.excalidraw) (`plan-folder`, `spec-approve`),
+[data flow](../data-flow.excalidraw) (`data-next-steps`), [glossary](../GLOSSARY.md),
+[planning](../planning/spec.md), [spec workflow](../spec-workflow/spec.md), and [Changes](../changes/spec.md).
 
 ## Scope
 
-- **In scope:**
-  - the `next_steps` tool and its validation;
-  - the `next_steps.offered` event and run-record field;
-  - what a reply step and an open step mean to a host;
-  - the terminal strip;
-  - the prompt guidance.
-- **Out of scope:**
-  - the App's chips (App `specs/next-steps`);
-  - the Changes view (`specs/changes`).
+The Harness owns offer validation, prompt guidance, history and replay, dismissal, and the terminal
+surface. Host-specific styling and tool-permission approvals are outside this capability.
 
 ## Decisions
 
-- **The schema:** `next_steps {steps}` takes 1–4 steps. Each label is at most 40 characters.
-  - **Reply:** `{kind: 'reply', label, message, mode?, send?}`.
-    - `message` is the text sent, up to 2,000 characters.
-    - `mode` is `plan` or `normal`; the host switches its composer to it before sending. Without
-      `mode`, the reply is sent in the composer's current mode, which stays as it is.
-    - With `send: false` the text goes into the composer for the person to finish, for example
-      "Revise the spec: ".
-  - **Open:** `{kind: 'open', label, target}`. The target is one of:
-    - `{file}`: a path under the cwd that exists;
-    - `{changes: {scope?, paths?}}`: a Changes view, where the scope defaults to `uncommitted` and
-      `paths` are prefixes from the top of the repository, as in `changes.*`.
-- **It does not wait:**
-  - The tool returns at once with "Shown to the person. End your reply; they will choose or type."
-  - Only the last call in a reply counts.
-- **A reply is just a message:**
-  - The host sends `message` through its normal send path (`sessions.run` / `followUp`), with the plan
-    flag when `mode` is `plan`.
-  - The Harness does not mark, trust or treat that message differently from a typed one.
-  - There is no approval state behind it.
-- **Where it is offered:**
-  - Every space and every execution mode, including Plan mode, where it is plan-mode safe.
-  - Not to subagents, which never talk to the person.
-- **Stale steps:** steps belong to one run.
-  - Its reply steps can be used only while no newer person message exists in the conversation.
-  - A host may keep stale steps on screen, disabled, so the history reads correctly.
-  - Open steps stay usable, because they send nothing.
-- **Prompt:** offer Next steps only at decision points:
-  - a plan is ready;
-  - a spec is ready for review or approval;
-  - tickets are written;
-  - a choice between two or three clear follow-ups.
-
-  In Chat, follow-up suggestions are kept to three at most (App `chat-03`). Never on every reply, never as a substitute for `ask_user` when the agent is blocked on an answer,
-  and never for an action the agent could take itself.
+- **Offer:** `next_steps {title?, description?, steps}` accepts one or two actions. The optional title
+  and description explain the decision; without them, the heading is “Next steps” with no subtitle.
+  A label is at most 40 characters. A single action can stand alone. With two actions, at most one can
+  be explicitly marked primary; an unmarked pair does not imply a recommendation by position.
+- **Reply:** `kind: reply` carries the ordinary message (at most 2,000 characters), optional `mode`
+  (`plan` or `normal`), and optional `send`. The host switches mode if specified; `send: false`
+  or the host's edit shortcut fills the composer without sending. A sent reply follows the normal
+  user-message path and has no special trust or policy treatment.
+- **Open:** `kind: open` targets either an existing file under the working folder or Changes with an
+  optional scope (`uncommitted`, `branch`, or `{turn: runId}`) and relative path prefixes. It sends
+  nothing and remains usable on old offers shown by a host with a historical surface, unless the
+  offer has been explicitly dismissed. The terminal strip does not surface old offers.
+- **Dismiss:** `kind: dismiss` closes the whole current offer and replaces its controls with
+  “Declined”; the label itself does not determine behavior. It sends no message, starts no run,
+  changes no execution mode, and leaves attached drafts and Changes intact. It is not a security
+  approval. While a reply is running, dismissal is temporarily unavailable. It becomes eligible
+  again when the run ends only if no newer user message or replacement offer has superseded it.
+- **Durability:** All hosts use a Harness operation, scoped to the conversation and originating run and
+  offer identity. The Harness verifies the target is the current eligible offer and provides one
+  durable resolution on record/replay. An identical retry returns the recorded result; a stale or
+  mismatched target cannot close another offer. On failure, the host reports the error without
+  claiming the decision closed.
+- **Compatibility:** The tool returns immediately; only the last offer in a reply counts. Keep old
+  records and events readable (including arrays of up to four) without rewriting them. Hosts show
+  at most the first two legacy actions in original order. After a newer user message, reply actions
+  are inert; during a run they are unavailable. Opening a target is not a dismissal.
+- **Guidance:** Offer actions at meaningful decision points, not every reply and not instead of
+  `ask_user`. A ready plan may offer Start implementing plus View plan if useful; spec review offers
+  Review spec changes and Approve the spec. Do not generate a stock Revise button. The person can
+  still give feedback through the composer.
 
 ## Intended behavior
 
-### next-01 — Offer next steps
+### next-01 — Offer one or two actions
 
-The agent calls `next_steps` with one to four steps. The run emits `next_steps.offered {runId,
-steps}` and saves the steps on the run record. The tool result tells the agent to end its reply.
+The tool emits `next_steps.offered` with the run identity, the actions, and optional context; it saves
+the last offer on the run. The call does not wait for the person.
 
-- **Check:**
-  - A fake-session run calls `next_steps` with a reply and an open step. It emits one
-    `next_steps.offered` event with both, and `runs.get` shows them on the record.
-  - A second call in the same run replaces the first.
+- **Check:** A fake-session run offers View changes alone, then View plan and Start implementing with
+  context. The event and `runs.get` round-trip the fields, and the second offer is current.
 - **Frames:** `plan-folder`, `data-next-steps`.
 
-### next-02 — Invalid steps are refused
+### next-02 — Reject invalid new offers without corrupting history
 
-The tool refuses each of these, without emitting an event:
-- zero steps, or five;
-- a label over 40 characters;
-- an open `file` that does not exist or is outside the cwd;
-- an unknown `changes` scope.
-
-- **Check:** one tool call per case returns a validation error naming the field, and the run has no
-  `next_steps.offered` event.
+- **Check:** Reject zero, three, or four actions, conflicting primary markers, overlong labels, files
+  outside the folder or missing targets, and invalid Changes scopes without emitting an offer.
+  Separately decode/replay an existing four-action offer and show two in original order without
+  rewriting the saved event.
 - **Frames:** `data-next-steps`.
 
-### next-03 — A reply step runs like a typed message
+### next-03 — Reply and open are distinct
 
-When the person picks a reply step, the host sends its `message` as the person's next message. The
-turn that follows has the same request, run record and history entry as if they had typed it. With
-`mode: 'plan'`, it is a plan turn.
-
-- **Check:** a typed "Start implementing" and a reply-step "Start implementing" give run records that
-  differ only in ids and times. A reply step with `mode: 'plan'` produces `effectiveMode: 'plan'`.
-- **Frames:** `plan-folder`, `spec-approve`.
+- **Check:** A clicked reply and the equivalent typed reply produce the same run request, with Plan
+  mode preserved where specified. Draft-only does not run. Open routes to the selected file or
+  Changes scope and never adds a message or run.
+- **Frames:** `plan-folder`, `spec-approve`, `data-next-steps`.
 
 ### next-04 — Available in every space and in Plan mode
 
-`next_steps` is listed in Chat, Code and Bench, and in normal and plan turns. A subagent's tool list
-does not include it.
-
-- **Check:** the resolved tool lists for each space include `next_steps`. `planModeTools` keeps it. A
-  spawned subagent's tool list omits it.
-- **Frames:** `data-next-steps`.
+- **Check:** The resolved tool lists for Chat, Code and Bench include it in normal and Plan mode;
+  subagents do not get it. The new validation and bundled producers ship together: the plan and
+  spec guidance produces valid offers of at most two actions and no stock revision action. The
+  spec-review action uses the branch scope when the draft is already committed.
+- **Frames:** `plan-folder`, `spec-approve`, `data-next-steps`.
 
 ### next-05 — The terminal strip
 
-Under a reply that offered Next steps, the terminal shows a numbered strip above the empty composer,
-for example `1 Start implementing · 2 Revise the plan together`.
-- **Alt+number** sends a reply step.
-- **Alt+Shift+number** puts its text in the composer.
-- An open step opens `/changes` with its scope and paths, or prints the file path.
-- The strip disappears once the person sends any message.
+Under the latest reply, show the supplied context and at most two numbered actions above an empty
+composer. Alt+number activates an action; Alt+Shift+number fills a reply draft. An open action shows
+Changes or the file; a dismiss action shows the declined state without running the model. A new user
+message clears the active strip.
 
-- **Check:**
-  - A terminal test with an offered strip: Alt+1 sends the first reply's message as the person's
-    message.
-  - Alt+Shift+2 fills the composer with the second.
-  - After any send, the strip is gone.
-- **Frames:** `plan-folder`, `changes-review`.
+- **Check:** Exercise the keys for reply, editable reply, open, and dismissal in a terminal fixture;
+  assert a new send clears the active strip and dismissal does not create a send.
+- **Frames:** `plan-folder`, `changes-review`, `data-next-steps`.
+
+### next-06 — Dismissal stays closed across reopening
+
+- **Check:** Dismiss a live offer and reload through another host/session read: it is declined with no
+  active controls, no new message or run, and the draft still exists. Retry the same request and find
+  one saved resolution. Reject an offer from a different conversation, a replaced offer, and an
+  unresolved offer that has gone stale or is blocked by a running reply. If the running reply ends
+  without a new offer or user message, the original offer becomes eligible again. A failed call
+  never reports a declined state.
+- **Frames:** `data-next-steps`.

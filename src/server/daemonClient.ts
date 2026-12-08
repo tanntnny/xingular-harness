@@ -18,8 +18,15 @@ export interface DaemonFiles {
   log: string
 }
 
-export function daemonFiles(stateDir: string): DaemonFiles {
-  return { socket: join(stateDir, 'harness.sock'), lock: join(stateDir, 'harness.lock'), log: join(stateDir, 'harness.log') }
+export function isNamedPipe(socketPath: string): boolean {
+  return socketPath.startsWith('\\\\.\\pipe\\')
+}
+
+export function daemonFiles(stateDir: string, platform: NodeJS.Platform = process.platform): DaemonFiles {
+  const socket = platform === 'win32'
+    ? `\\\\.\\pipe\\xagent-${createHash('sha256').update(resolve(stateDir)).digest('hex').slice(0, 16)}`
+    : join(stateDir, 'harness.sock')
+  return { socket, lock: join(stateDir, 'harness.lock'), log: join(stateDir, 'harness.log') }
 }
 
 /**
@@ -87,8 +94,9 @@ export function daemonRecord(stateDir: string): LockRecord | null {
 export const SOCKET_PATH_LIMIT = process.platform === 'darwin' ? 103 : 107
 
 /** Why the daemon cannot listen in this state folder, or null. A deep folder fails late and obscurely otherwise. */
-export function socketPathProblem(stateDir: string): string | null {
-  const { socket } = daemonFiles(stateDir)
+export function socketPathProblem(stateDir: string, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform === 'win32') return null
+  const { socket } = daemonFiles(stateDir, platform)
   return Buffer.byteLength(socket) > SOCKET_PATH_LIMIT
     ? `The state folder path is too deep for the harness socket (${Buffer.byteLength(socket)} bytes; the limit is ${SOCKET_PATH_LIMIT}). Use a shorter folder with --state.`
     : null

@@ -125,10 +125,10 @@ snapshots) or **branch** (against the merge-base with the base branch). Ignored 
 **Review comment**: A comment on a line or range in Changes. Comments are sent together as part of one
 message from the person, and quoted to the agent with their path and line.
 
-**Next step**: A choice the agent offers under its reply with `next_steps`. A **reply** step sends
-an ordinary message, exactly as if the person typed it, optionally switching the execution mode. An
-**open** step shows a file or Changes. A Next step carries no approval of its own: the message it
-sends is the decision.
+**Next steps offer**: One or two context-specific actions the agent places under a reply with
+`next_steps`, optionally with a title and description. A **reply step** sends an ordinary message or
+fills the composer; an **open step** shows a file or Changes; a **dismiss step** closes the current
+offer without sending or starting a run. These actions are separate from tool-permission approvals.
 
 **Approved spec**: The commit `xagent specs commit <capability>` makes after the person approves in
 the chat. It holds only the spec files and carries the trailer `Spec-Approved: <capability>`.
@@ -154,3 +154,39 @@ records and never reach refinement.
 **Refinement**: Harness²'s blind improvement loop for one scope. It replays a request, proposes
 candidate Variations, and has a blind selector pick one. It sees no scores. Its chosen candidate is a
 draft.
+
+## Sync and handoff
+
+**Device**: One computer or VM running a Harness daemon or host, identified by a persistent
+`deviceId`, a human-readable label, its OS/arch, and an Ed25519/X25519 keypair. Private keys live
+only in the device's `SecretStore`.
+
+**Sync vault**: A person's end-to-end encrypted sync boundary, keyed by one 32-byte symmetric
+**Vault Key** shared among paired devices. All blobs and logs are encrypted client-side before
+leaving the device.
+
+**Sync scope**: The rule in `sync-policy.json` that decides which spaces, projects, conversations
+and shared stores replicate across devices (Chat auto-syncs by default; Code is opt-in per project
+or session).
+
+**Direct peer**: A paired device reachable directly over Tailscale or a private LAN using sealed
+NaCl RPC, enabling instant sync, session handoff, and remote attach with no cloud server.
+
+**Async store**: A pluggable remote store (Local/Cloud-Synced Folder, BYO S3 / Cloudflare R2, or a
+Sync Hub) holding content-addressed encrypted blobs and per-device append-only logs so offline
+machines converge when they wake.
+
+**Project locator**: A device-local mapping from a synced logical project ID to that computer's own
+local folder path (`project-locators.json` in Agent; `folder_locators` in Workspace). Local paths
+never replicate as global truth.
+
+**Session lease**: The device that currently owns active execution for a synced session
+(`ownerDeviceId`), preventing two computers from running turns concurrently on the same thread.
+
+**Session handoff**: Moving a session (active or idle) from one computer to another by quiescing
+any active run, transferring a signed, encrypted **Handoff bundle** (native history, runs,
+`continuationOf` state, and managed files or Git commits/patches/untracked delta), hydrating it
+safely on the target computer, and optionally continuing execution there.
+
+**Remote attach**: Opening and steering a live session that continues executing on a paired remote
+device, with one-click **Pull to this computer** to convert it into a full session handoff.

@@ -71,6 +71,14 @@ import { LiveAnnotate } from './annotations/live/service'
 import type { WorktreesOptions } from './worktrees/types'
 import { PersonalShells } from './personalShell/service'
 import type { PersonalShellBackend } from './personalShell/contracts'
+import { DeviceRegistry } from './sync/devices'
+import { SyncEngine } from './sync/engine'
+import { PeerServer } from './sync/peerTransport'
+import { createSessionsSyncAdapter } from './sync/adapters/sessionsAdapter'
+import { createTreeSyncAdapter, createWikiSyncAdapter, HostSyncOutbox } from './sync/adapters/storeAdapters'
+import { SessionHandoffService } from './handoff/service'
+import { PeerRemoteAttach } from './remote/peerAttach'
+import { pauseSession } from './sessions/sessionControl'
 
 export interface HarnessOptions {
   /** Disable the generic backend when a host supplies its own browser tools. */
@@ -222,6 +230,13 @@ export class Harness {
   readonly remotes: RemoteSessions
   readonly sessionSharing: SessionSharing
   readonly artifactSharing: ArtifactSharing
+  /** Persistent device identity, E2EE Sync Vault, peer server, session handoff, and remote attach. */
+  readonly devices: DeviceRegistry
+  readonly sync: SyncEngine
+  readonly hostSyncOutbox: HostSyncOutbox
+  readonly peerServer: PeerServer
+  readonly handoff: SessionHandoffService
+  readonly peerAttach: PeerRemoteAttach
   readonly doctor: Doctor
   /** Usage analytics over the derived ledger, and the provider limits last reported. */
   readonly usage: Usage
@@ -355,6 +370,49 @@ export class Harness {
     this.lessons = new Lessons({ root: () => this.env.root, runtime: refineRuntime })
     this.remotes = new RemoteSessions({ root: () => this.env.root, runs: this.runs, sessions: this.sessions, productName: this.env.productName, allowTool: (target) => { this.approvals.allowTool('pi', target) }, ...(options.remoteControl ? { remoteControl: options.remoteControl } : {}) })
     this.sessionSharing = new SessionSharing({ live: (id) => !!this.sessions.live.status(id), makePort: (id) => this.remotes.livePort(id), onEnd: (listener) => this.sessions.live.onEnd(listener) })
+    this.devices = new DeviceRegistry(this.stateDir, secrets)
+    this.sync = new SyncEngine(() => this.env.dataRoot, this.stateDir, this.devices, secrets)
+    this.hostSyncOutbox = new HostSyncOutbox()
+    this.sync.registerAdapter(createSessionsSyncAdapter(() => this.env.dataRoot))
+    this.sync.registerAdapter(createWikiSyncAdapter(() => this.env.dataRoot))
+    this.sync.registerAdapter(createTreeSyncAdapter({ namespace: 'harness:artifacts', subDir: 'artifacts', enabled: (c) => c.policy.defaults.artifacts, getRoot: () => this.env.dataRoot }))
+    this.sync.registerAdapter(createTreeSyncAdapter({ namespace: 'harness:pins', subDir: 'pins', enabled: () => true, getRoot: () => this.env.dataRoot }))
+    this.sync.registerAdapter(createTreeSyncAdapter({ namespace: 'harness:variants', subDir: 'variants', enabled: (c) => c.policy.defaults.variants, getRoot: () => this.env.dataRoot }))
+    this.sync.registerAdapter(this.hostSyncOutbox)
+    this.peerServer = new PeerServer(this.devices)
+    this.sync.attachPeerServer(this.peerServer)
+    this.handoff = new SessionHandoffService({
+      dataRoot: () => this.env.dataRoot,
+      stateDir: this.stateDir,
+      sync: this.sync,
+      pauseActiveSession: async (sessionId) => {
+        if (this.sessions.live.status(sessionId)) await pauseSession(this, sessionId)
+      }
+    })
+    this.peerAttach = new PeerRemoteAttach({
+      sync: this.sync,
+      listLiveIds: () => this.sessions.live.list().map((entry) => entry.sessionId),
+      makePort: (sessionId) => this.remotes.livePort(sessionId),
+      onPullRequest: async (sessionId, requesterDeviceId) => {
+        const root = this.env.dataRoot
+        if (!root) throw new HarnessError('not_found', 'No data root is open.')
+        const threadDir = join(root, 'solo', 'threads', sessionId)
+        const sessionDir = join(threadDir, 'pi')
+        const meta = readJsonOr<{ preset?: string | null; projectId?: string | null } | null>(join(threadDir, 'meta.json'), null)
+        const cwd = join(threadDir, 'workspace')
+        const sent = await this.handoff.send({
+          sessionId,
+          targetDeviceId: requesterDeviceId,
+          space: meta?.preset === 'code' ? 'code' : 'chat',
+          cwd,
+          sessionDir,
+          projectId: meta?.projectId ?? null,
+          hostThreadDir: threadDir,
+          moveAndResume: false
+        })
+        return { handoffId: sent.handoffId, delivery: sent.delivery }
+      }
+    })
     this.terminals = new Terminals({ presence: this.presence, remotes: this.remotes, sessionSharing: this.sessionSharing, trust: this.trust, monitors: this.monitors, artifacts: this.artifacts, artifactSharing: this.artifactSharing, subagents: this.subagents, sideQuestions: this.sideQuestions, resolveCapabilities: (caller, tools, cwd, choices) => capabilities.resolve(this, { agentId: caller.agentId ?? null, projectId: caller.projectId ?? null, cwd, tools, choices: choices ?? null }), env: this.env, stateDir: this.stateDir, workSliceSettings: this.workSliceSettings, accounts: this.accounts, runs: this.runs, approvals: this.approvals, apps: this.apps, policy: this.policy, bus: this.bus, plugins: this.plugins, usage: this.usage, usageLimits: this.usageLimits, presetInspect: (params) => inspectAgent(this, { ...params, space: params.preset }), pluginControl: { list: (scope) => pluginApi.list(this, scope), attach: (params, on) => pluginApi.attach(this, params, on), trust: (scope) => pluginApi.trust(this, scope), untrust: (scope) => pluginApi.untrust(this, scope), configure: (params) => pluginApi.configure(this, params), install: params => pluginInstall.install(this, params), remove: params => pluginInstall.remove(this, params), forgetSkill: name => pluginApi.forgetSkill(this, name), proposals: { list: () => pluginProposals.list(this.env.root), preview: id => pluginProposals.preview(this.env.root, id), accept: (id, hash) => pluginProposals.accept(this, id, hash), reject: (id, hash) => pluginProposals.reject(this.env.root, id, hash) } }, assets: options.assets, hub: this.hub, world: this.world, doctor: this.doctor, worktrees: this.worktrees, noteCapture: this.noteCapture, liveAnnotate: this.liveAnnotate, refine: this.refine, sessionService: this.sessions })
     this.ready = this.apps.start().catch((error) => log('connected apps', error instanceof Error ? error.message : String(error)))
     this.runs.listen((event, run) => {
@@ -491,6 +549,9 @@ export class Harness {
     await this.lessons.close()
     await this.terminals.close()
     await this.remotes.close()
+    this.sync.stopAutoSync()
+    this.peerAttach.close()
+    await this.peerServer.stop()
     await this.sessionSharing.close()
     await this.artifactSharing.close()
     this.sessions.close()

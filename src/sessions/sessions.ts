@@ -895,9 +895,14 @@ export class Sessions {
         : null
       if (profiles && variant) variant = { ...variant, sections: variant.sections.filter((section) => section.id !== profiles.id) }
       const own = [plan, resumed, profiles].filter((section): section is NonNullable<typeof section> => section !== null)
+      // A required skill has to resolve against the skills this session can load, not only the
+      // variant's and the shipped ones, or the `$` picker offers a skill the prompt then calls
+      // unavailable. Plugin loading is memoised, so the tools below reuse this result.
+      const skillPaths = harnessToolsEnabled && capabilities.tools.includes('skill_load') && loadPlugins ? (await loadPlugins()).skillPaths : []
       const effectiveLaunch = {
         ...launch,
         builtinContributions: capabilities.contributions,
+        discoveredSkills: skillPaths,
         model: input.model ?? launch.model ?? null,
         ...(sessionState ? { sessionState } : {}),
         sections: own.length ? [...(launch.sections ?? []).filter((section) => !own.some((entry) => entry.id === section.id)), ...own] : launch.sections,

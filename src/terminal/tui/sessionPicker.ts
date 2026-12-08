@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 import type { SessionInfo, Theme } from '@earendil-works/pi-coding-agent'
 import { matchesKey, stripTerminalSequences, type TuiMouseEventResult } from '@earendil-works/pi-tui'
 
+import type { SessionPin } from '../../sessions/pins'
 import type { SessionStatusEntry } from '../../sessions/sessionStatus'
 import { displayProjectName, singleLine } from './status'
 import type { TerminalPage } from './page'
@@ -10,6 +11,8 @@ import type { TerminalMouseInput } from './mouse'
 import { statusMark } from './glyphs'
 
 const RELATIVE_TIME = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+/** The heading pinned rows are listed under, above the rest of the catalog. */
+const PIN_GROUP = 'Pinned'
 const TIME_UNITS: readonly [number, Intl.RelativeTimeFormatUnit][] = [
   [365 * 24 * 60 * 60 * 1000, 'year'],
   [30 * 24 * 60 * 60 * 1000, 'month'],
@@ -68,6 +71,10 @@ export interface ResumeSessionsPageOptions {
   listSessions(signal: AbortSignal): Promise<SessionInfo[]>
   /** Where each listed conversation stands, by native history id. Without it rows carry no status. */
   statuses?(nativeSessionIds: string[], signal: AbortSignal): Promise<SessionStatusEntry[]>
+  /** The pins among the listed sessions, newest first. Without it the page offers no pin action. */
+  pins?(nativeSessionIds: string[], signal: AbortSignal): Promise<SessionPin[]>
+  /** Pins or unpins one listed session, checked against the ids the page shows. Without it no pin action. */
+  setPin?(sessionId: string, pinned: boolean, catalog: string[]): Promise<void>
   /** Interrupts the reply a session is working on. Without it the page offers no pause. */
   pause?(entry: SessionStatusEntry): Promise<void>
   /** Interrupts and closes a session. Without it the page offers no end. */
@@ -83,10 +90,18 @@ export class ResumeSessionsPage implements TerminalPage {
   private loading = false
   private loaded = false
   private disposed = false
+  /** Which read is the newest: a slower, earlier read never replaces a later one. */
+  private loadTicket = 0
   private error: string | undefined
   private abort?: AbortController
   private readonly statusByPath = new Map<string, SessionStatusEntry>()
   private readonly titleByPath = new Map<string, string>()
+  /** The native history id of each listed row, so a pin can name the session the row stands for. */
+  private readonly nativeByPath = new Map<string, string>()
+  /** When each pinned session was pinned, by native history id; empty when the list cannot be read. */
+  private readonly pinnedAt = new Map<string, string>()
+  /** Why pins are unavailable, when the store could not be read: the list still works without them. */
+  private pinsError: string | undefined
   /** The row Ctrl+E was pressed on; a second press ends it. */
   private ending: string | undefined
   private notice: string | undefined
@@ -116,7 +131,11 @@ export class ResumeSessionsPage implements TerminalPage {
   hint(): string {
     if (this.ending) return 'Press Ctrl+E again to end this session · any other key cancels'
     if (this.notice) return this.notice
-    const actions = [this.options.pause ? 'Ctrl+P pause' : '', this.options.end ? 'Ctrl+E end' : ''].filter(Boolean)
+    const actions = [
+      this.options.pins && this.options.setPin && !this.pinsError ? 'Ctrl+B pin' : '',
+      this.options.pause ? 'Ctrl+P pause' : '',
+      this.options.end ? 'Ctrl+E end' : ''
+    ].filter(Boolean)
     return ['↑/↓ select', 'type to search', 'Enter resume', ...actions].join(' · ')
   }
 
@@ -132,6 +151,7 @@ export class ResumeSessionsPage implements TerminalPage {
   }
 
   private async load(signal: AbortSignal, quiet = false): Promise<void> {
+    const ticket = ++this.loadTicket
     if (!quiet) {
       this.loading = true
       this.options.changed()
@@ -141,9 +161,18 @@ export class ResumeSessionsPage implements TerminalPage {
       const branch = singleLine(this.options.branch() ?? '') || '—'
       // A status that cannot be read leaves the list as it was: the rows still resume.
       const statuses = await this.options.statuses?.(sessions.map(session => session.id), signal).catch(() => [] as SessionStatusEntry[]) ?? []
+      // A pin list that cannot be read leaves the rows usable and says so; it never reads as nothing pinned.
+      const pins = await this.options.pins?.(sessions.map(session => session.id), signal).catch((error: unknown) => {
+        this.pinsError = error instanceof Error ? error.message : String(error)
+        return [] as SessionPin[]
+      }) ?? []
+      if (this.options.pins && !this.pinsError) this.pinsError = undefined
       const statusById = new Map(statuses.map(entry => [entry.nativeSessionId, entry]))
       this.statusByPath.clear()
       this.titleByPath.clear()
+      this.nativeByPath.clear()
+      this.pinnedAt.clear()
+      for (const pin of pins) this.pinnedAt.set(pin.sessionId, pin.pinnedAt)
       const rows = await Promise.all(sessions.map(async session => {
         let bytes: number | undefined
         try { bytes = (await stat(session.path)).size }
@@ -155,18 +184,28 @@ export class ResumeSessionsPage implements TerminalPage {
         const status = statusById.get(session.id)
         if (status) this.statusByPath.set(session.path, status)
         this.titleByPath.set(session.path, singleLine(title))
+        this.nativeByPath.set(session.path, session.id)
         const badge = sessionStatusBadge(status)
+        const pinned = this.pinnedAt.has(session.id)
+        const detail = [pinned ? 'pinned' : '', badge?.text ?? ''].filter(Boolean).join(' · ')
         return {
           id: session.path,
           label: singleLine(title),
           subtitle,
-          ...(badge ? { detail: badge.text, tone: badge.tone } : {}),
-          searchText: `${title} ${session.firstMessage} ${session.id} ${subtitle}${badge ? ` ${badge.text}` : ''}`,
+          ...(detail ? { detail, tone: badge?.tone } : {}),
+          // Pinned rows sit in one group at the top; the rest keep the catalog's order and no heading.
+          ...(pinned ? { group: PIN_GROUP } : {}),
+          searchText: `${title} ${session.firstMessage} ${session.id} ${subtitle}${detail ? ` ${detail}` : ''}`,
           data: session.path
         } satisfies ListRow<string>
       }))
-      if (this.disposed || signal.aborted) return
-      this.list.setRows(rows)
+      if (this.disposed || signal.aborted || ticket !== this.loadTicket) return
+      // Newest pin first, then the catalog's own order; a pin never reorders the rest.
+      const pinnedRows = rows.filter(row => row.group === PIN_GROUP).sort((left, right) => {
+        const pinOf = (row: ListRow<string>) => this.pinnedAt.get(this.nativeByPath.get(row.id) ?? '') ?? ''
+        return pinOf(right).localeCompare(pinOf(left)) || (this.nativeByPath.get(left.id) ?? '').localeCompare(this.nativeByPath.get(right.id) ?? '')
+      })
+      this.list.setRows([...pinnedRows, ...rows.filter(row => row.group !== PIN_GROUP)])
       this.error = undefined
     } catch (error) {
       if (!this.disposed && !signal.aborted) this.error = error instanceof Error ? error.message : String(error)
@@ -181,14 +220,21 @@ export class ResumeSessionsPage implements TerminalPage {
   private key(data: string, row: ListRow<string> | undefined): boolean {
     const pause = Boolean(this.options.pause) && matchesKey(data, 'ctrl+p')
     const end = Boolean(this.options.end) && matchesKey(data, 'ctrl+e')
+    const pin = Boolean(this.options.pins && this.options.setPin) && !this.pinsError && matchesKey(data, 'ctrl+b')
     const armed = this.ending
     this.notice = undefined
-    if (!pause && !end) {
+    if (!pause && !end && !pin) {
       // Any other key, including one that types in the search, withdraws a pending end.
       if (armed) { this.ending = undefined; this.options.changed() }
       return false
     }
     this.ending = undefined
+    if (pin) {
+      // Pinning changes a bookmark only: the session is not resumed, paused or ended.
+      if (row?.data) void this.togglePin(row.data)
+      this.options.changed()
+      return true
+    }
     const status = row?.data ? this.statusByPath.get(row.data) : undefined
     if (pause) {
       if (!status?.activeRunId) this.say('Nothing is running in this session.')
@@ -207,6 +253,26 @@ export class ResumeSessionsPage implements TerminalPage {
   private say(message: string): void {
     this.notice = message
     this.options.changed()
+  }
+
+  /** Pins or unpins the row's session and reads the list again, which puts it in its new place. */
+  private async togglePin(path: string): Promise<void> {
+    const sessionId = this.nativeByPath.get(path)
+    if (!sessionId || !this.options.setPin) return
+    const title = this.titleByPath.get(path) ?? path
+    const pinned = this.pinnedAt.has(sessionId)
+    try {
+      await this.options.setPin(sessionId, !pinned, [...this.nativeByPath.values()])
+      if (this.disposed) return
+      if (pinned) this.pinnedAt.delete(sessionId)
+      else this.pinnedAt.set(sessionId, new Date().toISOString())
+      this.notice = pinned ? `Unpinned “${title}”.` : `Pinned “${title}”.`
+    } catch (error) {
+      if (this.disposed) return
+      this.notice = error instanceof Error ? error.message : String(error)
+    }
+    this.options.changed()
+    if (!this.disposed) await this.load((this.abort ??= new AbortController()).signal, true)
   }
 
   private async act(path: string, status: SessionStatusEntry, action: 'pause' | 'end'): Promise<void> {

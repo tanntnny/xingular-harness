@@ -15,6 +15,7 @@ import { TreePicker } from './treePicker'
 import { createCommandPage, type CommandPageId } from './commandPages'
 import { pageOverlayOptions } from './dialogGeometry'
 import type { SessionStatusEntry } from '../../sessions/sessionStatus'
+import type { SessionPin } from '../../sessions/pins'
 import { ResumeSessionsPage } from './sessionPicker'
 import type { SkillEntry } from './skillInvocation'
 import type { TerminalRuntime } from './runtime'
@@ -449,6 +450,13 @@ export function createTerminalCommands(host: TerminalCommandHost) {
                 },
                 pause: async entry => { if (entry.sessionId) await host.control('terminal.sessions.pause', { sessionId: entry.sessionId }) },
                 end: async entry => { if (entry.sessionId) await host.control('terminal.sessions.end', { sessionId: entry.sessionId }) },
+                pins: async (nativeSessionIds, signal) => {
+                  const reply = await host.control<{ pins: SessionPin[] }>('terminal.sessions.pins.list', { nativeSessionIds, sessionDir: host.sessionDirectory() })
+                  return signal.aborted ? [] : reply.pins
+                },
+                setPin: async (sessionId, pinned, catalog) => {
+                  await host.control('terminal.sessions.pins.set', { sessionId, pinned, catalog, sessionDir: host.sessionDirectory() })
+                },
                 select: (selectedPath, selectedStatus) => done({ path: selectedPath, ...(selectedStatus ? { status: selectedStatus } : {}) }),
                 cancel: () => done(undefined),
                 changed: host.changed

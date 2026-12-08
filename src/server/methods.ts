@@ -27,6 +27,7 @@ import { listCommands } from '../commands/list'
 import { selectHistory } from '../sessions/history'
 import { endSession, pauseSession } from '../sessions/sessionControl'
 import { sessionStatuses } from '../sessions/sessionStatus'
+import { pinsAmong, setPin } from '../sessions/pins'
 import { runsSince } from '../sessions/runIndex'
 import { findRun, listRuns, loadRun, pendingDecisions, readEvents, runFamily, snapshot, updateRun } from '../sessions/runStore'
 import type { SubagentInput } from '../sessions/subagents'
@@ -51,6 +52,7 @@ import { questionOptionSchema } from '../sessions/contracts'
 import type { QuestionInput } from '../sessions/registry'
 import type { Handler } from './rpc'
 import { filesMethods } from '../files/methods'
+import { syncMethods } from './syncMethods'
 const questionAnswer = (value: unknown): { selected: string[]; text?: string; notes?: Record<string, string> } => {
   const answer = value && typeof value === 'object' && !Array.isArray(value) ? value as Params : {}
   return {
@@ -662,6 +664,13 @@ export function methods(harness: Harness): Record<string, Handler> {
     },
     'sessions.followUp.clear': (params: Params) => ({ removed: sessions.live.clearQueue(text(params, 'sessionId')) }),
     'sessions.history': (params: Params) => ({ sessionFile: selectHistory({ sessionDir: text(params, 'sessionDir'), resume: params.resume ?? null }) }),
+    // Session pins (specs/session-pins): a person's bookmark on one saved session in one catalog. A turn never
+    // reads them, so they are not part of a run, a prompt or a snapshot.
+    'sessions.pins.list': (params: Params) => ({ pins: pinsAmong({ root: root() }, text(params, 'catalogId'), params.sessionIds) }),
+    'sessions.pins.set': async (params: Params) => {
+      const pin = await setPin({ root: root() }, { catalogId: params.catalogId, sessionId: params.sessionId, pinned: params.pinned, catalog: params.catalog })
+      return { sessionId: text(params, 'sessionId'), pinned: Boolean(pin), pinnedAt: pin?.pinnedAt ?? null }
+    },
     // The commands that need no model act on the saved history; see sessions/control.ts.
     'sessions.tree': (params: Params) => control.tree(sessionRef(params)),
     'sessions.navigate': (params: Params) => { sessions.live.yieldHistory({ sessionDir: sessionRef(params).sessionDir }); return control.navigate({ ...sessionRef(params), entryId: text(params, 'entryId') }) },
@@ -711,7 +720,9 @@ export function methods(harness: Harness): Record<string, Handler> {
     // ADR-0083 phase 3: a client terminal's reply may outlive its window.
     'terminal.detach': (params: Params) => terminals.detach(text(params, 'sessionId')),
     'terminal.detached': () => ({ sessions: terminals.detached() }),
-    'terminal.takeRelaunch': (params: Params) => terminals.takeRelaunch(text(params, 'sessionId'))
+    'terminal.takeRelaunch': (params: Params) => terminals.takeRelaunch(text(params, 'sessionId')),
+
+    ...syncMethods(harness)
   }
 
   const overlap = Object.keys(foundation).find(name => name in builtins)

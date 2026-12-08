@@ -183,6 +183,9 @@ async function main(): Promise<number> {
   if (command === 'desktop') return (await import('./desktop/cli')).runDesktopCli(rest)
   if (command === 'worktree') return runWorktreeCli(rest)
   if (command === 'specs') return (await import('./specs/cli')).runSpecsCli(rest)
+  if (command === 'devices') return (await import('./sync/cli')).runDevicesCli(rest)
+  if (command === 'sync') return (await import('./sync/cli')).runSyncCli(rest)
+  if (command === 'handoff') return (await import('./sync/cli')).runHandoffCli(rest)
   if (command === 'profile') return runProfileCli(rest, { ask: terminalAsk() })
   process.stdout.write(USAGE)
   return command ? 2 : 0

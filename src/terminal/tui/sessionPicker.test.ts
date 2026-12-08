@@ -183,6 +183,104 @@ describe('resume session picker', () => {
     page.dispose()
   })
 
+  async function pinPicker() {
+    const directory = await temporaryDirectory()
+    const sessions: SessionInfo[] = []
+    for (const [id, name, ago] of [['native-a', 'Oldest conversation', 600], ['native-b', 'Middle conversation', 300], ['native-c', 'Newest conversation', 0]] as const) {
+      const sessionPath = join(directory, `${id}.jsonl`)
+      await writeFile(sessionPath, 'x'.repeat(100))
+      sessions.push({ path: sessionPath, id, cwd: '/workspace/fixture-project', name, created: new Date(0), modified: new Date(Date.now() - ago * 1000), messageCount: 1, firstMessage: name, allMessagesText: name })
+    }
+    const pins = new Map<string, string>()
+    const setPin = vi.fn(async (sessionId: string, pinned: boolean) => {
+      if (pinned) pins.set(sessionId, new Date(Date.UTC(2026, 0, 1) + pins.size * 1000).toISOString())
+      else pins.delete(sessionId)
+    })
+    const page = new ResumeSessionsPage({
+      theme: () => theme, cwd: () => '/workspace/fixture-project', branch: () => 'main',
+      listSessions: async () => sessions,
+      pins: async () => [...pins].map(([sessionId, pinnedAt]) => ({ sessionId, pinnedAt })),
+      setPin, select: vi.fn(), cancel: vi.fn(), changed: vi.fn()
+    })
+    page.activate()
+    await vi.waitFor(() => expect(page.render(100, 24).map(stripTerminalSequences).join('\n')).toContain('Newest conversation'))
+    return { page, pins, setPin }
+  }
+
+  it('pins the selected session with one key, without resuming, pausing or ending it', async () => {
+    const { page, pins, setPin } = await pinPicker()
+    expect(page.hint()).toContain('Ctrl+B pin')
+    expect(page.handleInput('\x02')).toBe(true)
+    await vi.waitFor(() => expect(pins.has('native-a')).toBe(true))
+    expect(setPin).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(page.render(100, 24).map(stripTerminalSequences).some(line => line.trim() === 'Pinned')).toBe(true))
+    const lines = page.render(100, 24).map(stripTerminalSequences)
+    // The pinned row reads as pinned and is still the selected one.
+    expect(lines.find(line => line.includes('Oldest conversation'))).toContain('pinned')
+    expect(lines.find(line => line.includes('Oldest conversation'))).toContain('❯')
+    expect(page.hint()).toContain('Pinned “Oldest conversation”.')
+    // A second press unpins it, and the heading goes with the last pin.
+    expect(page.handleInput('\x02')).toBe(true)
+    await vi.waitFor(() => expect(pins.has('native-a')).toBe(false))
+    await vi.waitFor(() => expect(page.render(100, 24).map(stripTerminalSequences)).not.toContain('Pinned'))
+    page.dispose()
+  })
+
+  it('lists the newest pin first and keeps the rest in catalog order', async () => {
+    const { page, pins } = await pinPicker()
+    page.handleInput('\x02')
+    await vi.waitFor(() => expect(pins.size).toBe(1))
+    await vi.waitFor(() => expect(page.render(100, 24).map(stripTerminalSequences).some(line => line.trim() === 'Pinned')).toBe(true))
+    // The pin moved the first row into the group; the selection stayed on it, so move down to the next row.
+    page.handleInput('\x1b[B')
+    page.handleInput('\x02')
+    // The list reads again after a write, so wait for the second pinned row rather than for the write.
+    await vi.waitFor(() => expect(page.render(100, 24).map(stripTerminalSequences).filter(line => line.includes(' pinned')).length).toBe(2))
+    const lines = page.render(100, 24).map(stripTerminalSequences)
+    const heading = lines.findIndex(line => line.trim() === 'Pinned')
+    const middle = lines.findIndex(line => line.includes('Middle conversation'))
+    const oldest = lines.findIndex(line => line.includes('Oldest conversation'))
+    const newest = lines.findIndex(line => line.includes('Newest conversation'))
+    expect(heading).toBeGreaterThanOrEqual(0)
+    expect(middle).toBeGreaterThan(heading)
+    expect(oldest).toBeGreaterThan(middle)
+    expect(newest).toBeGreaterThan(oldest)
+    page.dispose()
+  })
+
+  it('keeps the list usable when pins cannot be read, and names a failed write', async () => {
+    const directory = await temporaryDirectory()
+    const sessionPath = join(directory, 'session.jsonl')
+    await writeFile(sessionPath, 'x'.repeat(100))
+    const info: SessionInfo = { path: sessionPath, id: 'native-1', cwd: '/workspace/fixture-project', name: 'One conversation', created: new Date(0), modified: new Date(), messageCount: 1, firstMessage: 'hi', allMessagesText: 'hi' }
+    const page = new ResumeSessionsPage({
+      theme: () => theme, cwd: () => '/workspace/fixture-project', branch: () => 'main',
+      listSessions: async () => [info],
+      pins: async () => { throw new Error('The pins of this catalog could not be read.') },
+      setPin: vi.fn(async () => undefined),
+      select: vi.fn(), cancel: vi.fn(), changed: vi.fn()
+    })
+    page.activate()
+    await vi.waitFor(() => expect(page.render(100, 20).map(stripTerminalSequences).join('\n')).toContain('One conversation'))
+    // No pin action while the store cannot be read, and the row still resumes.
+    expect(page.hint()).not.toContain('Ctrl+B')
+    expect(page.handleInput('\x02')).toBe(false)
+    page.dispose()
+
+    const failing = new ResumeSessionsPage({
+      theme: () => theme, cwd: () => '/workspace/fixture-project', branch: () => 'main',
+      listSessions: async () => [info], pins: async () => [],
+      setPin: async () => { throw new Error('The pin was not saved.') },
+      select: vi.fn(), cancel: vi.fn(), changed: vi.fn()
+    })
+    failing.activate()
+    await vi.waitFor(() => expect(failing.render(100, 20).map(stripTerminalSequences).join('\n')).toContain('One conversation'))
+    failing.handleInput('\x02')
+    await vi.waitFor(() => expect(failing.hint()).toBe('The pin was not saved.'))
+    expect(failing.render(100, 20).map(stripTerminalSequences).join('\n')).toContain('One conversation')
+    failing.dispose()
+  })
+
   it('offers no pause or end keys without handlers, and still lists when statuses fail', async () => {
     const { page } = await pickerWith([], { statuses: async () => { throw new Error('offline') } })
     expect(page.hint()).toBe('↑/↓ select · type to search · Enter resume')

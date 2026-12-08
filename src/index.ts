@@ -71,6 +71,57 @@ export { Monitors, MONITOR, MONITOR_WAIT, MONITOR_STOP, MONITOR_TOOLS, type Moni
 export { BUILTIN_PROFILES } from './agents/builtin'
 export { PROFILE_COLORS, createProfile, listProfiles, parseProfile, profileDirs, removeProfile, resolveProfile, type AgentProfile, type ProfileColor, type ProfileListing, type ProfileProblem, type ProfileScope, type ProfileSource, type ProfileVariant } from './agents/profiles'
 export { continuationOf, type Continuation, type ContinuationBlock } from './sessions/continuation'
+export { HlcClock, compareHlc, formatHlc, parseHlc, type HlcStamp } from './sync/hlc'
+export {
+  blindBlobId,
+  computeSas,
+  generateVaultKey,
+  openVaultBytes,
+  openVaultJson,
+  sealVaultBytes,
+  sealVaultJson,
+  sha256Hex,
+  unwrapVaultKeyWithPassphrase,
+  vaultFingerprint,
+  wrapVaultKeyWithPassphrase,
+  type WrappedVaultKey
+} from './sync/crypto'
+export { DeviceRegistry, type DeviceSecrets, type JoinOfferPayload } from './sync/devices'
+export { SyncEngine } from './sync/engine'
+export { FolderTransport } from './sync/folderTransport'
+export { ObjectStoreTransport, type ObjectStoreOptions } from './sync/objectStoreTransport'
+export { PeerServer, PeerSyncTransport, callPeerRpc, pingPeer, pollPairingDecision, type PeerRpcHandler } from './sync/peerTransport'
+export { SyncServerTransport, type SyncServerOptions } from './sync/serverTransport'
+export { createSessionsSyncAdapter, mergePiJsonl } from './sync/adapters/sessionsAdapter'
+export { createTreeSyncAdapter, createWikiSyncAdapter, HostSyncOutbox, type HostSyncRecord } from './sync/adapters/storeAdapters'
+export {
+  DEFAULT_SYNC_POLICY,
+  shouldSyncSession,
+  type DeviceInfo,
+  type PairOffer,
+  type PendingPairRequest,
+  type RemoteLogBatch,
+  type SyncAdapterContext,
+  type SyncBlobRef,
+  type SyncConflict,
+  type SyncDecision,
+  type SyncLogEntry,
+  type SyncNamespaceAdapter,
+  type SyncPolicy,
+  type SyncStatus,
+  type SyncTransport,
+  type SyncTransportConfig
+} from './sync/types'
+export { captureGitDelta, hydrateGitDelta, isGitWorkingTree, type GitWorkspaceDelta, type HydratedWorktree } from './handoff/gitDelta'
+export {
+  SessionHandoffService,
+  handoffContinuationSection,
+  type AcceptHandoffResult,
+  type IncomingHandoffSummary,
+  type SessionHandoffBundle,
+  type SessionLease
+} from './handoff/service'
+export { PeerRemoteAttach, type RemoteLiveSessionInfo } from './remote/peerAttach'
 export { webTools, WEB_PLUGIN, WEB_SEARCH_KEY, type WebToolOptions } from './web/tools'
 export { safeRequest, type WebRequest, type WebResponse } from './web/safeRequest'
 

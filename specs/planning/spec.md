@@ -119,9 +119,10 @@ The planning folder is `<cwd>/.xagent/plan/`. `cwd` is the conversation's workin
 
 - "Start implementing the plan in `.xagent/plan/<slug>/plan.md`" is an ordinary message in a normal
   turn. The agent reads the file itself.
-- "Revise the plan together" is an ordinary message in a plan turn, and the agent edits the same
-  `plan.md`.
-- The Harness adds no hidden note and keeps no approval state.
+- To request changes, the person types a message in a plan turn, and the agent edits the same
+  `plan.md`. There is no stock Revise action.
+- The Harness adds no hidden approval to messages. An explicit Next steps dismissal, if offered,
+  closes only the offer; it does not modify the plan.
 
 ### Planning files belong to the person
 
@@ -134,8 +135,8 @@ The plan section (`PLAN_INSTRUCTIONS`):
 - names the folder, the layout and the one-plan rule;
 - says to read before replacing;
 - asks the agent to link Sketch drafts from `ask_user`;
-- asks the agent to end a ready plan with `next_steps`: "Start implementing" with `mode: 'normal'`,
-  and "Revise the plan together" with `mode: 'plan'`.
+- asks the agent to end a ready plan with one or two contextual `next_steps` actions, ordinarily
+  "Start implementing" with `mode: 'normal'`, optionally alongside "View plan" when useful.
 
 ### Removed
 
@@ -241,7 +242,7 @@ In Plan mode, the agent can make a design with `design_import_html {file:
 After a plan is ready, the person answers in the chat:
 - "Start implementing the plan in `.xagent/plan/share/plan.md`" runs a normal turn in which the agent
   reads that file.
-- "Revise the plan together" runs a plan turn in which the agent edits the same `plan.md`.
+- Typed feedback in Plan mode runs a plan turn in which the agent edits the same `plan.md`.
 
 The person may edit `plan.md` first, and the agent works from what is in the file.
 

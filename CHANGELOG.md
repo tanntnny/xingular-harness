@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Saved sessions can be pinned in `/session`.** `Ctrl+B` pins or unpins the selected session, pinned
+  rows sit in a `Pinned` group above the rest (newest pin first, marked `pinned` at the row edge), and
+  the pin survives the terminal exiting until it is removed. Pins belong to one history folder, are
+  kept by the Harness under `sessions/pins/` for `sessions.pins.list` and `sessions.pins.set`, and are
+  never part of a prompt, a tool or a run record (`specs/session-pins`).
+
+- **A required `$skill` resolves as `skill_load` does.** The required-skills section read a skill only
+  from the run's pinned variant and the shipped skills, so a skill from `.agents/skills`, the registry,
+  a plugin or a package was reported "unavailable in this session" while `skill_load` and the `$`
+  picker offered it. `Launch.discoveredSkills` carries the session's discovered skill paths into the
+  compiler, which passes them to `readSkillFile`.
+
 - Successful Edit and Write calls record exact added and deleted line counts when the text diff can be measured. The terminal run log shows the counts per call, including for overwrites and work outside Git.
 
 - **Plans are files; decisions are messages.** Plan Mode writes only the planning folder

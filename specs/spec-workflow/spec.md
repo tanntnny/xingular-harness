@@ -47,8 +47,9 @@ normal turn. In Plan mode, its plan file says which specs, scenarios and frames 
 
 When the draft is written, the agent runs `xagent specs check`. It then ends with `next_steps`:
 - open `{changes: {scope: 'uncommitted', paths: ['<root>specs/']}}` as "Review the spec changes";
-- the reply "Approve the spec";
-- the reply "Revise the spec: " with `send: false`.
+- the reply "Approve the spec".
+
+The person can type feedback in the composer instead of approving.
 
 If the spec files were already committed without approval, the open step uses the `branch` scope
 instead, so the person still sees the change.
@@ -144,7 +145,7 @@ After `plan-spec` writes a spec, the person opens "Review the spec changes" and 
 under `specs/`, as uncommitted changes. Boards are listed by frame.
 
 - **Check:**
-  - The skill text names `xagent specs check` and `next_steps` with the three steps above.
+  - The skill text names `xagent specs check` and `next_steps` with the two actions above, without a canned Revise action.
   - In a fixture checkout with a new `specs/share/spec.md`, an edited board and an unrelated edit,
     `changes.status {scope: 'uncommitted', paths: ['specs/']}` lists the two spec files only. The
     board has a frame summary.

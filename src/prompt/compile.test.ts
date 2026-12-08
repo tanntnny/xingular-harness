@@ -226,6 +226,20 @@ test('a required skill is loaded into the request from the pinned variant', () =
   expect(SECTION_ORDER.requiredSkills).toBeLessThan(SECTION_ORDER.wiki)
 })
 
+test('a required skill the session discovered loads as skill_load finds it, not only from the variant', () => {
+  const env = setup()
+  const materialised = scoped(env)
+  const folder = join(env.root, 'discovered', 'design-review')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'SKILL.md'), '---\nname: design-review\ndescription: critique before changing\n---\nCritique before changing.\n')
+  const remaining = compile(env, agent(), hosted({ requiredSkills: [{ name: 'design-review' }] }), materialised).sections.find((entry) => entry.id === 'required-skills')!
+  expect(remaining.body).toContain('design-review: this skill is unavailable in this session.')
+  const section = compile(env, agent(), hosted({ requiredSkills: [{ name: 'design-review' }], discoveredSkills: [folder] }), materialised).sections.find((entry) => entry.id === 'required-skills')!
+  expect(section.body).toContain('Critique before changing.')
+  expect(section.body).not.toContain('unavailable')
+  expect(section.sources).toEqual([{ id: 'design-review', kind: 'skill', revision: materialised.fingerprint }])
+})
+
 test('a required skill that is not in the session is reported honestly and names are deduplicated', () => {
   const env = setup()
   const materialised = scoped(env)
