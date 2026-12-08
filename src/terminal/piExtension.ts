@@ -832,7 +832,7 @@ export default async function (pi: ExtensionAPI, planRun?: TerminalPlanRunState,
     }
   })
   // Next steps are recorded on the harness run; the socket carries the offer and the controller names the run.
-  const next = nextStepsTool({ runId: '', cwd: process.cwd(), emit: (_type, payload) => terminalCall('next_steps', { steps: payload.steps }) })
+  const next = nextStepsTool({ runId: '', cwd: process.cwd(), emit: (_type, payload) => terminalCall('next_steps', payload) })
   pi.registerTool({
     name: next.name, label: next.label, description: next.description,
     parameters: Type.Unsafe(next.parameters(Type) as Record<string, unknown>),

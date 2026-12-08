@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { notFound } from '../core/errors'
 import { newId, now, readJson, readJsonOr, safeId, writeJson } from '../core/fs'
 import { compareText, lines } from '../core/text'
-import { isActiveStatus, runEventSchema, runRecordSchema, stopCodeOf, upgradeRunRecord, usagePayloadSchema, type RunEvent, type RunRecord, type RunStopCode, type UsagePayload } from './contracts'
+import { isActiveStatus, nextStepsOfferedPayload, runEventSchema, runRecordSchema, stopCodeOf, upgradeRunRecord, usagePayloadSchema, type RunEvent, type RunRecord, type RunStopCode, type UsagePayload } from './contracts'
 import { readAllRuns, recordRun, runsForSession } from './runIndex'
 
 export function runDir(root: string, runId: string): string {
@@ -64,6 +64,7 @@ function ordered(record: RunRecord): RunRecord {
     ...(record.changeSummary ? { changeSummary: record.changeSummary } : {}),
     ...(record.reviewComments?.length ? { reviewComments: record.reviewComments } : {}),
     ...(record.nextSteps?.length ? { nextSteps: record.nextSteps } : {}),
+    ...(record.nextStepsOffer ? { nextStepsOffer: record.nextStepsOffer } : {}),
     ...(record.planFiles?.length ? { planFiles: record.planFiles } : {}),
     ...(record.planOutcome ? { planOutcome: record.planOutcome } : {}),
     ...(record.planFile ? { planFile: record.planFile } : {})
@@ -109,6 +110,10 @@ function readRecord(path: string): RunRecord | null {
 export function loadRun(root: string, runId: string): RunRecord {
   const record = readRecord(recordPath(root, runId))
   if (!record) throw notFound('Run')
+  const offer = record.nextStepsOffer
+  if (offer && !offer.dismissed && !isActiveStatus(record.status) && readEvents(root, runId).some(event => isDismissal(event, record, offer.offerId))) {
+    offer.dismissed = true
+  }
   return record
 }
 
@@ -220,8 +225,8 @@ export function executionEvents(events: readonly RunEvent[]): RunEvent[] {
  */
 export function persistEvent(root: string, event: RunEvent): boolean {
   const record = loadRun(root, event.runId)
-  if (!isActiveStatus(record.status)) {
-    event.native = { hostIgnored: 'run_already_ended', event: event.native ?? null }
+  if (!isActiveStatus(record.status) || event.type === 'next_steps.dismissed') {
+    event.native = { hostIgnored: isActiveStatus(record.status) ? 'host_resolution_only' : 'run_already_ended', event: event.native ?? null }
     appendEvent(root, event)
     return false
   }
@@ -253,8 +258,11 @@ export function persistEvent(root: string, event: RunEvent): boolean {
     changed = true
   }
   // The last Next steps a reply offered, and the files it wrote into its planning folder.
-  if (event.type === 'next_steps.offered' && Array.isArray((event.payload as { steps?: unknown }).steps)) {
-    record.nextSteps = (event.payload as { steps: NonNullable<RunRecord['nextSteps']> }).steps
+  if (event.type === 'next_steps.offered') {
+    const { steps, offerId, title, description } = nextStepsOfferedPayload.parse(event.payload)
+    record.nextSteps = steps
+    if (offerId) record.nextStepsOffer = { offerId, ...(title !== undefined ? { title } : {}), ...(description !== undefined ? { description } : {}) }
+    else delete record.nextStepsOffer
     changed = true
   }
   if (event.type === 'planning.file.saved') {
@@ -429,8 +437,34 @@ export function runFamily(root: string, runId: string): RunFamilySnapshot {
 
 export function snapshot(root: string, runId: string): RunSnapshot {
   const run = loadRun(root, runId)
-  const events = executionEvents(readEvents(root, runId))
+  const stored = readEvents(root, runId)
+  const events = executionEvents(stored)
+  // A person's resolution follows the outcome; late execution events do not belong in replay.
+  const offer = run.nextStepsOffer
+  const receipt = offer?.dismissed ? stored.find(event => isDismissal(event, run, offer.offerId)) : undefined
+  if (receipt && !events.includes(receipt)) events.push(receipt)
   return { run, events, lastSequence: events.reduce((highest, event) => Math.max(highest, event.sequence), -1) }
+}
+
+function isDismissal(event: RunEvent, record: RunRecord, offerId: string): boolean {
+  const payload = event.payload as { runId?: string; offerId?: string } | null
+  return event.type === 'next_steps.dismissed' && event.sessionId === record.sessionId && event.runId === record.id
+    && payload?.runId === record.id && payload.offerId === offerId
+    && (event.native as { hostIgnored?: unknown } | null | undefined)?.hostIgnored === undefined
+}
+
+/** Append a person-owned resolution to a settled run. The event is authoritative on recovery. */
+export function appendNextStepsDismissal(root: string, record: RunRecord, offerId: string): RunEvent {
+  const events = readEvents(root, record.id)
+  const sequence = events.reduce((highest, event) => Math.max(highest, event.sequence + 1), 0)
+  const event = runEventSchema.parse({ id: newId(), runId: record.id, sessionId: record.sessionId, sequence, timestamp: now(), type: 'next_steps.dismissed', payload: { runId: record.id, offerId } })
+  appendEvent(root, event)
+  try {
+    writeJson(recordPath(root, record.id), ordered({ ...record, nextStepsOffer: { ...record.nextStepsOffer, offerId, dismissed: true } }))
+  } catch {
+    // The appended resolution is still returned on replay if the record snapshot couldn't be updated.
+  }
+  return event
 }
 
 export interface RunListFilter {

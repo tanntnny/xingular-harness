@@ -49,7 +49,8 @@ import { TranscriptModel, type TodoEntry, type TranscriptItem } from './model'
 import { matchPalette, type PaletteItem } from './palette'
 import { completeFilePaths, formatPathCompletion, type PathCompletionItem } from './pathCompletion'
 import { TurnFooter, type TurnFooterView } from './turnFooter'
-import type { NextStep } from '../../sessions/contracts'
+import type { NextStep, NextStepsOffer } from '../../sessions/contracts'
+import { nextStepFile } from '../../tools/nextSteps'
 import { QuestionDockState, questionAnswerRefusal, type QuestionDockQuestion, type QuestionDockView } from './questionDockState'
 import { formatLinkLocation, linkLocation, linkTarget, openLink as openWithDefaultHandler, resolvePathInBases, type LinkLocation, type LinkTarget } from '../../core/links'
 import { displayPath, IMAGE_HINT, linkHint } from './linkHover'
@@ -2175,11 +2176,12 @@ export class OpenTuiApplication {
   private async refreshFooter(): Promise<void> {
     const generation = this.footerGeneration
     try {
-      const footer = await controlCall<{ runId: string | null; planFile?: { path: string; absolutePath: string; title: string | null }; changeSummary?: { files: number; additions: number; deletions: number }; nextSteps?: NextStep[] }>('terminal.turn.footer')
-      if (generation !== this.footerGeneration || this.stopped || !this.session.isIdle || !footer.runId) return
+      const footer = await controlCall<{ runId: string | null; planFile?: { path: string; absolutePath: string; title: string | null }; changeSummary?: { files: number; additions: number; deletions: number }; nextSteps?: NextStep[]; nextStepsOffer?: NextStepsOffer; offerRunId?: string }>('terminal.turn.footer')
+      if (generation !== this.footerGeneration || this.stopped || !this.session.isIdle) return
       this.turnFooter.show({
         ...(footer.planFile ? { plan: { title: footer.planFile.title ?? 'Plan draft', path: footer.planFile.path, absolutePath: footer.planFile.absolutePath } } : {}),
         ...(footer.changeSummary ? { changes: footer.changeSummary } : {}),
+        ...(footer.nextStepsOffer && (footer.offerRunId ?? footer.runId) ? { offer: { ...footer.nextStepsOffer, runId: (footer.offerRunId ?? footer.runId)! } } : {}),
         steps: footer.nextSteps ?? []
       })
       this.change()
@@ -2200,12 +2202,35 @@ export class OpenTuiApplication {
 
   /** A Next step pressed in the strip: a reply is sent as the person's own message. */
   private actOnStep(action: Exclude<ReturnType<TurnFooter['handle']>, null>): void {
-    if (action.kind === 'dismiss') { this.footerGeneration += 1; this.turnFooter.clear(); this.change(); return }
+    if (action.kind === 'hide') { this.footerGeneration += 1; this.turnFooter.clear(); this.change(); return }
     if (action.kind === 'open-plan') { this.attempt(() => this.readFileInReader(action.plan.absolutePath, action.plan.path)); return }
+    if (action.kind === 'decline') {
+      const view = this.turnFooter.view
+      const offer = view?.offer
+      if (!view || !offer || offer.dismissed) return
+      this.attempt(async () => {
+        const { runId, offerId } = offer
+        await this.dismissNextSteps({ runId, offerId })
+        const current = this.turnFooter.view
+        if (!current || current.offer?.runId !== runId || current.offer.offerId !== offerId) return
+        this.footerGeneration += 1
+        this.turnFooter.show({ ...current, offer: { ...offer, dismissed: true }, steps: [] })
+        this.change()
+      })
+      return
+    }
     if (action.kind === 'open') {
       const target = action.step.target
-      if ('file' in target) this.notify(target.file)
-      else this.attempt(() => this.commands!.execute(`/changes ${target.changes.scope && typeof target.changes.scope === 'string' ? target.changes.scope : ''} ${(target.changes.paths ?? []).join(' ')}`.trim()))
+      this.attempt(async () => {
+        if ('file' in target) {
+          const path = nextStepFile(this.runtime?.cwd ?? process.cwd(), target.file)
+          if (!path) throw new Error('The offered file is no longer available in this working folder.')
+          await this.readFileInReader(path, target.file)
+        } else {
+          const { scope, paths = [] } = target.changes
+          await this.commands!.openChanges(typeof scope === 'object' ? { scope: 'turn', turnId: scope.turn, paths } : { scope: scope ?? 'uncommitted', paths })
+        }
+      })
       return
     }
     const step = action.step
@@ -2215,6 +2240,10 @@ export class OpenTuiApplication {
     this.footerGeneration += 1
     this.turnFooter.clear()
     this.submit(step.message)
+  }
+
+  private dismissNextSteps(target: { runId: string; offerId: string }) {
+    return controlCall<typeof target>('terminal.nextSteps.dismiss', target)
   }
 
   private enqueuePlan(brief: string, images?: TerminalImage[]): void {
@@ -2391,7 +2420,7 @@ export class OpenTuiApplication {
     return this.input(() => {
       const step = this.turnFooter.view?.steps[index]
       if (this.bashMode || this.host.hasOverlay() || !step) return false
-      this.actOnStep(step.kind === 'open' ? { kind: 'open', step } : edit || step.send === false ? { kind: 'fill', step } : { kind: 'send', step })
+      this.actOnStep(step.kind === 'open' ? { kind: 'open', step } : step.kind === 'dismiss' ? { kind: 'decline' } : edit || step.send === false ? { kind: 'fill', step } : { kind: 'send', step })
       return true
     })
   }

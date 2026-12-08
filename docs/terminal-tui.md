@@ -166,10 +166,11 @@ ends with the agent's explanation and no plan.
 
 Under a ready plan, a line shows the Plan draft's title and path. Press Enter with an empty composer,
 or click the line, to read it in the reader; edit it in your own editor like any file. The agent's
-Next steps follow as a numbered strip, for example `1 Start implementing · 2 Revise the plan
-together`: Alt+1–4 sends that step as your own message (switching Plan Mode off or on when the step
-says so), Alt+Shift+1–4 puts its text in the composer, and Escape dismisses the strip. Any message
-you send clears it. There is no plan review page and no `/plan review`.
+Next steps appear as a numbered strip with optional context, for example `1 Start implementing · 2 View plan`.
+Alt+1 or Alt+2 chooses a reply, opens a file or Changes, or declines the offer, depending on the action.
+A reply is sent as your own message and switches execution mode only if the action specifies it. Alt+Shift+number
+puts a reply in the composer for editing. A decline replaces the controls with **Declined** across reopening,
+without sending a message or deleting the draft. Escape only hides the strip. Sending a new message clears it.
 
 In a question, a choice with a linked Sketch draft shows its path; `o` opens the focused choice's file
 in the reader as source. The terminal never opens a sketch in your browser.

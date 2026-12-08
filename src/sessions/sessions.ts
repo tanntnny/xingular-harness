@@ -720,6 +720,7 @@ export class Sessions {
       if (error instanceof WorkSliceError) throw invalid(error.message)
       throw error
     }
+    const userInput = Boolean(input.text.trim()) && !input.automatic && !input.command && (input.run.trigger == null || input.run.trigger === 'user')
     const continuation = input.continueFrom ? continueInput(root, input) : null
     const previousRun = continuation ? loadRun(root, continuation.runId) : null
     const workspaceRoot = previousRun?.workspaceRoot
@@ -970,7 +971,7 @@ export class Sessions {
       ...(input.hiddenNotes ?? [])
     ]
     const hiddenNotes = extraNotes.length ? extraNotes : undefined
-    const run = this.options.runs.start(input.run.sessionId, runId)
+    const run = this.options.runs.start(input.run.sessionId, runId, { userInput })
     if (run.finished) return { runId, nativeSessionId: null }
     if (variant?.untrustedPlugins.length) {
       run.emit('extension.notice', { kind: 'notify', level: 'warning', text: `Harness plugins not loaded until their code is trusted: ${variant.untrustedPlugins.join(', ')}.` })

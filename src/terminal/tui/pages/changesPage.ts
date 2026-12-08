@@ -13,6 +13,7 @@ import type { TabInfo } from '../chrome'
 import type { TerminalPage } from '../page'
 
 export type ChangesPageScope = 'uncommitted' | 'turn' | 'branch'
+export interface ChangesSelection { scope: ChangesPageScope; paths: string[]; turnId?: string }
 
 export interface ChangesPageOptions {
   theme(): Theme
@@ -24,6 +25,7 @@ export interface ChangesPageOptions {
   close?(): void
   scope?: ChangesPageScope
   paths?: string[]
+  turnId?: string
 }
 
 const TABS: Record<ChangesPageScope, TabInfo> = {
@@ -73,9 +75,13 @@ export class ChangesPage implements TerminalPage {
   /** The comments waiting to be sent. */
   pending(): readonly ReviewComment[] { return this.comments }
 
+  private targetScope() {
+    return this.scope === 'turn' && this.options.turnId ? { turn: this.options.turnId } : this.scope
+  }
+
   async reload(): Promise<void> {
     try {
-      this.status = await this.options.call<ChangesStatus | Unavailable>('terminal.changes.status', { scope: this.scope, ...(this.paths.length ? { paths: this.paths } : {}) })
+      this.status = await this.options.call<ChangesStatus | Unavailable>('terminal.changes.status', { scope: this.targetScope(), ...(this.paths.length ? { paths: this.paths } : {}) })
       this.error = undefined
       this.index = Math.min(this.index, Math.max(0, this.files().length - 1))
     } catch (error) {
@@ -96,7 +102,7 @@ export class ChangesPage implements TerminalPage {
   async openFile(index = this.index): Promise<void> {
     const file = this.files()[index]
     if (!file) return
-    const diff = await this.options.call<ChangesDiff | Unavailable>('terminal.changes.diff', { scope: this.scope, path: file.path })
+    const diff = await this.options.call<ChangesDiff | Unavailable>('terminal.changes.diff', { scope: this.targetScope(), path: file.path })
     if ('unavailable' in diff) { this.options.ui.notify(UNAVAILABLE[diff.unavailable] ?? diff.unavailable, 'warning'); return }
     const lines: Array<DiffLine & { header?: string }> = []
     for (const hunk of diff.hunks) {

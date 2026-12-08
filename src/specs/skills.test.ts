@@ -15,14 +15,15 @@ const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 describe('specflow-01 the draft is reviewed in Changes', () => {
-  it('ends a written draft with xagent specs check and the three Next steps', () => {
+  it('ends a written draft with xagent specs check and two contextual Next steps', () => {
     const plan = skill('plan-spec')
     expect(plan).toContain('xagent specs check')
     expect(plan).toContain('next_steps')
-    expect(plan).toContain('"Review the spec changes"')
+    expect(plan).toContain('"Review spec changes"')
     expect(plan).toContain("{changes: {scope: 'uncommitted', paths: ['<root>specs/']}}")
     expect(plan).toContain('"Approve the spec"')
-    expect(plan).toContain('"Revise the spec: " with `send: false`')
+    expect(plan).not.toContain('Revise the spec')
+    expect(plan).toContain('branch')
     expect(plan).toContain('xagent specs commit <capability>')
     expect(plan).toContain('Never commit an approval on your own judgment')
   })

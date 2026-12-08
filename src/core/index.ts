@@ -104,8 +104,8 @@ function schemaVersion(database: DatabaseSync): number {
 }
 
 /** Runs `work` inside one transaction, rolling back if it throws. */
-export function transaction<T>(database: DatabaseSync, work: () => T): T {
-  database.exec('BEGIN')
+export function transaction<T>(database: DatabaseSync, work: () => T, mode: 'deferred' | 'immediate' = 'deferred'): T {
+  database.exec(mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN')
   try {
     const result = work()
     database.exec('COMMIT')

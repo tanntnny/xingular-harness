@@ -628,7 +628,7 @@ export class TerminalController {
     else if (event === 'checkpoint') run.emit('checkpoint', data)
     else if (event === 'notice') run.emit('extension.notice', data)
     else if (event === 'file') run.emit('file.changed', data)
-    else if (event === 'next_steps') run.emit('next_steps.offered', { runId: run.runId, steps: data.steps })
+    else if (event === 'next_steps') run.emit('next_steps.offered', { runId: run.runId, steps: data.steps, offerId: data.offerId, title: data.title, description: data.description })
     else if (event === 'planning_file') run.emit('planning.file.saved', data)
     else if (event === 'delta') run.emit('message.delta', { messageId: String(data.id ?? ''), text: String(data.text ?? '') })
     else if (event === 'message') run.emit('message.completed', { messageId: data.id ?? randomUUID(), role: data.role ?? 'assistant', text: String(data.text) })

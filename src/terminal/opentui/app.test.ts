@@ -1861,6 +1861,51 @@ describe('OpenTuiApplication', () => {
     await app.shutdown()
   })
 
+  it('opens a file, then declines only after the receipt without sending or changing mode', async () => {
+    const app = composerApp()
+    const cwd = await mkdtemp(join(tmpdir(), 'tui-next-steps-'))
+    await writeFile(join(cwd, 'draft.md'), 'draft')
+    const view = { ...footer, offer: { runId: 'r', offerId: 'o', title: 'Plan ready', description: 'Review or decline' }, steps: [
+      { kind: 'open' as const, label: 'Open draft', target: { file: 'draft.md' } },
+      { kind: 'dismiss' as const, label: 'Later' }
+    ] }
+    const internals = app as unknown as {
+      turnFooter: { show(next: typeof view): void }; readFileInReader: ReturnType<typeof vi.fn>; dismissNextSteps: ReturnType<typeof vi.fn>;
+      submit: ReturnType<typeof vi.fn>; runtime: { cwd: string }
+    }
+    internals.runtime.cwd = cwd
+    internals.submit = vi.fn()
+    internals.readFileInReader = vi.fn(async () => undefined)
+    internals.dismissNextSteps = vi.fn().mockRejectedValueOnce(new Error('Offer superseded')).mockResolvedValueOnce({ runId: 'r', offerId: 'o' })
+    internals.turnFooter.show(view)
+    expect(app.view().turnFooter?.offer).toMatchObject({ title: 'Plan ready', description: 'Review or decline' })
+    expect(app.handleKey(alt('1'))).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(internals.readFileInReader).toHaveBeenCalledWith(expect.stringMatching(/[/]draft[.]md$/), 'draft.md')
+    expect(app.handleKey(alt('2'))).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(app.view().turnFooter?.steps).toHaveLength(2)
+    expect(app.view().items.at(-1)).toMatchObject({ level: 'error', text: 'Offer superseded' })
+    expect(app.handleKey(alt('2'))).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(internals.dismissNextSteps).toHaveBeenLastCalledWith({ runId: 'r', offerId: 'o' })
+    expect(app.view().turnFooter).toMatchObject({ offer: { dismissed: true }, steps: [] })
+    expect(app.view().planMode).toBe(false)
+    expect(internals.submit).not.toHaveBeenCalled()
+    await app.shutdown()
+    await rm(cwd, { recursive: true })
+  })
+
+  it('presents only the first two legacy actions, in order', async () => {
+    const app = composerApp()
+    const internals = app as unknown as { turnFooter: { show(view: typeof footer): void } }
+    const steps = Array.from({ length: 4 }, (_, index) => ({ ...footer.steps[0], label: `Step ${index + 1}` }))
+    internals.turnFooter.show({ ...footer, steps })
+    expect(app.view().turnFooter?.steps.map(step => step.label)).toEqual(['Step 1', 'Step 2'])
+    expect(app.handleKey(alt('3'))).toBe(false)
+    await app.shutdown()
+  })
+
   it('reports /plan review as an unknown subcommand', async () => {
     const app = new OpenTuiApplication([])
     ;(app as unknown as { enqueuePlan(brief: string): void }).enqueuePlan('review')

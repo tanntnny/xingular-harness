@@ -215,22 +215,26 @@ describe('a native SDK runtime on the actual Harness terminal socket', () => {
     faux.setResponses([
       ai.fauxAssistantMessage(ai.fauxToolCall('write', { path: 'outside.ts', content: 'changed' }), { stopReason: 'toolUse' }),
       ai.fauxAssistantMessage(ai.fauxToolCall('write', { path: '.xagent/plan/share/plan.md', content: '# Share links\n\n## Goal\nShare a page.\n' }), { stopReason: 'toolUse' }),
-      ai.fauxAssistantMessage(ai.fauxToolCall('next_steps', { steps: [
-        { kind: 'reply', label: 'Start implementing', message: 'Start implementing the plan in .xagent/plan/share/plan.md', mode: 'normal' },
-        { kind: 'reply', label: 'Revise the plan together', message: 'Revise the plan together', mode: 'plan' }
+      ai.fauxAssistantMessage(ai.fauxToolCall('next_steps', { title: 'Share links plan', description: 'Choose how to proceed', steps: [
+        { kind: 'reply', label: 'Start implementing', message: 'Start implementing the plan in .xagent/plan/share/plan.md', mode: 'normal', primary: true },
+        { kind: 'dismiss', label: 'Leave for later' }
       ] }), { stopReason: 'toolUse' }),
       ai.fauxAssistantMessage('The plan is in .xagent/plan/share/plan.md.')
     ])
     await runtime.submitPlan('Plan the work')
     expect(readFileSync(join(runtime.cwd, 'outside.ts'), 'utf8')).toBe('keep\n')
     expect(readFileSync(join(runtime.cwd, '.xagent', 'plan', 'share', 'plan.md'), 'utf8')).toContain('# Share links')
-    let footer: { runId: string | null; planFile?: { path: string; title: string | null }; nextSteps?: Array<{ label: string }> } = { runId: null }
+    let footer: { runId: string | null; planFile?: { path: string; title: string | null }; nextSteps?: Array<{ label: string }>; nextStepsOffer?: { offerId: string } } = { runId: null }
     for (let i = 0; i < 50 && !footer.planFile; i++) {
       footer = await controlCall('terminal.turn.footer')
       if (!footer.planFile) await new Promise(resolve => setTimeout(resolve, 50))
     }
     expect(footer.planFile).toMatchObject({ path: '.xagent/plan/share/plan.md', title: 'Share links' })
-    expect(footer.nextSteps?.map(step => step.label)).toEqual(['Start implementing', 'Revise the plan together'])
+    expect(footer.nextSteps?.map(step => step.label)).toEqual(['Start implementing', 'Leave for later'])
+    expect(footer.nextStepsOffer).toMatchObject({ offerId: expect.any(String), title: 'Share links plan', description: 'Choose how to proceed' })
+    const target = { runId: footer.runId, offerId: footer.nextStepsOffer?.offerId }
+    await expect(controlCall('terminal.nextSteps.dismiss', target)).resolves.toEqual(target)
+    await expect(controlCall('terminal.turn.footer')).resolves.toMatchObject({ planFile: footer.planFile, nextStepsOffer: { ...footer.nextStepsOffer, dismissed: true } })
     expect(await harness.artifacts.list()).toEqual([])
   })
 

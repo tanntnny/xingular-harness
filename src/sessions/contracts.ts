@@ -42,6 +42,7 @@ export const runEventTypeSchema = z.enum([
   'plan.draft.saved',
   'file.changed',
   'next_steps.offered',
+  'next_steps.dismissed',
   'planning.file.saved',
   'usage.updated',
   'account.status',
@@ -392,13 +393,15 @@ const artifactPayload = z.object({
 })
 const fileChangedPayload = z.object({ path: z.string(), change: z.enum(['added', 'modified', 'deleted']) })
 /** A Next step the agent offers: a reply the person can send as their own message, or something to open. */
-export const MAX_NEXT_STEPS = 4
+export const MAX_NEXT_STEPS = 2
+const MAX_LEGACY_NEXT_STEPS = 4
 export const MAX_NEXT_STEP_LABEL = 40
 export const MAX_NEXT_STEP_MESSAGE = 2_000
 export const nextStepSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('reply'),
     label: z.string().min(1).max(MAX_NEXT_STEP_LABEL),
+    primary: z.boolean().optional(),
     message: z.string().min(1).max(MAX_NEXT_STEP_MESSAGE),
     mode: z.enum(['plan', 'normal']).optional(),
     send: z.boolean().optional()
@@ -406,14 +409,21 @@ export const nextStepSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('open'),
     label: z.string().min(1).max(MAX_NEXT_STEP_LABEL),
+    primary: z.boolean().optional(),
     target: z.union([
       z.object({ file: z.string().min(1) }),
       z.object({ changes: z.object({ scope: z.union([z.enum(['uncommitted', 'branch']), z.object({ turn: z.string().min(1) })]).optional(), paths: z.array(z.string().min(1)).max(50).optional() }) })
     ])
-  })
+  }),
+  z.object({ kind: z.literal('dismiss'), label: z.string().min(1).max(MAX_NEXT_STEP_LABEL), primary: z.boolean().optional() })
 ])
 export type NextStep = z.infer<typeof nextStepSchema>
-const nextStepsOfferedPayload = z.object({ runId: z.string(), steps: z.array(nextStepSchema).min(1).max(MAX_NEXT_STEPS) })
+export const nextStepsContextSchema = z.object({ title: z.string().optional(), description: z.string().optional() })
+const nextStepsIdentitySchema = z.object({ offerId: z.string().min(1) })
+const nextStepsOfferSchema = nextStepsContextSchema.extend({ ...nextStepsIdentitySchema.shape, dismissed: z.literal(true).optional() })
+export type NextStepsOffer = z.infer<typeof nextStepsOfferSchema>
+export const nextStepsOfferedPayload = nextStepsContextSchema.extend({ runId: z.string(), steps: z.array(nextStepSchema).min(1).max(MAX_LEGACY_NEXT_STEPS), offerId: nextStepsIdentitySchema.shape.offerId.optional() })
+export type NextStepsOffered = z.infer<typeof nextStepsOfferedPayload>
 /** A file written into the conversation's planning folder (`.xagent/plan/`). */
 export const planningFileKindSchema = z.enum(['plan', 'sketch', 'design', 'other'])
 export type PlanningFileKind = z.infer<typeof planningFileKindSchema>
@@ -587,6 +597,7 @@ export const runEventPayloadSchemas = {
   'plan.draft.saved': planDraftSavedPayload,
   'file.changed': fileChangedPayload,
   'next_steps.offered': nextStepsOfferedPayload,
+  'next_steps.dismissed': nextStepsIdentitySchema.extend({ runId: z.string() }),
   'planning.file.saved': planningFileSavedPayload,
   'usage.updated': usagePayloadSchema,
   'account.status': accountStatusPayload,
@@ -721,6 +732,7 @@ export interface RunRecord {
   reviewComments?: ReviewComment[]
   /** The Next steps the reply offered: the last `next_steps` call of the run. */
   nextSteps?: NextStep[]
+  nextStepsOffer?: NextStepsOffer
   /** Files the run wrote into the planning folder, in the order first written. */
   planFiles?: PlanningFile[]
   /** How a plan turn ended: with a Plan draft (`planFile`), or with no plan. */
@@ -797,7 +809,8 @@ export const runRecordSchema = z.object({
   workspaceSnapshotEnd: z.object({ kind: z.literal('git-snapshot'), repo: z.string(), commit: z.string(), omitted: z.number().int().nonnegative().optional() }).nullish(),
   changeSummary: z.object({ files: z.number().int().nonnegative(), additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() }).nullish(),
   reviewComments: z.array(reviewCommentSchema).max(MAX_REVIEW_COMMENTS).optional(),
-  nextSteps: z.array(nextStepSchema).max(MAX_NEXT_STEPS).optional(),
+  nextSteps: z.array(nextStepSchema).max(MAX_LEGACY_NEXT_STEPS).optional(),
+  nextStepsOffer: nextStepsOfferSchema.optional(),
   planFiles: z.array(planningFileSchema).optional(),
   planOutcome: z.enum(['plan_ready', 'no_plan']).optional(),
   planFile: planningFileSchema.optional()

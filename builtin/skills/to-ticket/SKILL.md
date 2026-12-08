@@ -22,7 +22,7 @@ Do not draft tickets from unapproved files. Check whether `specs/<capability>/sp
 - What is missing: no approved version of `<capability>` yet. Why it matters: tickets are built only from an approved version, so they cannot follow a draft nobody reviewed.
 - How to approve: read the spec changes in **Changes** (the App's side panel, or `/changes specs/` in the terminal), then say "approve" in the chat; the agent records the approval with `xagent specs commit <capability>`.
 - If the spec or either board (`specs/user-flow.excalidraw`, `specs/data-flow.excalidraw`) is missing, the first step is `$plan-spec <capability>` to write it.
-- End with `next_steps`: an open step "Review the spec changes" with `{changes: {scope: 'uncommitted', paths: ['<root>specs/']}}`, and a reply step "Approve the spec" whose message is "Approve the spec for <capability>".
+- End with `next_steps`: an open step "Review spec changes" with `{changes: {scope: 'uncommitted', paths: ['<root>specs/']}}` (use `scope: 'branch'` if the draft was already committed without approval), and a reply step "Approve the spec" whose message is "Approve the spec for <capability>".
 - Offer, as a separate numbered **Decision for you**, an unapproved preview of the ticket breakdown from the current draft, clearly labelled and never written to `tickets/`.
 
 Name only screens, commands and files you have confirmed; never invent a project title.

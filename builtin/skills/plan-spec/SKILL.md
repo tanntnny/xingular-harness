@@ -25,11 +25,12 @@ Use for new capabilities and meaningful behavior changes. For a routine fix or c
 
 For a high-impact change (new trust boundary, material migration, or multiple capabilities), ask one fresh, read-only reviewer to read the spec, relevant frames and cited glossary/source without the planning chat. Ask for a short playback and evidence-backed gaps. If no independent reviewer is available, disclose that. Resolve material gaps before presenting the draft.
 
-When the draft is written, run `xagent specs check` and fix every problem it names. Then end the reply with `next_steps`, exactly these three steps:
+When the draft is written, run `xagent specs check` and fix every problem it names. Then end the reply with `next_steps` with these two actions:
 
-1. an open step "Review the spec changes" with `{changes: {scope: 'uncommitted', paths: ['<root>specs/']}}` (`<root>` is empty at the Git root, or `v1/` for a project in `v1/`); if the spec files were already committed without an approval, use `scope: 'branch'` so the person still sees them;
-2. a reply step "Approve the spec" whose message is "Approve the spec for <capability>";
-3. a reply step "Revise the spec: " with `send: false`, so the person finishes the sentence.
+1. an open step "Review spec changes" with `{changes: {scope: 'uncommitted', paths: ['<root>specs/']}}` (`<root>` is empty at the Git root, or `v1/` for a project in `v1/`); if the spec files were already committed without an approval, use `scope: 'branch'` so the person still sees them;
+2. a reply step "Approve the spec" whose message is "Approve the spec for <capability>".
+
+The person can give feedback through the composer.
 
 Say in plain words what to look at: the spec's scenarios, and which board frames changed. The person reads them in **Changes** (the App's side panel, or `/changes specs/` in the terminal), may comment on lines there, and approves by saying so in this conversation.
 

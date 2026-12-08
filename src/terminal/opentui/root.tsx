@@ -13,7 +13,7 @@ import { PACKAGE_VERSION } from '../../core/version'
 import { centeredRect } from '../tui/dialogGeometry'
 import { formatTerminalCommandLabel } from '../commandHelp'
 import type { FileCompletionView, OpenTuiApplication, OpenTuiView, PaletteView } from './app'
-import { changesLine, stepsLine, type TurnFooterView } from './turnFooter'
+import { changesLine, footerText, stepsLine, type TurnFooterView } from './turnFooter'
 import { QuestionDock } from './questionDock'
 import type { QuestionDockView } from './questionDockState'
 import { type AnsiLine, type AnsiStyle } from './ansi'
@@ -586,7 +586,7 @@ function FileCompletionList(props: { app: OpenTuiApplication; completion: FileCo
 
 /** Under a reply: the Plan draft as a file, the files it changed, and the numbered Next steps (plan-07, next-05). */
 function TurnFooterBlock(props: { app: OpenTuiApplication; footer: TurnFooterView }) {
-  const hint = () => [props.footer.plan ? 'Enter open plan' : '', props.footer.steps.length ? 'Alt+1–4 send · Alt+Shift edit' : '', 'Esc dismiss'].filter(Boolean).join(' · ')
+  const hint = () => [props.footer.plan ? 'Enter open plan' : '', props.footer.steps.length ? 'Alt+1/2 choose' : '', props.footer.steps.some(step => step.kind === 'reply') ? 'Alt+Shift+number edit' : '', 'Esc hide'].filter(Boolean).join(' · ')
   return (
     <box flexDirection='column' backgroundColor={theme.panel} borderColor={theme.dim} border={['top']} paddingX={1} flexShrink={0}>
       <Show when={props.footer.plan}>
@@ -603,8 +603,12 @@ function TurnFooterBlock(props: { app: OpenTuiApplication; footer: TurnFooterVie
       <Show when={props.footer.changes}>
         {(changes: () => NonNullable<TurnFooterView['changes']>) => <text fg={theme.dim} wrapMode='none' truncate={true}>{changesLine(changes())}</text>}
       </Show>
-      <Show when={props.footer.steps.length}>
-        <text fg={theme.accent} wrapMode='none' truncate={true}>{stepsLine(props.footer.steps)}</text>
+      <Show when={props.footer.steps.length || props.footer.offer?.dismissed}>
+        <text fg={theme.muted} wrapMode='none' truncate={true}>{footerText(props.footer.offer?.title || 'Next steps')}</text>
+        <Show when={props.footer.offer?.description}>
+          <text fg={theme.dim} wrapMode='none' truncate={true}>{footerText(props.footer.offer?.description ?? '')}</text>
+        </Show>
+        <text fg={props.footer.offer?.dismissed ? theme.muted : theme.accent} wrapMode='none' truncate={true}>{props.footer.offer?.dismissed ? 'Declined' : stepsLine(props.footer.steps)}</text>
       </Show>
       <text fg={theme.dim} wrapMode='none' truncate={true}>{hint()}</text>
     </box>

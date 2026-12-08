@@ -22,7 +22,7 @@ import { createSettingsModel } from './settingsModel'
 import { VariantPage } from './pages/variantPage'
 import { CasesPage } from './pages/casesPage'
 import { ArtifactsPage } from './pages/artifactsPage'
-import { ChangesPage, type ChangesPageScope } from './pages/changesPage'
+import { ChangesPage, type ChangesSelection } from './pages/changesPage'
 
 type ChangesPageOptionsCall = import('./pages/changesPage').ChangesPageOptions['call']
 
@@ -40,7 +40,7 @@ export function createCommandPage(host: TerminalCommandHost, id: CommandPageId, 
 }
 
 /** Construct one independent full-screen page for a slash command. */
-function buildCommandPage(host: TerminalCommandHost, call: TerminalCommandHost['control'], id: CommandPageId, options: { runId?: string; url?: string; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; contextTab?: ContextTab; pluginTab?: 'discovery' | 'installed' | 'marketplaces' | 'trust' | 'proposals'; caseQuery?: string; changes?: { scope: ChangesPageScope; paths: string[] }; close?(): void; navigate?(id: CommandPageId, runId?: string): void; showText?(title: string, text: string): Promise<void>; variant?: { manageVersions(): Promise<void>; compareVersions(from: string, to: string): Promise<void>; refine(argument: string): Promise<void>; showText(title: string, text: string): Promise<void> } }, waiting: Waiting): TerminalPage {
+function buildCommandPage(host: TerminalCommandHost, call: TerminalCommandHost['control'], id: CommandPageId, options: { runId?: string; url?: string; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; contextTab?: ContextTab; pluginTab?: 'discovery' | 'installed' | 'marketplaces' | 'trust' | 'proposals'; caseQuery?: string; changes?: ChangesSelection; close?(): void; navigate?(id: CommandPageId, runId?: string): void; showText?(title: string, text: string): Promise<void>; variant?: { manageVersions(): Promise<void>; compareVersions(from: string, to: string): Promise<void>; refine(argument: string): Promise<void>; showText(title: string, text: string): Promise<void> } }, waiting: Waiting): TerminalPage {
   const theme = () => host.ui.theme
   const notify = (message: string, type?: string) => host.ui.notify(message, type === 'error' || type === 'warning' ? type : 'info')
   switch (id) {
@@ -132,7 +132,7 @@ function buildCommandPage(host: TerminalCommandHost, call: TerminalCommandHost['
         ui: { notify, input: host.ui.input.bind(host.ui) },
         send: text => host.run(text),
         ...(options.close ? { close: options.close } : {}),
-        ...(options.changes ? { scope: options.changes.scope, paths: options.changes.paths } : {})
+        ...(options.changes ? options.changes : {})
       })
     case 'worktree':
       return new WorktreesPage({

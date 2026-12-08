@@ -77,6 +77,7 @@ import { combineWorkspaceScope, inspectRunWorkspaceWrite } from '../sessions/wor
 import type { ToolSpec } from '../tools/types'
 import { TODO_WRITE } from '../tools/todo'
 import { NEXT_STEPS } from '../tools/nextSteps'
+import { currentNextSteps } from '../sessions/nextSteps'
 import { GOAL_TOOLS } from '../sessions/goal'
 import { DEFAULT_TOOL_NAMES } from '../tools/definitions'
 import { harnessTools } from '../tools/harnessTools'
@@ -1706,18 +1707,25 @@ export class Terminals {
           if (call.startsWith('terminal.refine.')) return refineCall(this.variantContext(live), call, params)
           if (call.startsWith('terminal.components.')) return this.componentsCall(live, call, params)
           if (call.startsWith('terminal.trajectory.')) return this.trajectoryCall(live, call, params)
+          if (call === 'terminal.nextSteps.dismiss') {
+            if (typeof params.runId !== 'string' || typeof params.offerId !== 'string') throw invalid('A run and offer id are required.')
+            return this.options.runs.dismissNextSteps({ sessionId, runId: params.runId, offerId: params.offerId })
+          }
           if (call === 'terminal.turn.footer') {
-            // What the last reply left under it: its plan file, change summary and Next steps (specs/planning plan-07, next-steps next-05).
+            // The plan and changes belong to the last reply; an unsuperseded offer can be older.
+            if (live.controller.state().active || this.options.runs.activeForSession(sessionId)) return { runId: null }
             const runId = live.controller.lastRun
-            const record = runId ? findRun(this.options.env.root, runId) : null
-            if (!record || isActiveStatus(record.status)) return { runId: null }
-            const title = record.planFile ? planTitle(join(record.workingDirectory ?? live.input.cwd, record.planFile.path)) : null
+            const record = runId ? findRun(root, runId) : null
+            if (record && isActiveStatus(record.status)) return { runId: null }
+            const offerRun = currentNextSteps(root, sessionId)
+            const title = record?.planFile ? planTitle(join(record.workingDirectory ?? live.input.cwd, record.planFile.path)) : null
             return {
-              runId: record.id,
-              ...(record.planOutcome ? { planOutcome: record.planOutcome } : {}),
-              ...(record.planFile ? { planFile: { ...record.planFile, absolutePath: join(record.workingDirectory ?? live.input.cwd, record.planFile.path), title } } : {}),
-              ...(record.changeSummary ? { changeSummary: record.changeSummary } : {}),
-              ...(record.nextSteps?.length ? { nextSteps: record.nextSteps } : {})
+              runId: record?.id ?? offerRun?.id ?? null,
+              ...(record?.planOutcome ? { planOutcome: record.planOutcome } : {}),
+              ...(record?.planFile ? { planFile: { ...record.planFile, absolutePath: join(record.workingDirectory ?? live.input.cwd, record.planFile.path), title } } : {}),
+              ...(record?.changeSummary ? { changeSummary: record.changeSummary } : {}),
+              ...(offerRun?.nextSteps?.length ? { nextSteps: offerRun.nextSteps } : {}),
+              ...(offerRun?.nextStepsOffer ? { nextStepsOffer: offerRun.nextStepsOffer, offerRunId: offerRun.id } : {})
             }
           }
           if (call === 'terminal.changes.status' || call === 'terminal.changes.diff') {

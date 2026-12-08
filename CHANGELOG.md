@@ -25,10 +25,11 @@
   `SessionRunInput.planDraft` and `disablePlanningDrafts`, the `<proposed_plan>` repair turn,
   `terminal.planning.*` and `/plan review`. Old `<data root>/plans/` data is left on disk and no longer
   read. Design tools take a `.fig` `file` target with `expected_hash`. See `specs/planning/spec.md`.
-- **Next steps.** The `next_steps` tool offers one to four reply or open steps under a reply
-  (`next_steps.offered`, `RunRecord.nextSteps`), in every space and in Plan mode, never to subagents. A
-  reply step is an ordinary message. The terminal shows them as a numbered strip. See
-  `specs/next-steps/spec.md`.
+- **Next steps.** The `next_steps` tool offers one or two contextual actions under a reply, in every
+  space and in Plan mode, never to subagents. Offers can carry a heading, description and explicit
+  primary action. `nextSteps.dismiss` records `next_steps.dismissed` without sending a message or
+  starting a run. The terminal shows a numbered strip and restores its declined state on reopen.
+  Legacy `RunRecord.nextSteps` arrays and events remain readable. See `specs/next-steps/spec.md`.
 - **Changes.** `changes.status` and `changes.diff` read the uncommitted work, one turn (start and end
   snapshots, `workspaceSnapshotEnd`) or the branch, with board frame summaries; a person's turn records
   `changeSummary`; both runners emit `file.changed` as `added` or `modified`. `reviewComments` on

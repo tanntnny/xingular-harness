@@ -243,6 +243,13 @@ table. With the `--host-*` flags the harness calls the host for `secrets.get|set
 `policy.scope|authorize|approval|connections`, and `tools.call`; the host registers its tools
 with `tools.register` and its names with `directory.set`.
 
+For Next steps, read `next_steps.offered` or `runs.load`. New offers have an `offerId` and can
+include a title, description, and an explicitly primary action. Keep `RunRecord.nextSteps` for
+legacy records and display at most its first two actions. To activate a `dismiss` action, call
+`nextSteps.dismiss` with `{ sessionId, runId, offerId }`. A successful call returns `{ runId, offerId }`,
+including retries, and records `next_steps.dismissed`. Replay also exposes `nextStepsOffer.dismissed`.
+Show the declined state only after success or replay; dismissal never submits a message.
+
 `variants.importComponents` adds complete skill folders, or single-file rules and prompts, to the
 component library:
 

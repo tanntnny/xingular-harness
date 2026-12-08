@@ -1,5 +1,5 @@
 import { formatInspection, formatSection } from '../../presets/format'
-import { changesArguments } from './pages/changesPage'
+import { changesArguments, type ChangesSelection } from './pages/changesPage'
 import type { PresetInspection } from '../../presets/inspect'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -166,7 +166,7 @@ export function createTerminalCommands(host: TerminalCommandHost) {
     }, { overlay: true, overlayOptions: pageOverlayOptions('fullscreen') })
   }
 
-  async function openPage(id: CommandPageId, options: { runId?: string; url?: string; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; contextTab?: 'details' | 'request' | 'growth'; caseQuery?: string; changes?: { scope: 'uncommitted' | 'turn' | 'branch'; paths: string[] } } = {}) {
+  async function openPage(id: CommandPageId, options: { runId?: string; url?: string; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; contextTab?: 'details' | 'request' | 'growth'; caseQuery?: string; changes?: ChangesSelection } = {}) {
     let close = () => {}
     const page = createCommandPage(host, id, {
       ...options,
@@ -636,7 +636,7 @@ export function createTerminalCommands(host: TerminalCommandHost) {
     } catch (error) { host.ui.notify(error instanceof Error ? error.message : String(error), 'error') }
     return true
   }
-  return { execute, completions, skills, legacyAliases }
+  return { execute, completions, skills, legacyAliases, openChanges: (changes: ChangesSelection) => openPage('changes', { changes }) }
 }
 
 /** The history file a `/session` argument names: a path, or the session id in a file's header. */

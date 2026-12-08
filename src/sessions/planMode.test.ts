@@ -70,9 +70,10 @@ describe('plan mode', () => {
     expect(fit(PLAN_INSTRUCTIONS, section.budget, '')).toEqual({ body: PLAN_INSTRUCTIONS, cut: false })
     expect(planSection(true, null, true)?.body).toContain('read-only research subagent')
     // specs/planning: the folder, the layout, the fresh-read rule, one plan, linked sketches and Next steps.
-    for (const phrase of ['.xagent/plan/<slug>/plan.md', 'sketches/*.html', 'designs/*.fig', 'Read a planning file before you replace it', 'Write at most one plan.md per turn', 'write no plan.md and say why', 'sketchFile', 'uiSketch: true', 'next_steps', 'Start implementing the plan in', 'mode "normal"', 'Revise the plan together', 'mode "plan"', 'path:line', 'say that no plan is needed', 'that instruction outranks this section', 'only to a named profile in the plan-specific Subagents list', 'Scale detail, not word count', 'Do not ask about discoverable facts', 'Do not force sketches for routine changes']) {
+    for (const phrase of ['.xagent/plan/<slug>/plan.md', 'sketches/*.html', 'designs/*.fig', 'Read a planning file before you replace it', 'Write at most one plan.md per turn', 'write no plan.md and say why', 'sketchFile', 'uiSketch: true', 'next_steps', 'Start implementing the plan in', 'mode "normal"', 'View plan', 'path:line', 'say that no plan is needed', 'that instruction outranks this section', 'only to a named profile in the plan-specific Subagents list', 'Scale detail, not word count', 'Do not ask about discoverable facts', 'Do not force sketches for routine changes']) {
       expect(PLAN_INSTRUCTIONS, phrase).toContain(phrase)
     }
+    expect(PLAN_INSTRUCTIONS).not.toContain('Revise the plan together')
     expect(PLAN_INSTRUCTIONS).not.toContain('<proposed_plan>')
     expect(PLAN_INSTRUCTIONS).not.toContain('<plan_blocked>')
     expect(PLAN_INSTRUCTIONS).not.toContain('plan_draft')

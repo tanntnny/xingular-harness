@@ -568,6 +568,7 @@ export function methods(harness: Harness): Record<string, Handler> {
     'links.open': (params: Params) => openLinkTarget(text(params, 'target'), { base: optional(params, 'base'), opener: harness.linkOpener }),
 
     // ---- Runs --------------------------------------------------------------------------------------
+    'nextSteps.dismiss': (params: Params) => runs.dismissNextSteps({ sessionId: text(params, 'sessionId'), runId: text(params, 'runId'), offerId: text(params, 'offerId') }),
     'runs.load': (params: Params) => snapshot(root(), text(params, 'runId')),
     'runs.family': (params: Params) => runFamily(root(), text(params, 'runId')),
     'runs.find': (params: Params) => findRun(root(), text(params, 'runId')),

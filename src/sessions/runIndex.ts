@@ -70,7 +70,7 @@ export function syncRuns(root: string): number {
 }
 
 export function runsForSession(root: string, sessionId: string, limit: number): string[] {
-  return withIndex(root, (database) => all<{ id: string }>(database, 'SELECT id FROM runs WHERE session_id = ? ORDER BY started_at DESC LIMIT ?', sessionId, limit).map((row) => row.id))
+  return withIndex(root, (database) => all<{ id: string }>(database, 'SELECT id FROM runs WHERE session_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?', sessionId, limit).map((row) => row.id))
 }
 
 /** Which runs to read: one session's, one agent's wherever it replied, one account's, or all. */

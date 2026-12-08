@@ -1,24 +1,24 @@
-// Next steps: the agent offers one to four ways forward under its reply. A reply step is text the
-// person may send as their own message, exactly as if they typed it; an open step shows a file or
-// Changes. The tool never waits: the person chooses, or types, after the reply ends.
-import { existsSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 
-import { MAX_NEXT_STEPS, MAX_NEXT_STEP_LABEL, MAX_NEXT_STEP_MESSAGE, nextStepSchema, type NextStep } from '../sessions/contracts'
+import { MAX_NEXT_STEPS, MAX_NEXT_STEP_LABEL, MAX_NEXT_STEP_MESSAGE, nextStepSchema, nextStepsContextSchema, type NextStep, type NextStepsOffered } from '../sessions/contracts'
 import type { ToolSpec } from './types'
 
 export const NEXT_STEPS = 'next_steps'
 export const NEXT_STEPS_RESULT = 'Shown to the person. End your reply; they will choose or type.'
 
 export const NEXT_STEPS_GUIDANCE =
-  'Offer Next steps only at a decision point: a plan is ready, a spec is ready for review or approval, tickets are written, or there are two or three clear follow-ups. ' +
-  'Never on every reply, never instead of ask_user when you are blocked on an answer, and never for an action you could take yourself. ' +
+  'Offer Next steps only at a decision point: a plan is ready, a spec is ready for review or approval, tickets are written, or there are one or two clear follow-ups. ' +
+  'Never on every reply, never instead of ask_user when you are blocked on an answer, and never for an action you could take yourself. Use task-specific labels; people can give feedback through the composer. ' +
   'A reply step is a message the person sends as their own; give it a mode only when the next turn must be planned (plan) or must leave Plan mode (normal).'
 
 /** A refusal naming the field, or the validated steps. */
-export function validateNextSteps(input: Record<string, unknown>, cwd: string): { steps: NextStep[] } | { error: string } {
+export function validateNextSteps(input: Record<string, unknown>, cwd: string): Omit<NextStepsOffered, 'runId' | 'offerId'> | { error: string } {
+  const context = nextStepsContextSchema.safeParse(input)
+  if (!context.success) return { error: `${context.error.issues[0]?.path.join('.')} must be text.` }
   const raw = input.steps
-  if (!Array.isArray(raw)) return { error: 'steps is required: a list of 1 to 4 steps.' }
+  if (!Array.isArray(raw)) return { error: `steps is required: a list of 1 to ${MAX_NEXT_STEPS} steps.` }
   if (raw.length < 1 || raw.length > MAX_NEXT_STEPS) return { error: `steps must hold 1 to ${MAX_NEXT_STEPS} steps; it has ${raw.length}.` }
   const steps: NextStep[] = []
   for (const [index, entry] of raw.entries()) {
@@ -41,15 +41,7 @@ export function validateNextSteps(input: Record<string, unknown>, cwd: string): 
     const step = parsed.data
     if (step.kind === 'open' && 'file' in step.target) {
       const file = step.target.file
-      const target = resolve(cwd, file)
-      let inside = false
-      try {
-        const real = realpathSync(target)
-        const base = realpathSync(cwd)
-        const rel = relative(base, real)
-        inside = !rel.startsWith('..') && !isAbsolute(rel) && statSync(real).isFile()
-      } catch { inside = false }
-      if (isAbsolute(file) || !existsSync(target) || !inside) return { error: `${at}.target.file must name an existing file under the working folder.` }
+      if (!nextStepFile(cwd, file)) return { error: `${at}.target.file must name an existing file under the working folder.` }
     }
     if (step.kind === 'open' && 'changes' in step.target) {
       const paths = step.target.changes.paths ?? []
@@ -57,28 +49,33 @@ export function validateNextSteps(input: Record<string, unknown>, cwd: string): 
     }
     steps.push(step)
   }
-  return { steps }
+  if (steps.filter(step => step.primary).length > 1) return { error: 'At most one step may be marked primary.' }
+  return { steps, ...context.data }
 }
 
-export function nextStepsTool(input: { runId: string; cwd: string; emit: (type: 'next_steps.offered', payload: { runId: string; steps: NextStep[] }) => void | Promise<unknown> }): ToolSpec {
+export function nextStepsTool(input: { runId: string; cwd: string; emit: (type: 'next_steps.offered', payload: NextStepsOffered & { offerId: string }) => void | Promise<unknown> }): ToolSpec {
   return {
     name: NEXT_STEPS,
     label: 'Offer next steps',
     description:
-      'Show the person one to four Next steps under your reply. A reply step is a message they can send with one press, as if they typed it; an open step shows a file or the Changes view. ' +
+      'Offer one or two contextual actions. A reply sends an ordinary message, open shows a file or Changes, and dismiss closes the offer without sending anything. ' +
       `${NEXT_STEPS_GUIDANCE} The call returns at once; end your reply after it. Only the last call in a reply counts.`,
     parameters: (Type) => Type.Object({
+      title: Type.Optional(Type.String({ description: 'A short heading for this decision (defaults to Next steps)' })),
+      description: Type.Optional(Type.String({ description: 'Optional context about what the person is deciding' })),
       steps: Type.Array(Type.Union([
         Type.Object({
           kind: Type.Literal('reply'),
-          label: Type.String({ description: 'The chip text, at most 40 characters' }),
-          message: Type.String({ description: 'The message sent as the person, at most 2,000 characters' }),
+          label: Type.String({ maxLength: MAX_NEXT_STEP_LABEL, description: 'The action label' }),
+          primary: Type.Optional(Type.Boolean({ description: 'Mark one recommended action if useful' })),
+          message: Type.String({ maxLength: MAX_NEXT_STEP_MESSAGE, description: 'The message sent as the person' }),
           mode: Type.Optional(Type.Union([Type.Literal('plan'), Type.Literal('normal')], { description: 'Switch the composer to this mode before sending' })),
           send: Type.Optional(Type.Boolean({ description: 'false puts the text in the composer for the person to finish' }))
         }),
         Type.Object({
           kind: Type.Literal('open'),
-          label: Type.String({ description: 'The chip text, at most 40 characters' }),
+          label: Type.String({ maxLength: MAX_NEXT_STEP_LABEL, description: 'The action label' }),
+          primary: Type.Optional(Type.Boolean({ description: 'Mark one recommended action if useful' })),
           target: Type.Union([
             Type.Object({ file: Type.String({ description: 'A file under the working folder' }) }),
             Type.Object({ changes: Type.Object({
@@ -86,6 +83,11 @@ export function nextStepsTool(input: { runId: string; cwd: string; emit: (type: 
               paths: Type.Optional(Type.Array(Type.String(), { description: 'Path prefixes from the top of the repository, such as specs/' }))
             }) })
           ])
+        }),
+        Type.Object({
+          kind: Type.Literal('dismiss'),
+          label: Type.String({ maxLength: MAX_NEXT_STEP_LABEL, description: 'The action label' }),
+          primary: Type.Optional(Type.Boolean({ description: 'Mark one recommended action if useful' }))
         })
       ]), { minItems: 1, maxItems: MAX_NEXT_STEPS })
     }),
@@ -94,8 +96,20 @@ export function nextStepsTool(input: { runId: string; cwd: string; emit: (type: 
     execute: async (args) => {
       const result = validateNextSteps(args, input.cwd)
       if ('error' in result) return result.error
-      await input.emit('next_steps.offered', { runId: input.runId, steps: result.steps })
+      await input.emit('next_steps.offered', { runId: input.runId, offerId: randomUUID(), ...result })
       return NEXT_STEPS_RESULT
     }
+  }
+}
+
+/** Resolve an offered file again when opened: a symlink can change between offer and activation. */
+export function nextStepFile(cwd: string, file: string): string | null {
+  if (isAbsolute(file)) return null
+  try {
+    const real = realpathSync(resolve(cwd, file))
+    const rel = relative(realpathSync(cwd), real)
+    return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) && statSync(real).isFile() ? real : null
+  } catch {
+    return null
   }
 }

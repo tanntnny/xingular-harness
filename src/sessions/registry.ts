@@ -6,6 +6,7 @@ import { log } from '../core/bus'
 import { HarnessError } from '../core/errors'
 import type { AutomaticReason } from './approvals'
 import { isActiveStatus, questionAnswerProblem, questionSketchError, runEventSchema, type QuestionFile, type QuestionOption, type RunEvent, type RunEventType, type RunRecord, type RunStopCode } from './contracts'
+import { dismissNextSteps, type NextStepsTarget } from './nextSteps'
 import { findRun, persistEvent, readEvents, runFamily } from './runStore'
 
 export type ApprovalDecision = 'approved' | 'denied' | 'native'
@@ -162,7 +163,12 @@ export class RunRegistry {
       log(`could not persist event for ${event.runId}: ${error instanceof Error ? error.message : String(error)}`)
       return false
     }
-    const run = findRun(root, event.runId)
+    this.notify(event)
+    return true
+  }
+
+  private notify(event: RunEvent): void {
+    const run = findRun(this.options.root(), event.runId)
     for (const listener of this.listeners) {
       try {
         listener(event, run)
@@ -170,11 +176,17 @@ export class RunRegistry {
         log('a run listener failed', error instanceof Error ? error.message : String(error))
       }
     }
-    return true
+  }
+
+  dismissNextSteps(target: NextStepsTarget): { runId: string; offerId: string } {
+    const { runId, offerId } = target
+    const event = dismissNextSteps(this.options.root(), target, Boolean(this.activeForSession(target.sessionId)))
+    if (event) this.notify(event)
+    return { runId, offerId }
   }
 
   /** Starts tracking a run whose record is already saved. */
-  start(sessionId: string, runId: string = randomUUID()): ActiveRun {
+  start(sessionId: string, runId: string = randomUUID(), origin?: { userInput: boolean }): ActiveRun {
     let sequence = 0
     try {
       sequence = readEvents(this.options.root(), runId).reduce((highest, event) => Math.max(highest, event.sequence + 1), 0)
@@ -320,7 +332,7 @@ export class RunRegistry {
     }
 
     this.runs.set(runId, run)
-    emit('started', {})
+    emit('started', {}, origin)
     emit('status.changed', { status: 'running' })
     const record = findRun(this.options.root(), runId)
     if (record?.parentRunId && this.hasStoppedAncestor(record.parentRunId)) run.finish('interrupted', undefined, undefined, 'parent_stopped')
