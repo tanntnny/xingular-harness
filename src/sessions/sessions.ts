@@ -31,6 +31,7 @@ import { snapshotWorkingTree } from '../worktrees/snapshot'
 import type { VariantTrust } from '../variant/trust'
 import { ASK_USER } from '../tools/askUser'
 import { REQUEST_CAPABILITY, type CapabilityRequestPort } from '../tools/requestCapability'
+import { REQUEST_CONNECTION } from '../tools/requestConnection'
 import type { CapabilityRequests } from '../plugins/capabilityRequests'
 import { defaultSkillPaths } from '../tools/defaultSkills'
 import { TODO_WRITE } from '../tools/todo'
@@ -227,7 +228,7 @@ function continueInput(root: string, input: SessionRunInput): Continuation {
   const continuation = continuationOf(root, input.continueFrom!, input.sessionDir)
   if (!continuation.resumable || !continuation.resume) throw new HarnessError('continuation_unavailable', `Run ${input.continueFrom} cannot be continued (${continuation.reason ?? 'history_missing'}).`)
   const mismatch = (what: string): HarnessError => new HarnessError('continuation_mismatch', `A continuation keeps the earlier run's ${what}.`)
-  if ((continuation.capabilities?.tools.includes(ASK_USER) || continuation.capabilities?.tools.includes(REQUEST_CAPABILITY))
+  if ((continuation.capabilities?.tools.includes(ASK_USER) || continuation.capabilities?.tools.includes(REQUEST_CAPABILITY) || continuation.capabilities?.tools.includes(REQUEST_CONNECTION))
     && (input.automatic || ['probe', 'improver', 'reflection'].includes(input.run.trigger ?? ''))) {
     throw mismatch('attended question capability')
   }
@@ -413,25 +414,30 @@ export class Sessions {
   /** `request_capability` for one run: the Harness's answers, plus one follow-up when this reply ends. */
   private capabilityPort(input: SessionRunInput, runId: string, caller: CallerContext): CapabilityRequestPort {
     const requests = this.options.capabilityRequests!
+    const connection = requests.connection(caller)
+    const followUp = (title: string, done: string): boolean => this.queueFollowUp(input, runId, `Continue my previous request; ${title} is now ${done}.`)
     return {
       descriptors: requests.descriptors(),
       state: (id) => requests.state(id, caller),
       enable: (id) => requests.enable(id),
       decline: (id) => requests.decline(id),
-      continueAfterReply: (title) => {
-        const sessionId = input.run.sessionId
-        // Only a live session can be continued by the Harness, and a run the Harness started may not chain another.
-        if (!input.live || this.capabilityFollowUpRuns.has(runId) || this.capabilityFollowUps.has(sessionId)) return false
-        const text = `Continue my previous request; ${title} is now enabled.`
-        try {
-          if (!('queued' in this.live.queue(sessionId, text))) return false
-        } catch {
-          return false
-        }
-        this.capabilityFollowUps.set(sessionId, { text, runId })
-        return true
-      }
+      ...(connection ? { connection: { ...connection, continueAfterReply: (title: string) => followUp(title, 'connected') } } : {}),
+      continueAfterReply: (title) => followUp(title, 'enabled')
     }
+  }
+
+  /** One visible follow-up message when this reply ends, when the session can take one. */
+  private queueFollowUp(input: SessionRunInput, runId: string, text: string): boolean {
+    const sessionId = input.run.sessionId
+    // Only a live session can be continued by the Harness, and a run the Harness started may not chain another.
+    if (!input.live || this.capabilityFollowUpRuns.has(runId) || this.capabilityFollowUps.has(sessionId)) return false
+    try {
+      if (!('queued' in this.live.queue(sessionId, text))) return false
+    } catch {
+      return false
+    }
+    this.capabilityFollowUps.set(sessionId, { text, runId })
+    return true
   }
 
   private get env(): HarnessEnv {
@@ -745,15 +751,18 @@ export class Sessions {
     // A person's own top-level reply, with someone there to answer (the same bar as a live session). Probes
     // keep the harness tools on, so the tools switch alone is not enough.
     // A plan run lists it like any other run, so the system prompt stays one prefix; the plan gate refuses the call.
-    const canRequestCapability = harnessToolsEnabled && !!this.options.capabilityRequests && !input.automatic
+    const attendedRequest = harnessToolsEnabled && !!this.options.capabilityRequests && !input.automatic
       && !input.run.relation && (input.depth ?? 0) === 0 && (input.run.trigger == null || input.run.trigger === 'user')
-      && this.options.capabilityRequests.descriptors().length > 0
+    const canRequestCapability = attendedRequest && this.options.capabilityRequests!.descriptors().length > 0
+    // A connection is only worth asking for in a run that could reach one: it needs the broker.
+    const canRequestConnection = attendedRequest && !!broker
+      && this.options.capabilityRequests!.connection(caller) !== null
     const extraTools = presetTools(input.run.preset)
     // Next steps are offered to the person: never to a subagent, which never talks to them.
     const canOfferNextSteps = input.run.relation !== 'subagent' && (input.depth ?? 0) === 0
     const requestedTools = [...new Set([
-      ...input.tools.allow.filter((name) => name !== SPAWN_SUBAGENT && name !== WAIT_SUBAGENTS && (name !== ASK_USER || canAskUser) && (name !== REQUEST_CAPABILITY || canRequestCapability)),
-      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...(canOfferNextSteps ? [NEXT_STEPS] : []), ...extraTools, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...DEFAULT_TOOL_NAMES, ...MONITOR_TOOLS] : []),
+      ...input.tools.allow.filter((name) => name !== SPAWN_SUBAGENT && name !== WAIT_SUBAGENTS && (name !== ASK_USER || canAskUser) && (name !== REQUEST_CAPABILITY || canRequestCapability) && (name !== REQUEST_CONNECTION || canRequestConnection)),
+      ...(harnessToolsEnabled ? [...(canAskUser ? [ASK_USER] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), ...(canRequestConnection ? [REQUEST_CONNECTION] : []), TODO_WRITE, SESSION_NAME, GET_CAPABILITIES, ...(canOfferNextSteps ? [NEXT_STEPS] : []), ...extraTools, ...(this.options.artifacts ? ARTIFACT_TOOL_NAMES : []), ...DEFAULT_TOOL_NAMES, ...MONITOR_TOOLS] : []),
       ...(goalWanted ? GOAL_TOOLS : []),
       ...(broker?.toolNames ?? []),
       ...(canSpawn ? [SPAWN_SUBAGENT, WAIT_SUBAGENTS] : [])

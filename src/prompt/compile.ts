@@ -21,6 +21,7 @@ import { TODO_WRITE, describeTodo } from '../tools/todo'
 import type { TodoItem } from '../sessions/contracts'
 import { SESSION_NAME } from '../tools/sessionName'
 import { REQUEST_CAPABILITY } from '../tools/requestCapability'
+import { REQUEST_CONNECTION } from '../tools/requestConnection'
 import type { SessionState } from '../sessions/sessionState'
 import { isPresetId } from '../presets/presets'
 import { ANNOTATIONS_GUIDANCE, STANDARD_CONNECTIONS, standardSections, type StandardSession } from './standard'
@@ -47,7 +48,7 @@ export const PROGRESS_GUIDANCE = 'Progress: for tasks with 3 or more distinct st
 export const SESSION_GROUP_GUIDANCE = 'Session: name the work with session_name once, before your first other tool call, as its description says.'
 /** Appended to the Skills line when request_skill is offered, so a new skill goes to the person for review. */
 export const REQUEST_SKILL_GUIDANCE = 'To create a skill, when the person asks for one or the work shows a procedure they will want again, call request_skill with the whole folder (SKILL.md as instructions, plus references/, scripts/ or assets/ files as needed); when the person explicitly asks to update an existing Yours skill, use request_skill with action edit and only the changes for review. Never write a library skill directly or propose it as a plugin.'
-export const CAPABILITIES_GUIDANCE = 'Capabilities: when the work needs a capability that is switched off, call request_capability instead of asking in prose or working around it.'
+export const CAPABILITIES_GUIDANCE = 'Capabilities: when the work needs a capability that is switched off, call request_capability instead of asking in prose or working around it. When the work needs an outside service over MCP that is not connected yet, call request_connection with the server’s name and its command or https address, never with a credential.'
 
 /** Where the harness's own sections sit; an application's sections are placed among them by `order`. */
 export const SECTION_ORDER = { harnessIdentity: 5, system: 25, sessionState: 30, guardrails: 40, memory: 45, references: 50, requiredSkills: 52, subagents: 64, scripts: 66, wiki: 80, tools: 90, reporting: 95 } as const
@@ -314,9 +315,10 @@ export function toolGroups(context: CallerContext, launch: Launch, dataRoot?: st
       guidance: SESSION_GROUP_GUIDANCE
     })
   }
-  if (enabled.includes(REQUEST_CAPABILITY)) {
+  const capabilityTools = [REQUEST_CAPABILITY, REQUEST_CONNECTION].filter((name) => enabled.includes(name))
+  if (capabilityTools.length) {
     groups.push({
-      group: 'Capabilities', tools: [REQUEST_CAPABILITY], order: 89,
+      group: 'Capabilities', tools: capabilityTools, order: 89,
       guidance: CAPABILITIES_GUIDANCE
     })
   }

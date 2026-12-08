@@ -2,6 +2,7 @@
 import { CONNECTION_TOOLS, NATIVE_GROUP } from '../prompt/compile'
 import { ASK_USER, askUserTool } from '../tools/askUser'
 import { REQUEST_CAPABILITY, requestCapabilityTool } from '../tools/requestCapability'
+import { REQUEST_CONNECTION, requestConnectionTool } from '../tools/requestConnection'
 import { reaLauncher, reaRuntimeSupported, tldrawLauncher } from '../mcp/builtinConnections'
 import { TODO_WRITE, todoTool } from '../tools/todo'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS } from '../sessions/subagents'
@@ -104,9 +105,12 @@ const WIKI_PLUGIN: PluginDescriptor = {
 const HISTORY_PLUGIN: PluginDescriptor = { id: 'history', title: 'History', description: 'Search earlier conversations and inspect recorded run trajectories.', required: 'Earlier runs are how an agent picks up where work stopped.', tools: tools([...RECALL_TOOLS, ...TRAJECTORY_TOOLS]), toolGroups: ['History'] }
 const ASK_USER_PLUGIN: PluginDescriptor = { id: 'ask-user', title: 'Ask the user', description: 'Lets the agent stop and ask a question with choices.', required: 'An agent must be able to stop and ask you.', tools: [{ name: ASK_USER }] }
 const CAPABILITY_REQUESTS_PLUGIN: PluginDescriptor = {
-  id: 'capability-requests', title: 'Capability requests', description: 'Lets an attended agent ask you to switch on a capability that is off. Nothing changes until you choose Enable.',
+  id: 'capability-requests', title: 'Capability requests', description: 'Lets an attended agent ask you to switch on a capability that is off, or to connect an MCP server the work needs. Nothing changes until you choose Enable or Connect.',
   required: 'An agent must be able to ask you rather than guess or work around a missing tool.',
-  tools: [{ name: REQUEST_CAPABILITY, description: 'Ask the person to switch on a capability' }]
+  tools: [
+    { name: REQUEST_CAPABILITY, description: 'Ask the person to switch on a capability' },
+    { name: REQUEST_CONNECTION, description: 'Ask the person to connect an MCP server' }
+  ]
 }
 const TODO_PLUGIN: PluginDescriptor = { id: 'todo', title: 'Todo', description: 'Lets the agent keep a todo list of the steps of its work, recorded with the run so progress can be shown and picked up again.', required: 'Progress of longer work is kept through it.', tools: [{ name: TODO_WRITE, description: 'Write the todo list' }] }
 const CONNECTED_APPS_PLUGIN: PluginDescriptor = {
@@ -267,9 +271,18 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   {
     descriptor: CAPABILITY_REQUESTS_PLUGIN,
     toolOrder: 45,
-    tools: context => context.harnessTools && context.capabilityRequests && context.allowedTools.includes(REQUEST_CAPABILITY)
-      ? [requestCapabilityTool({ run: context.run, descriptors: context.capabilityRequests.descriptors, port: context.capabilityRequests })]
-      : []
+    tools: context => {
+      const requests = context.capabilityRequests
+      if (!context.harnessTools || !requests) return []
+      return [
+        ...(context.allowedTools.includes(REQUEST_CAPABILITY)
+          ? [requestCapabilityTool({ run: context.run, descriptors: requests.descriptors, port: requests })]
+          : []),
+        ...(requests.connection && context.allowedTools.includes(REQUEST_CONNECTION)
+          ? [requestConnectionTool({ run: context.run, port: requests.connection })]
+          : [])
+      ]
+    }
   },
   {
     descriptor: MONITOR_PLUGIN,

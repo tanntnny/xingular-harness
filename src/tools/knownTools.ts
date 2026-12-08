@@ -57,6 +57,7 @@ export const HARNESS_KNOWN_TOOL_NAMES = [
   'ask_user_question',
   'get_capabilities',
   'request_capability',
+  'request_connection',
   'render_ui',
   'render_widget',
 

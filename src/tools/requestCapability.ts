@@ -5,6 +5,7 @@
 import { optionalDescriptors, optionalManifest } from '../plugins/optional'
 import type { Availability, PluginDescriptor } from '../plugins/types'
 import type { ActiveRun } from '../sessions/registry'
+import type { ConnectionRequestPort } from './requestConnection'
 import type { ToolSpec } from './types'
 
 export const REQUEST_CAPABILITY = 'request_capability'
@@ -31,6 +32,8 @@ export interface CapabilityRequestPort {
   decline(id: string): void
   /** Asks for one visible follow-up when this reply ends. False when none can be sent. */
   continueAfterReply(title: string): boolean
+  /** The connected-apps side, for `request_connection`; absent when this host adds no connections. */
+  connection?: ConnectionRequestPort
 }
 
 /** The model's own words, shown to the person as the agent's: one line, bounded, no control characters. */

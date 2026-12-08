@@ -2,7 +2,9 @@
 // the answer. The tool (tools/requestCapability.ts) reads and writes nothing else.
 import type { CallerContext } from '../core/caller'
 import type { Harness } from '../harness'
+import { createConnectionRequests } from '../mcp/requests'
 import type { CapabilityState } from '../tools/requestCapability'
+import type { ConnectionRequestPort } from '../tools/requestConnection'
 import * as attachments from './attachments'
 import * as pluginApi from './api'
 import type { BuiltinPluginRegistry } from './builtinRegistry'
@@ -16,6 +18,8 @@ export interface CapabilityRequests {
   state(id: string, caller: CallerContext): CapabilityState
   enable(id: string): Promise<void>
   decline(id: string): void
+  /** `request_connection` for one caller, or null when this host adds no connected apps. */
+  connection(caller: CallerContext): ConnectionRequestPort | null
 }
 
 /** Whether a plugin counts as on for a caller: what was chosen, else what it ships as. */
@@ -51,6 +55,7 @@ export function createCapabilityRequests(harness: Harness, registry: Pick<Builti
     descriptors: () => exposed().modules.map((module) => module.descriptor).filter((descriptor) => descriptor.optional),
     state: (id, caller) => capabilityState({ root: harness.env.root, stateDir: harness.stateDir, registry: exposed() }, id, caller),
     enable: async (id) => { await pluginApi.attach(harness, { id }, true) },
-    decline: (id) => declineCapability(harness.env.root, id)
+    decline: (id) => declineCapability(harness.env.root, id),
+    connection: (caller) => createConnectionRequests({ apps: harness.apps, caller })
   }
 }
