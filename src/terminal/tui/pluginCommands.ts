@@ -4,6 +4,7 @@ import type { Plugin } from '../../plugins/types'
 import type { CommandPageId } from './commandPages'
 import type { TerminalCommandHost } from './commands'
 import { manageDesktop } from './desktopCommand'
+import { manageGoogle } from './googleCommand'
 
 type PageOptions = { runId?: string; url?: string; usageTab?: 'analysis' | 'limit' | 'accounts'; usagePeriod?: 'today' | '7d' | '30d' | 'all'; caseQuery?: string }
 type OpenPage = (id: CommandPageId, options?: PageOptions) => Promise<void>
@@ -41,6 +42,7 @@ export function createBuiltinPluginCommandHandlers(host: TerminalCommandHost, op
       await host.run(annotatePrompt(argument))
     }],
     ['desktop:manage', async () => manageDesktop(host)],
+    ['google-workspace:manage', async () => manageGoogle(host)],
     ['usage:analysis', async argument => {
       const period = argument.trim().toLowerCase()
       if (period && !['today', '7d', '30d', 'all'].includes(period)) {

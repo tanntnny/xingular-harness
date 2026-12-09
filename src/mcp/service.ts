@@ -18,13 +18,27 @@ import type { ActiveRun, RunRegistry } from '../sessions/registry'
 import { findRun, runDir } from '../sessions/runStore'
 import type { SessionBroker } from '../sessions/sessions'
 import type { ToolSession, ToolSpec } from '../tools/types'
+import { GoogleAuth } from '../google/auth'
+import { createGoogleWorkspaceMcpServer } from '../google/mcpServer'
 import { allowed, Connections, webUrl } from './connections'
 import { isSignInRequired, McpManager, signInRequired } from './manager'
-import { builtinConnections, REA_CONNECTION_ID, REA_SKILL_CONTRIBUTION, TLDRAW_CONNECTION_ID, TLDRAW_SKILL_CONTRIBUTION, reaLauncher, reaRuntimeSupported, tldrawLauncher } from './builtinConnections'
+import {
+  builtinConnections,
+  GOOGLE_WORKSPACE_CONNECTION_ID,
+  GOOGLE_WORKSPACE_SKILL_CONTRIBUTION,
+  REA_CONNECTION_ID,
+  REA_SKILL_CONTRIBUTION,
+  TLDRAW_CONNECTION_ID,
+  TLDRAW_SKILL_CONTRIBUTION,
+  reaLauncher,
+  reaRuntimeSupported,
+  tldrawLauncher
+} from './builtinConnections'
 
 const BUILTIN_CONNECTOR_SKILLS: Record<string, string> = {
   [REA_CONNECTION_ID]: REA_SKILL_CONTRIBUTION,
-  [TLDRAW_CONNECTION_ID]: TLDRAW_SKILL_CONTRIBUTION
+  [TLDRAW_CONNECTION_ID]: TLDRAW_SKILL_CONTRIBUTION,
+  [GOOGLE_WORKSPACE_CONNECTION_ID]: GOOGLE_WORKSPACE_SKILL_CONTRIBUTION
 }
 
 const TLDRAW_READ_TOOLS = new Set(['tldraw_read', 'tldraw_list', 'tldraw_search', 'tldraw_get_shapes'])
@@ -140,6 +154,10 @@ export interface ConnectedAppsOptions {
   policy: ToolPolicy
   /** The application's own registered OAuth clients, if it has any. */
   oauthClients?: AppOAuthClients
+  /** Built-in Google Workspace OAuth manager. */
+  google?: GoogleAuth
+  /** Optional custom fetch passed to the built-in Google Workspace MCP server (for tests). */
+  googleFetch?: typeof fetch
 }
 
 /** The scope a plugin hook's connections are opened under: they belong to no session. */
@@ -148,6 +166,7 @@ const UNATTENDED_SCOPE = 'plugin-hooks'
 export class ConnectedApps implements SessionBroker {
   readonly toolNames = ['mcp_list_tools', 'mcp_call_tool'] as const
   readonly connections: Connections
+  readonly google: GoogleAuth
   private readonly manager: McpManager
   private readonly oauth: OAuthHost
   private readonly grants = new Map<string, BrokerSession>()
@@ -157,6 +176,15 @@ export class ConnectedApps implements SessionBroker {
 
   constructor(private readonly options: ConnectedAppsOptions) {
     this.connections = new Connections(options.stateDir, options.secrets, options.bus, () => options.env.root, options.oauthClients ?? null)
+    this.google = options.google ?? new GoogleAuth({
+      stateDir: options.stateDir,
+      secrets: options.secrets,
+      bus: options.bus,
+      productName: options.env.productName,
+      oauthClients: options.oauthClients ?? null,
+      fetch: options.googleFetch
+    })
+    this.connections.registerSecretProvider(GOOGLE_WORKSPACE_CONNECTION_ID, () => this.google.knownSecrets())
     this.oauth = {
       clientName: options.env.productName,
       load: (id) => this.connections.oauthLoad(id),
@@ -168,6 +196,9 @@ export class ConnectedApps implements SessionBroker {
       }
     }
     this.manager = new McpManager(this.oauth)
+    this.google.bindCallbacks({
+      onSignOut: () => this.manager.close(GOOGLE_WORKSPACE_CONNECTION_ID)
+    })
     options.bus.on((notice) => {
       if (notice.type !== 'plugins.changed') return
       for (const [id, skill] of Object.entries(BUILTIN_CONNECTOR_SKILLS)) {
@@ -187,8 +218,8 @@ export class ConnectedApps implements SessionBroker {
   }
 
   /** Loads what is needed to redact results. Call once before sessions start. */
-  start(): Promise<void> {
-    return this.connections.refreshSecrets()
+  async start(): Promise<void> {
+    await Promise.all([this.connections.refreshSecrets(), this.google.refreshSecretCache()])
   }
 
   /** Lets the application offer its own tools through `mcp_list_tools` and `mcp_call_tool`. */
@@ -252,6 +283,18 @@ export class ConnectedApps implements SessionBroker {
       if (!reaLauncher()) throw new HarnessError('mcp_unavailable', 'The bundled REA runtime is missing or has the wrong version. Reinstall the Harness package.')
     }
     if (connection.id === TLDRAW_CONNECTION_ID && !tldrawLauncher()) throw new HarnessError('mcp_unavailable', 'The bundled tldraw MCP runtime is missing or has the wrong version. Reinstall the Harness package with optional dependencies.')
+    if (connection.id === GOOGLE_WORKSPACE_CONNECTION_ID) {
+      if (!(await this.google.isSignedIn())) {
+        throw new HarnessError('mcp_unauthorized', 'Google Workspace needs you to sign in first. Open Capability → Plugins → Google Workspace (or run /google: in the terminal).')
+      }
+      return {
+        id: GOOGLE_WORKSPACE_CONNECTION_ID,
+        name: connection.name,
+        transport: 'inmemory',
+        fingerprint: 'google-workspace-v1',
+        createServer: () => createGoogleWorkspaceMcpServer({ auth: this.google, fetch: this.options.googleFetch })
+      }
+    }
     return this.connections.launch(connection)
   }
 
@@ -303,7 +346,11 @@ export class ConnectedApps implements SessionBroker {
           return { tools, errors: [] }
         } catch (error) {
           const unauthorized = isSignInRequired(error)
-          const message = unauthorized ? signInRequired(connection).message : connection.id in BUILTIN_CONNECTOR_SKILLS && error instanceof HarnessError ? error.message : `${connection.name} could not load its tools. Check its scope in Capability → MCP servers.`
+          const message = connection.id in BUILTIN_CONNECTOR_SKILLS && error instanceof HarnessError
+            ? error.message
+            : unauthorized
+              ? signInRequired(connection).message
+              : `${connection.name} could not load its tools. Check its scope in Capability → MCP servers.`
           if (unauthorized) await this.manager.close(connection.id, session.sessionId)
           this.connectionFailed(connection.id, unauthorized)
           return { tools: [], errors: [{ connection: connection.name, message }] }

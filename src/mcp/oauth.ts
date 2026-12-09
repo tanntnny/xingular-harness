@@ -125,8 +125,13 @@ const page = (title: string, message: string): string => `<!doctype html><meta c
 // browser tab never blocks a retry.
 let cancelActive: (() => Promise<void>) | null = null
 
+/** Cancels any active loopback OAuth sign-in waiting on the shared port. */
+export async function cancelActiveSignIn(): Promise<void> {
+  await cancelActive?.()
+}
+
 /** Waits on the fixed loopback address for the provider to send the browser back. */
-function listenForCallback(expectedState: string, clientName: string): Promise<{ result: Promise<{ code: string; iss?: string }>; close: () => Promise<void> }> {
+export function listenForOAuthCallback(expectedState: string, clientName: string): Promise<{ result: Promise<{ code: string; iss?: string }>; close: () => Promise<void> }> {
   return new Promise((ready, failed) => {
     let settle: { resolve: (value: { code: string; iss?: string }) => void; reject: (error: Error) => void }
     const result = new Promise<{ code: string; iss?: string }>((resolve, reject) => {
@@ -178,8 +183,8 @@ function listenForCallback(expectedState: string, clientName: string): Promise<{
 export async function signIn(host: OAuthHost, config: HttpConfig): Promise<void> {
   const provider = new StoredOAuthProvider(host, config, true)
   const scope = config.scopes.join(' ') || undefined
-  await cancelActive?.()
-  const callback = await listenForCallback(provider.expectedState, host.clientName)
+  await cancelActiveSignIn()
+  const callback = await listenForOAuthCallback(provider.expectedState, host.clientName)
   try {
     if ((await auth(provider, { serverUrl: config.url, scope, forceReauthorization: true })) === 'REDIRECT') {
       const { code, iss } = await callback.result

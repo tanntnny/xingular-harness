@@ -111,7 +111,7 @@ describe('plugin control from a terminal session', () => {
     const { key } = await socketCall<{ key: string }>(connection, 'control.claim')
     const call = <T>(method: string, params?: Record<string, unknown>) => socketCall<T>(connection, method, params ?? {}, 5_000, key)
     const rows = menuRows(await call<Plugin[]>('plugins.list'), 'p1')
-    expect(rows.map((row) => row.label)).toEqual(['✓ review-kit · code not trusted', '○ Annotate live', '✓ Artifacts', '✓ Browser', '○ Budget guard · runs code', '○ Desktop control', '✓ Generative UI', '○ Lessons · runs code', '✓ Office Suite', '○ Output trim · runs code', '○ Reverse engineer anything', '○ Session meta', '✓ TUI inspection', '✓ Variant management', '✓ Web', '○ tldraw'])
+    expect(rows.map((row) => row.label)).toEqual(['✓ review-kit · code not trusted', '○ Annotate live', '✓ Artifacts', '✓ Browser', '○ Budget guard · runs code', '○ Desktop control', '✓ Generative UI', '○ Google Workspace', '○ Lessons · runs code', '✓ Office Suite', '○ Output trim · runs code', '○ Reverse engineer anything', '○ Session meta', '✓ TUI inspection', '✓ Variant management', '✓ Web', '○ tldraw'])
     expect(rowActions(rows[0], 'p1')).toEqual(['Switch off for this project', 'Switch off everywhere', 'Trust its code', 'Back'])
     const guard = rows.find((row) => row.label.startsWith('○ Budget guard'))!
     expect(rowActions(guard, null)).toEqual(['Switch on everywhere', 'Back'])

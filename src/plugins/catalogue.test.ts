@@ -87,7 +87,7 @@ describe('the plugin list', () => {
       ['app-identity', 'application', ['instruction:Identity line:on']],
       ['app-tasks', 'application', ['tool:start_task:on']]
     ])
-    expect(plugins.filter((plugin) => plugin.source === 'builtin').map((plugin) => plugin.id)).toEqual(['annotations', 'artifacts', 'ask-user', 'plugin-authoring', 'browser', 'budget-guard', 'builtin-skills', 'capabilities', 'capability-requests', 'changes', 'connected-apps', 'desktop', 'doctor', 'openui', 'history', 'hub', 'lessons', 'monitor', 'next-steps', 'office-suite', 'output-trim', 'rea', 'session-meta', 'side-questions', 'subagents', 'tui-inspection', 'todo', 'usage', 'variant', 'variant-management', 'visual-spec', 'web', 'wiki', 'worktrees', 'tldraw'])
+    expect(plugins.filter((plugin) => plugin.source === 'builtin').map((plugin) => plugin.id)).toEqual(['annotations', 'artifacts', 'ask-user', 'plugin-authoring', 'browser', 'budget-guard', 'builtin-skills', 'capabilities', 'capability-requests', 'changes', 'connected-apps', 'desktop', 'doctor', 'openui', 'google-workspace', 'history', 'hub', 'lessons', 'monitor', 'next-steps', 'office-suite', 'output-trim', 'rea', 'session-meta', 'side-questions', 'subagents', 'tui-inspection', 'todo', 'usage', 'variant', 'variant-management', 'visual-spec', 'web', 'wiki', 'worktrees', 'tldraw'])
     // An application that still describes the web tools is ignored: they are the harness's own now.
     expect(plugins.find((plugin) => plugin.id === 'web')?.source).toBe('builtin')
 

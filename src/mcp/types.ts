@@ -1,6 +1,7 @@
 // Connected apps: MCP servers the user added. A connection is device-local; its secrets
 // (environment values, request headers, OAuth tokens and client) are in the secret store,
 // never in `connections.json`.
+import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 
 /** Loopback address every OAuth sign-in returns to. Pre-registered clients must list it exactly. */
@@ -86,8 +87,17 @@ export interface HttpConfig {
   scopes: string[]
 }
 
-/** What it takes to reach a server: a process to start, or an address and its credentials. */
-export type LaunchConfig = StdioConfig | HttpConfig
+export interface InMemoryConfig {
+  id: string
+  name: string
+  transport: 'inmemory'
+  /** Stable fingerprint that changes only when the server's backing config changes. */
+  fingerprint: string
+  createServer: () => McpServer
+}
+
+/** What it takes to reach a server: a process to start, an address and its credentials, or a bundled in-memory server. */
+export type LaunchConfig = StdioConfig | HttpConfig | InMemoryConfig
 
 /** Who a session is, for deciding which connections it may reach. */
 export interface Scope {

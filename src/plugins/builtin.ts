@@ -4,6 +4,9 @@ import { ASK_USER, askUserTool } from '../tools/askUser'
 import { REQUEST_CAPABILITY, requestCapabilityTool } from '../tools/requestCapability'
 import { REQUEST_CONNECTION, requestConnectionTool } from '../tools/requestConnection'
 import { reaLauncher, reaRuntimeSupported, tldrawLauncher } from '../mcp/builtinConnections'
+import { googleWorkspaceAvailability } from '../google/auth'
+import { googleServerMethods } from '../google/serverMethods'
+import { GOOGLE_WORKSPACE_CONNECTION_ID, GOOGLE_WORKSPACE_PLUGIN_ID } from '../google/types'
 import { TODO_WRITE, todoTool } from '../tools/todo'
 import { SPAWN_SUBAGENT, WAIT_SUBAGENTS } from '../sessions/subagents'
 import { subagentTools } from '../tools/spawnSubagent'
@@ -178,6 +181,20 @@ const TLDRAW_PLUGIN: PluginDescriptor = {
   optional: { useWhen: 'Read a saved tldraw drawing, export it, or implement a design from one.', risk: 'sensitive', enable: { kind: 'attach' } },
   connections: [{ name: 'builtin-tldraw', description: 'Local tldraw MCP server; follows the tldraw plugin switch.' }],
   skills: [{ name: 'tldraw-skill', description: 'Work with saved tldraw drawings.', path: defaultSkillPath('tldraw-skill') }]
+}
+export const GOOGLE_WORKSPACE_PLUGIN: PluginDescriptor = {
+  id: GOOGLE_WORKSPACE_PLUGIN_ID,
+  title: 'Google Workspace',
+  description: 'Read, create, and edit Google Docs, Sheets, Slides, and Forms—and search Google Drive—natively through a bundled MCP server. Reads run automatically; every write asks for approval.',
+  switchable: { on: false },
+  optional: {
+    useWhen: 'Read, create, or edit Google Docs, Sheets, Slides, or Forms, or search Google Drive natively via Google APIs.',
+    risk: 'sensitive',
+    enable: { kind: 'attach' }
+  },
+  commands: [{ name: 'manage', description: 'Google Workspace: sign in, configure OAuth client, and check status: /google:' }],
+  connections: [{ name: GOOGLE_WORKSPACE_CONNECTION_ID, description: 'Bundled Google Workspace MCP server (Drive, Docs, Sheets, Slides, Forms); follows the plugin switch.' }],
+  skills: [{ name: 'google-workspace', description: 'Read, create, and edit Google Docs, Sheets, Slides, and Forms natively.', path: defaultSkillPath('google-workspace') }]
 }
 const VARIANT_MANAGEMENT_PLUGIN: PluginDescriptor = {
   id: 'variant-management', title: 'Variant management', description: 'Inspect the eight variant components, compare saved versions, and refine this agent from evidence.',
@@ -394,6 +411,14 @@ export const BUILTIN_PLUGIN_REGISTRY = createBuiltinPluginRegistry([
   {
     descriptor: TLDRAW_PLUGIN,
     availability: () => tldrawLauncher() ? { state: 'ready' } : { state: 'unavailable', reason: 'The bundled tldraw MCP package is not installed.', action: 'Reinstall the Harness with its optional dependencies.' }
+  },
+  {
+    descriptor: GOOGLE_WORKSPACE_PLUGIN,
+    commandPrefix: 'google',
+    defaultCommand: 'manage',
+    commands: [{ name: 'manage', rootOnly: true, description: 'Google Workspace: sign in, configure OAuth client, and check status: /google:' }],
+    serverMethods: googleServerMethods,
+    availability: ({ stateDir }) => googleWorkspaceAvailability(stateDir)
   },
   { descriptor: VARIANT_MANAGEMENT_PLUGIN, commandPrefix: 'variant', defaultCommand: 'manage', commands: [
     { name: 'manage', rootOnly: true, description: 'Open the full-screen Variant manager: /variant:' },

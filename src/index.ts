@@ -127,6 +127,7 @@ export { safeRequest, type WebRequest, type WebResponse } from './web/safeReques
 
 export type { BrokeredTools, BrokerSession, BrokerTool } from './mcp/service'
 export type { Connection, ConnectionInput, AppOAuthClients } from './mcp/types'
+export { GOOGLE_WORKSPACE_CONNECTION_ID, GOOGLE_WORKSPACE_PLUGIN_ID, GOOGLE_WORKSPACE_READ_TOOLS, GOOGLE_WORKSPACE_SCOPES, type GoogleTestResult, type GoogleWorkspaceStatus } from './google/types'
 
 export { configureBuiltins, type ComponentItem, type SkillBundleInput } from './variant/components'
 

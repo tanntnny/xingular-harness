@@ -4,8 +4,16 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 
+import {
+  GOOGLE_WORKSPACE_CONNECTION_ID,
+  GOOGLE_WORKSPACE_PLUGIN_ID,
+  GOOGLE_WORKSPACE_READ_TOOLS,
+  GOOGLE_WORKSPACE_SKILL_CONTRIBUTION
+} from '../google/types'
 import { attached, load, type AttachScope } from '../plugins/attachments'
 import { connectionSchema, type Connection } from './types'
+
+export { GOOGLE_WORKSPACE_CONNECTION_ID, GOOGLE_WORKSPACE_PLUGIN_ID, GOOGLE_WORKSPACE_READ_TOOLS, GOOGLE_WORKSPACE_SKILL_CONTRIBUTION }
 
 export const REA_CONNECTION_ID = 'builtin-rea'
 export const REA_PLUGIN_ID = 'rea'
@@ -64,6 +72,10 @@ export function builtinConnections(root: string | null, scope: AttachScope): Con
   if (attached(choices, [TLDRAW_PLUGIN_ID], scope, false)) connections.push(connectionSchema.parse({
     id: TLDRAW_CONNECTION_ID, name: 'tldraw', kind: 'local', enabled: true, global: true,
     command: process.execPath, args: [tldrawLauncher() ?? ''], callTimeoutSeconds: 60, readTools: []
+  }))
+  if (attached(choices, [GOOGLE_WORKSPACE_PLUGIN_ID], scope, false)) connections.push(connectionSchema.parse({
+    id: GOOGLE_WORKSPACE_CONNECTION_ID, name: 'Google Workspace', kind: 'local', enabled: true, global: true,
+    command: 'builtin', args: [], callTimeoutSeconds: 60, readTools: [...GOOGLE_WORKSPACE_READ_TOOLS]
   }))
   return connections
 }

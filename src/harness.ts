@@ -23,6 +23,7 @@ import { readJsonOr } from './core/fs'
 import { closeIndex } from './core/index'
 import { openWithSystem, type LinkOpener } from './core/links'
 import { ConnectedApps } from './mcp/service'
+import { GoogleAuth } from './google/auth'
 import type { AppOAuthClients } from './mcp/types'
 import { migrateConnectionScopes } from './mcp/scopeMigration'
 import { Lessons } from './history/lessons'
@@ -200,6 +201,8 @@ export class Harness {
   readonly approvals: Approvals
   readonly runs: RunRegistry
   readonly apps: ConnectedApps
+  /** Unified OAuth 2.0 + PKCE auth for the built-in Google Workspace MCP server. */
+  readonly google: GoogleAuth
   readonly plugins: Plugins
   /** Code plugins gave the harness to run after memory, the Wiki or history changed. */
   readonly hooks: Hooks
@@ -297,7 +300,15 @@ export class Harness {
       }
     })
     this.monitors.onChange = (runId) => this.bus.emit({ type: 'monitors.changed', runId })
-    this.apps = new ConnectedApps({ env: this.env, stateDir: this.stateDir, secrets, bus: this.bus, runs: this.runs, policy: this.policy, oauthClients: options.oauthClients })
+    this.google = new GoogleAuth({
+      stateDir: this.stateDir,
+      secrets,
+      bus: this.bus,
+      productName: this.env.productName,
+      oauthClients: options.oauthClients ?? null,
+      linkOpener: this.linkOpener
+    })
+    this.apps = new ConnectedApps({ env: this.env, stateDir: this.stateDir, secrets, bus: this.bus, runs: this.runs, policy: this.policy, oauthClients: options.oauthClients, google: this.google })
     this.plugins = new Plugins({ stateDir: this.stateDir, bus: this.bus, resolver: options.resolver, attachments: () => (this.env.dataRoot ? attachments.load(this.env.dataRoot) : null), packagesDir: () => (this.env.dataRoot ? join(this.env.dataRoot, 'plugins') : null), libraryDir: () => (this.env.dataRoot ? join(this.env.dataRoot, 'registry') : null) })
     this.hooks = new Hooks({
       stateDir: this.stateDir,

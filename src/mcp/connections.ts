@@ -171,6 +171,12 @@ export class Connections {
   private readonly path: string
   /** Every secret value a connection holds, so results can be redacted without waiting on the store. */
   private readonly known = new Map<string, string[]>()
+  /** Additional secret providers (such as built-in OAuth connectors) keyed by connection id. */
+  private readonly extraSecretProviders = new Map<string, () => string[]>()
+
+  registerSecretProvider(connectionId: string, read: () => string[]): void {
+    this.extraSecretProviders.set(connectionId, read)
+  }
 
   constructor(
     stateDir: string,
@@ -428,12 +434,15 @@ export class Connections {
 
   /** A connection's result, safe to persist. */
   scrub(value: unknown, connectionId: string): unknown {
-    return scrubWith(value, this.known.get(connectionId) ?? [])
+    const extra = this.extraSecretProviders.get(connectionId)?.() ?? []
+    const base = this.known.get(connectionId) ?? []
+    return scrubWith(value, extra.length ? [...base, ...extra] : base)
   }
 
   /** Secret values currently known for all connections, for redaction. */
   knownSecrets(): string[] {
-    return [...this.known.values()].flat()
+    const extra = [...this.extraSecretProviders.values()].flatMap((read) => read())
+    return [...[...this.known.values()].flat(), ...extra]
   }
 
   /** Removes credentials from the evidence a run event carries. */

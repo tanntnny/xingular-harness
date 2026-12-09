@@ -85,7 +85,9 @@ describe('built-in plugin registry', () => {
 
   it('keeps first-class Harness pages out of plugin command metadata', () => {
     const routes = BUILTIN_PLUGIN_REGISTRY.commands().map(command => `${command.prefix}:${command.name}`)
-    expect(routes).toEqual(['artifacts:open', 'artifacts:new', 'artifacts:share', 'session-meta:save', 'session-meta:list', 'session-meta:remove', 'session-meta:sweep', 'variant:manage', 'variant:refine', 'annotate:open', 'desktop:manage', 'usage:analysis', 'usage:limit', 'usage:accounts'])
+    expect(routes).toEqual(['artifacts:open', 'artifacts:new', 'artifacts:share', 'session-meta:save', 'session-meta:list', 'session-meta:remove', 'session-meta:sweep', 'google:manage', 'variant:manage', 'variant:refine', 'annotate:open', 'desktop:manage', 'usage:analysis', 'usage:limit', 'usage:accounts'])
+    expect(BUILTIN_PLUGIN_REGISTRY.defaultCommand('google')?.name).toBe('manage')
+    expect(BUILTIN_PLUGIN_REGISTRY.command('google', 'manage')).toBeUndefined()
     expect(BUILTIN_PLUGIN_REGISTRY.defaultCommand('annotate')?.name).toBe('open')
     expect(BUILTIN_PLUGIN_REGISTRY.defaultCommand('desktop')?.name).toBe('manage')
     expect(BUILTIN_PLUGIN_REGISTRY.command('desktop', 'manage')).toBeUndefined()

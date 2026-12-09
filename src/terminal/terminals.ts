@@ -1552,6 +1552,18 @@ export class Terminals {
             if (!isBundleId(params.bundleId)) throw invalid('An app is named by its bundle id.')
             return { approvedApps: revokeApp(this.options.stateDir, params.bundleId).approvedApps }
           }
+          if (call === 'terminal.google.status') return this.options.apps.google.status()
+          if (call === 'terminal.google.saveClient') {
+            return this.options.apps.google.saveUserClient({
+              clientId: typeof params.clientId === 'string' ? params.clientId : undefined,
+              clientSecret: typeof params.clientSecret === 'string' ? params.clientSecret : undefined,
+              json: typeof params.json === 'string' ? params.json : undefined
+            })
+          }
+          if (call === 'terminal.google.clearClient') return this.options.apps.google.clearUserClient()
+          if (call === 'terminal.google.signIn') return this.options.apps.google.signIn()
+          if (call === 'terminal.google.signOut') return this.options.apps.google.signOut()
+          if (call === 'terminal.google.test') return this.options.apps.google.test()
           if (call === 'terminal.browser.extension.status') {
             const world = this.options.world
             if (!world) throw invalid('Browser settings are unavailable in this host.')

@@ -1,12 +1,12 @@
 // Live MCP client sessions: one per (session, connection), opened on first use and closed when
 // the session's run ends or the connection changes.
-import { Client, SSEClientTransport, StreamableHTTPClientTransport, UnauthorizedError } from '@modelcontextprotocol/client'
+import { Client, InMemoryTransport, SSEClientTransport, StreamableHTTPClientTransport, UnauthorizedError } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { randomUUID } from 'node:crypto'
 
 import { HarnessError } from '../core/errors'
 import { StoredOAuthProvider, type OAuthHost } from './oauth'
-import type { HttpConfig, LaunchConfig, StdioConfig } from './types'
+import type { HttpConfig, InMemoryConfig, LaunchConfig, StdioConfig } from './types'
 
 interface Live {
   client: Client
@@ -37,7 +37,7 @@ export class McpManager {
   /** The client for a connection in one scope, reconnecting when the connection's configuration changed. */
   async client(scope: string, config: LaunchConfig): Promise<Client> {
     const key = `${scope}:${config.id}`
-    const fingerprint = JSON.stringify(config)
+    const fingerprint = config.transport === 'inmemory' ? `inmemory:${config.id}:${config.fingerprint}` : JSON.stringify(config)
     const existing = this.sessions.get(key)
     if (existing) {
       const live = await existing.catch(() => null)
@@ -46,7 +46,11 @@ export class McpManager {
       this.sessions.delete(key)
     }
     const pending: Promise<Live> = (async () => {
-      const { client, transport } = config.transport === 'http' ? await this.connectHttp(config) : await this.connectStdio(config)
+      const { client, transport } = config.transport === 'inmemory'
+        ? await this.connectInMemory(config)
+        : config.transport === 'http'
+          ? await this.connectHttp(config)
+          : await this.connectStdio(config)
       client.onclose = () => {
         if (this.sessions.get(key) === pending) this.sessions.delete(key)
       }
@@ -59,6 +63,27 @@ export class McpManager {
       this.sessions.delete(key)
       throw error
     }
+  }
+
+  private async connectInMemory(config: InMemoryConfig) {
+    const server = config.createServer()
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'xagent', version: '0.1.0' })
+    try {
+      await server.connect(serverTransport)
+      await client.connect(clientTransport, { timeout: 30000 })
+    } catch {
+      await clientTransport.close().catch(() => undefined)
+      await server.close().catch(() => undefined)
+      throw new HarnessError('mcp_unavailable', `${config.name} could not initialize its built-in MCP server.`)
+    }
+    const transport = {
+      close: async () => {
+        await clientTransport.close().catch(() => undefined)
+        await server.close().catch(() => undefined)
+      }
+    }
+    return { client, transport }
   }
 
   private async connectStdio(config: StdioConfig) {
